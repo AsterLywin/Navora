@@ -65,6 +65,58 @@ interface PlaybackController {
     fun setSleepTimer(minutes: Int)
 
     fun stop()
+
+    // Phase 5 extended control commands (AIMP-breadth remote control).
+    /** Jump forward by the configured seek step. */
+    fun seekForward() {}
+    /** Jump back by the configured seek step. */
+    fun seekBackward() {}
+    /** Toggle shuffle on/off. */
+    fun toggleShuffle() {}
+    /** Cycle repeat off -> all -> one -> off. */
+    fun cycleRepeat() {}
+    /** Play the next album in the queue (first track of it), if any. */
+    fun nextAlbum() {}
+    /** Play the previous album in the queue, if any. */
+    fun previousAlbum() {}
+    /** Toggle favorite on the current track. */
+    fun toggleFavoriteCurrent() {}
+    /** Stop playback and clear the queue (the "exit" command). */
+    fun stopAndClear() {}
+}
+
+/** Every extended command a remote surface (widget, Tile, Auto, headset,
+ *  shortcut, custom session command) can ask for, by stable name. */
+enum class ControlCommand {
+    PLAY, PAUSE, TOGGLE, NEXT, PREVIOUS, STOP, STOP_AND_CLEAR,
+    SEEK_FORWARD, SEEK_BACKWARD, TOGGLE_SHUFFLE, CYCLE_REPEAT,
+    NEXT_ALBUM, PREVIOUS_ALBUM, TOGGLE_FAVORITE,
+}
+
+/**
+ * Same-process playback mirror for surfaces outside the UI (widget, Tile).
+ * The service publishes every state change here; surfaces read the latest
+ * snapshot without binding. Empty queue / no track is a normal value.
+ */
+object PlaybackBus {
+    val state = MutableStateFlow(PlaybackState())
+}
+
+/** Phase 5 control behaviour, mirrored from settings into the service. */
+data class ControlSettings(
+    val resumeOnHeadsetConnect: Boolean = false,
+    val pauseOnHeadsetDisconnect: Boolean = true,
+    val resumeOnBluetoothConnect: Boolean = false,
+    val pauseOnBluetoothDisconnect: Boolean = true,
+    val headsetDoublePressNext: Boolean = true,
+    val seekStepSeconds: Int = 15,
+) {
+    fun sanitized(): ControlSettings =
+        copy(seekStepSeconds = seekStepSeconds.coerceIn(5, 60))
+}
+
+object ControlBus {
+    val settings = MutableStateFlow(ControlSettings())
 }
 
 /**

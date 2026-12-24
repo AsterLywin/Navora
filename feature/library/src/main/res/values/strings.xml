@@ -44,4 +44,6 @@
     <string name="genre_empty">No genres yet</string>
     <string name="year_empty">No years yet</string>
     <string name="folder_empty">No folders yet</string>
+  <string name="library_voice_search">Voice search</string>
+  <string name="library_voice_prompt">Say a song, artist or album</string>
 </resources>

@@ -1,0 +1,238 @@
+package io.github.asterlywin.navora.player.service
+
+import io.github.asterlywin.navora.core.domain.LibraryGrouping
+import io.github.asterlywin.navora.core.model.Playlist
+import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackSort
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+/** One node of the Android Auto browse tree. */
+data class AutoNode(
+    val mediaId: String,
+    val title: String,
+    val subtitle: String = "",
+    val artworkUri: String? = null,
+    val isPlayable: Boolean = false,
+    val isBrowsable: Boolean = false,
+    /** MediaMetadata media type constant value, chosen by the service. */
+    val kind: Kind = Kind.TRACK,
+    val track: Track? = null,
+) {
+    enum class Kind { ROOT, SONGS, ALBUMS, ARTISTS, PLAYLISTS, FAVORITES, ALBUM, ARTIST, PLAYLIST, TRACK }
+}
+
+/**
+ * Android Auto browse tree over the library (phase 5): root categories,
+ * albums/artists/playlists/favorites, and voice/text search. Pure logic over
+ * lists so it is unit-testable; the service only maps nodes to MediaItems.
+ * Unknown or stale ids return empty/null — a deleted track must never crash
+ * the car UI.
+ */
+object AutoBrowse {
+
+    const val ROOT_ID = "root"
+    const val SONGS_ID = "songs"
+    const val ALBUMS_ID = "albums"
+    const val ARTISTS_ID = "artists"
+    const val PLAYLISTS_ID = "playlists"
+    const val FAVORITES_ID = "favorites"
+
+    /** Category titles are supplied by the service from string resources. */
+    data class Titles(
+        val songs: String,
+        val albums: String,
+        val artists: String,
+        val playlists: String,
+        val favorites: String,
+        val appName: String,
+    )
+
+    fun root(titles: Titles): AutoNode = AutoNode(
+        mediaId = ROOT_ID,
+        title = titles.appName,
+        isBrowsable = true,
+        kind = AutoNode.Kind.ROOT,
+    )
+
+    fun children(
+        parentId: String,
+        tracks: List<Track>,
+        playlists: List<Playlist>,
+        playlistTracks: Map<Long, List<Track>>,
+        titles: Titles,
+    ): List<AutoNode> = when {
+        parentId == ROOT_ID -> listOf(
+            AutoNode(SONGS_ID, titles.songs, isBrowsable = true, kind = AutoNode.Kind.SONGS),
+            AutoNode(ALBUMS_ID, titles.albums, isBrowsable = true, kind = AutoNode.Kind.ALBUMS),
+            AutoNode(ARTISTS_ID, titles.artists, isBrowsable = true, kind = AutoNode.Kind.ARTISTS),
+            AutoNode(
+                PLAYLISTS_ID, titles.playlists,
+                isBrowsable = true, kind = AutoNode.Kind.PLAYLISTS,
+            ),
+            AutoNode(
+                FAVORITES_ID, titles.favorites,
+                isBrowsable = true, kind = AutoNode.Kind.FAVORITES,
+            ),
+        )
+        parentId == SONGS_ID -> sorted(tracks).map { trackNode(it) }
+        parentId == FAVORITES_ID -> sorted(tracks.filter { it.isFavorite })
+            .map { trackNode(it) }
+        parentId == ALBUMS_ID -> LibraryGrouping.albums(tracks).map { album ->
+            AutoNode(
+                mediaId = albumId(album.title, album.artist),
+                title = album.title,
+                subtitle = album.artist,
+                artworkUri = album.artworkUri,
+                isBrowsable = true,
+                isPlayable = true,
+                kind = AutoNode.Kind.ALBUM,
+            )
+        }
+        parentId == ARTISTS_ID -> LibraryGrouping.artists(tracks).map { artist ->
+            AutoNode(
+                mediaId = artistId(artist.name),
+                title = artist.name,
+                artworkUri = tracks.firstOrNull { it.artistDisplay == artist.name }?.artworkUri,
+                isBrowsable = true,
+                isPlayable = true,
+                kind = AutoNode.Kind.ARTIST,
+            )
+        }
+        parentId == PLAYLISTS_ID -> playlists.map { playlist ->
+            AutoNode(
+                mediaId = playlistId(playlist.id),
+                title = playlist.name,
+                artworkUri = playlistTracks[playlist.id]
+                    ?.firstOrNull { it.artworkUri != null }?.artworkUri,
+                isBrowsable = true,
+                isPlayable = true,
+                kind = AutoNode.Kind.PLAYLIST,
+            )
+        }
+        parentId.startsWith("album:") -> {
+            val (title, artist) = decodePair(parentId.removePrefix("album:"))
+                ?: return emptyList()
+            LibraryGrouping.sortTracks(
+                tracks.filter { it.album == title && it.albumArtist == artist },
+                TrackSort.ALBUM,
+            ).map { trackNode(it) }
+        }
+        parentId.startsWith("artist:") -> {
+            val name = decode(parentId.removePrefix("artist:")) ?: return emptyList()
+            sorted(tracks.filter { it.artistDisplay == name }).map { trackNode(it) }
+        }
+        parentId.startsWith("playlist:") -> {
+            val id = parentId.removePrefix("playlist:").toLongOrNull() ?: return emptyList()
+            playlistTracks[id].orEmpty().map { trackNode(it) }
+        }
+        else -> emptyList()
+    }
+
+    fun item(
+        mediaId: String,
+        tracks: List<Track>,
+        playlists: List<Playlist>,
+        playlistTracks: Map<Long, List<Track>>,
+        titles: Titles,
+    ): AutoNode? {
+        if (mediaId == ROOT_ID) return root(titles)
+        trackIdOf(mediaId)?.let { id ->
+            return tracks.firstOrNull { it.id == id }?.let { trackNode(it) }
+        }
+        // Category and container ids resolve through their parent listing.
+        val parents = listOf(ROOT_ID, ALBUMS_ID, ARTISTS_ID, PLAYLISTS_ID)
+        for (parent in parents) {
+            children(parent, tracks, playlists, playlistTracks, titles)
+                .firstOrNull { it.mediaId == mediaId }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /** Voice/text search: every word must appear in title/artist/album. */
+    fun search(query: String, tracks: List<Track>): List<AutoNode> {
+        val words = normalize(query).split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        return sorted(tracks.filter { track ->
+            val haystack = normalize(
+                "${track.title} ${track.artistDisplay} ${track.album} ${track.genre.orEmpty()}",
+            )
+            words.all { it in haystack }
+        }).take(100).map { trackNode(it) }
+    }
+
+    /**
+     * Expand a played node into a queue: a track plays inside its album, a
+     * container plays its children, a category plays everything in it.
+     * Returns tracks + start index, or null when nothing playable remains.
+     */
+    fun expandForPlayback(
+        mediaId: String,
+        tracks: List<Track>,
+        playlists: List<Playlist>,
+        playlistTracks: Map<Long, List<Track>>,
+        titles: Titles,
+    ): Pair<List<Track>, Int>? {
+        trackIdOf(mediaId)?.let { id ->
+            val track = tracks.firstOrNull { it.id == id } ?: return null
+            val albumTracks = LibraryGrouping.sortTracks(
+                tracks.filter { it.album == track.album && it.albumArtist == track.albumArtist },
+                TrackSort.ALBUM,
+            )
+            val queue = albumTracks.ifEmpty { listOf(track) }
+            val start = queue.indexOfFirst { it.id == id }.coerceAtLeast(0)
+            return queue to start
+        }
+        val children = children(mediaId, tracks, playlists, playlistTracks, titles)
+        val playable = children.mapNotNull { it.track }
+        if (playable.isNotEmpty()) return playable to 0
+        return null
+    }
+
+    fun trackIdOf(mediaId: String): Long? =
+        if (mediaId.startsWith("track:")) {
+            mediaId.removePrefix("track:").toLongOrNull()
+        } else {
+            null
+        }
+
+    private fun trackNode(track: Track): AutoNode = AutoNode(
+        mediaId = "track:${track.id}",
+        title = track.title,
+        subtitle = listOf(track.artistDisplay, track.album)
+            .filter { it.isNotBlank() }.joinToString(" • "),
+        artworkUri = track.artworkUri,
+        isPlayable = true,
+        kind = AutoNode.Kind.TRACK,
+        track = track,
+    )
+
+    private fun sorted(tracks: List<Track>): List<Track> =
+        LibraryGrouping.sortTracks(tracks, TrackSort.TITLE)
+
+    private fun albumId(title: String, artist: String): String =
+        "album:${encode(title)}|${encode(artist)}"
+
+    private fun artistId(name: String): String = "artist:${encode(name)}"
+
+    private fun playlistId(id: Long): String = "playlist:$id"
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private fun decode(value: String): String? =
+        runCatching { URLDecoder.decode(value, "UTF-8") }.getOrNull()
+
+    private fun decodePair(value: String): Pair<String, String>? {
+        val parts = value.split("|", limit = 2)
+        if (parts.size != 2) return null
+        val first = decode(parts[0]) ?: return null
+        val second = decode(parts[1]) ?: return null
+        return first to second
+    }
+
+    private fun normalize(value: String): String = value.lowercase()
+        .replace('ي', 'ی').replace('ك', 'ک')
+        .replace(Regex("\\s+"), " ").trim()
+}

@@ -44,4 +44,6 @@
     <string name="genre_empty">هنوز ژانری نیست</string>
     <string name="year_empty">هنوز سالی نیست</string>
     <string name="folder_empty">هنوز پوشه‌ای نیست</string>
+  <string name="library_voice_search">جستجوی صوتی</string>
+  <string name="library_voice_prompt">اسم آهنگ، هنرمند یا آلبوم را بگو</string>
 </resources>

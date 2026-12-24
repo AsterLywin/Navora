@@ -100,6 +100,14 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
     override fun setRepeat(mode: RepeatMode) = command { it.setRepeat(mode) }
     override fun setSleepTimer(minutes: Int) = command { it.setSleepTimer(minutes) }
     override fun stop() = command { it.stopPlayback() }
+    override fun seekForward() = command { it.seekForward() }
+    override fun seekBackward() = command { it.seekBackward() }
+    override fun toggleShuffle() = command { it.toggleShuffle() }
+    override fun cycleRepeat() = command { it.cycleRepeat() }
+    override fun nextAlbum() = command { it.nextAlbum() }
+    override fun previousAlbum() = command { it.previousAlbum() }
+    override fun toggleFavoriteCurrent() = command { it.toggleFavoriteCurrent() }
+    override fun stopAndClear() = command { it.stopAndClear() }
 
     /** Settings -> service: automatic resume bookmarks on/off. */
     fun setAutoBookmarkEnabled(enabled: Boolean) =

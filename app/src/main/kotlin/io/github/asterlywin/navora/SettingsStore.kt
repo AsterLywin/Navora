@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
+import io.github.asterlywin.navora.player.api.ControlBus
+import io.github.asterlywin.navora.player.api.ControlSettings
 import io.github.asterlywin.navora.player.api.DspBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +51,14 @@ class SettingsStore(private val context: Context) {
     private fun apply(settings: NavoraSettings, persist: Boolean) {
         _settings.value = settings
         DspBus.settings.value = settings.dsp
+        ControlBus.settings.value = ControlSettings(
+            resumeOnHeadsetConnect = settings.resumeOnHeadsetConnect,
+            pauseOnHeadsetDisconnect = settings.pauseOnHeadsetDisconnect,
+            resumeOnBluetoothConnect = settings.resumeOnBluetoothConnect,
+            pauseOnBluetoothDisconnect = settings.pauseOnBluetoothDisconnect,
+            headsetDoublePressNext = settings.headsetDoublePressNext,
+            seekStepSeconds = settings.seekStepSeconds,
+        ).sanitized()
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LANGUAGE, settings.language.name)

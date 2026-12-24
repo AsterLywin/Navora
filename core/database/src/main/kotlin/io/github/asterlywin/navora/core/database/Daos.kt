@@ -67,6 +67,21 @@ interface TrackDao {
 
     @Query("SELECT COUNT(*) FROM tracks")
     fun observeCount(): Flow<Int>
+
+    /** Restore: write back favorite/rating/statistics for one matched track. */
+    @Query(
+        """UPDATE tracks SET isFavorite = :favorite, rating = :rating,
+           playCount = :playCount, lastPlayedAtMs = :lastPlayedAtMs,
+           totalListenedMs = :totalListenedMs WHERE id = :id""",
+    )
+    suspend fun restoreUserData(
+        id: Long,
+        favorite: Boolean,
+        rating: Int,
+        playCount: Int,
+        lastPlayedAtMs: Long,
+        totalListenedMs: Long,
+    )
 }
 
 data class PlaylistWithCount(
@@ -102,6 +117,18 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlists WHERE kind = 'SMART'")
     suspend fun smartPlaylists(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlists ORDER BY id")
+    suspend fun allPlaylistsOnce(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlist_tracks ORDER BY playlistId, position")
+    suspend fun allPlaylistTracksOnce(): List<PlaylistTrackEntity>
+
+    @Query("DELETE FROM playlist_tracks")
+    suspend fun clearAllTracks()
+
+    @Query("DELETE FROM playlists")
+    suspend fun deleteAllPlaylists()
 
     @Query(
         """UPDATE playlists SET name = :name, kind = :kind, autoUpdate = :autoUpdate,
@@ -207,4 +234,10 @@ interface BookmarkDao {
 
     @Query("DELETE FROM bookmarks WHERE trackId NOT IN (SELECT id FROM tracks)")
     suspend fun pruneOrphans()
+
+    @Query("SELECT * FROM bookmarks ORDER BY id")
+    suspend fun allOnce(): List<BookmarkEntity>
+
+    @Query("DELETE FROM bookmarks")
+    suspend fun deleteAll()
 }

@@ -12,7 +12,7 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 4 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Phase 5 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
 
 - Library from MediaStore: songs / albums / artists / genres / years / folders /
   favorites, full-text search, eight sort orders with direction, folder
@@ -40,10 +40,22 @@ Phase 4 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadm
 - CUE sheets: one-file albums split into tracks with segment playback
 - Dark/light themes with accent colors, Persian/English with correct RTL
 - Open audio files from a file manager
+- Home-screen widget with per-widget configuration (full/compact, artwork),
+  quick-settings Tile, launcher shortcuts (resume, shuffle all, favorites,
+  now playing), all kept in sync with playback
+- Android Auto: browse songs/albums/artists/playlists/favorites, voice/text
+  search, playback resumption (not yet tested on a real car)
+- Headset/Bluetooth behaviour settings (resume/pause on connect/disconnect,
+  headset double-press skips), extended control commands (seek step,
+  next/previous album, favorite, stop-and-clear) for remotes
+- Ready themes, font choice and text size, settings search, landscape/tablet
+  navigation rail, voice search in the library
+- Full backup/restore in one versioned, checksummed file (settings,
+  playlists, favorites, ratings, statistics, bookmarks) with validation and
+  confirmation before anything is replaced, plus settings export/import
 
-Coming in later phases: widget/Tile/Android Auto, radio and
-network sources (SMB/WebDAV/FTP), online lyrics, installable themes, and a Windows
-version on the shared Kotlin core.
+Coming in later phases: radio and network sources (SMB/WebDAV/FTP), online
+lyrics, installable themes, and a Windows version on the shared Kotlin core.
 
 Honest boundary: exotic formats that need a native engine (APE, DSD, WavPack, TTA,
 MPC, tracker formats) are not played yet; that decision is scheduled in phase 8.
@@ -86,7 +98,7 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۴ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+فاز ۵ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
 
 - کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
   جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
@@ -111,9 +123,22 @@ GPL-3.0 — see [LICENSE](LICENSE).
 - CUE: آلبوم یک‌تکه به ترک‌ها تقسیم و هر قطعه جدا پخش می‌شود
 - تم تیره/روشن با رنگ تأکیدی، فارسی/انگلیسی با RTL درست
 - باز کردن فایل صوتی از فایل‌منیجر
+- ویجت صفحه اصلی با پیکربندی جدا برای هر ویجت (کامل/فشرده، کاور)، Tile
+  تنظیمات سریع و میان‌بر لانچر (ادامه پخش، شافل همه، علاقه‌مندی‌ها، صفحه
+  پخش)، همه همگام با پخش
+- Android Auto: مرور آهنگ/آلبوم/هنرمند/پلی‌لیست/علاقه‌مندی، جستجوی
+  صوتی/متنی و ازسرگیری پخش (هنوز روی خودروی واقعی تست نشده)
+- تنظیم رفتار هدست/بلوتوث (ادامه/مکث با وصل و قطع، دوبار زدن هدست = بعدی)
+  و فرمان‌های کنترلی گسترده (گام جلو/عقب، آلبوم بعدی/قبلی، علاقه‌مندی،
+  توقف و پاک کردن صف) برای ریموت‌ها
+- تم‌های آماده، انتخاب فونت و اندازه متن، جستجوی تنظیمات، ریل ناوبری در
+  حالت افقی/تبلت و جستجوی صوتی در کتابخانه
+- بکاپ/بازیابی کامل در یک فایل نسخه‌بندی‌شده با چک‌سام (تنظیمات،
+  پلی‌لیست‌ها، علاقه‌مندی‌ها، امتیازها، آمار و بوک‌مارک‌ها) با اعتبارسنجی و
+  تأیید قبل از جایگزینی، به‌همراه صادر/وارد تنظیمات
 
-فازهای بعد: ویجت و Tile و Android Auto، رادیو و
-منابع شبکه، متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
+فازهای بعد: رادیو و منابع شبکه، متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز
+روی هسته‌ی مشترک Kotlin.
 
 مرز صادقانه: فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و DSD و WavPack و TTA
 و MPC و trackerها) فعلاً پخش نمی‌شوند؛ تصمیمشان در فاز ۸ است.

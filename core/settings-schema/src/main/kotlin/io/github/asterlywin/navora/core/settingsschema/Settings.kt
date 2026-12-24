@@ -14,6 +14,12 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class AppLanguage { SYSTEM, PERSIAN, ENGLISH }
 
+/** Ready-made phase 5 themes. SHADOW_MASK is the approved identity default. */
+enum class ReadyTheme { SHADOW_MASK, MIDNIGHT, CRIMSON, GRAPHITE, PORCELAIN }
+
+/** Font families available without bundling font files. */
+enum class AppFont { SYSTEM, SANS, SERIF, MONOSPACE }
+
 /** Accent choices. Default is cold silver, the shadow-mask identity; no turquoise. */
 enum class AccentColor(val argb: Long) {
     SILVER(0xFFC7CDD6),
@@ -80,6 +86,23 @@ data class NavoraSettings(
     val preferSidecarLyrics: Boolean = true,
     /** Show synced lyrics on the now-playing screen. */
     val showLyrics: Boolean = true,
+    // Phase 5: controls, appearance, backup.
+    val readyTheme: ReadyTheme = ReadyTheme.SHADOW_MASK,
+    val fontChoice: AppFont = AppFont.SYSTEM,
+    /** Text size as a percent of the system size, 85..130. */
+    val textScalePercent: Int = 100,
+    /** Resume playback when a wired headset is plugged in. */
+    val resumeOnHeadsetConnect: Boolean = false,
+    /** Pause when a wired headset is unplugged (audio-becoming-noisy). */
+    val pauseOnHeadsetDisconnect: Boolean = true,
+    /** Resume playback when a Bluetooth audio device connects. */
+    val resumeOnBluetoothConnect: Boolean = false,
+    /** Pause when a Bluetooth audio device disconnects. */
+    val pauseOnBluetoothDisconnect: Boolean = true,
+    /** Double-press of the headset button skips to the next track. */
+    val headsetDoublePressNext: Boolean = true,
+    /** Fast-forward / rewind step for extended control commands, seconds. */
+    val seekStepSeconds: Int = 15,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -165,6 +188,15 @@ data class NavoraSettings(
         put(KEY_SCAN_SUBFOLDERS, scanSubfolders.toString())
         put(KEY_PREFER_SIDECAR, preferSidecarLyrics.toString())
         put(KEY_SHOW_LYRICS, showLyrics.toString())
+        put(KEY_READY_THEME, readyTheme.name)
+        put(KEY_FONT_CHOICE, fontChoice.name)
+        put(KEY_TEXT_SCALE, textScalePercent.toString())
+        put(KEY_RESUME_HEADSET, resumeOnHeadsetConnect.toString())
+        put(KEY_PAUSE_HEADSET, pauseOnHeadsetDisconnect.toString())
+        put(KEY_RESUME_BLUETOOTH, resumeOnBluetoothConnect.toString())
+        put(KEY_PAUSE_BLUETOOTH, pauseOnBluetoothDisconnect.toString())
+        put(KEY_HEADSET_DOUBLE_NEXT, headsetDoublePressNext.toString())
+        put(KEY_SEEK_STEP, seekStepSeconds.toString())
     }
 
     companion object {
@@ -204,6 +236,15 @@ data class NavoraSettings(
         const val KEY_SCAN_SUBFOLDERS = "scan_subfolders"
         const val KEY_PREFER_SIDECAR = "prefer_sidecar_lyrics"
         const val KEY_SHOW_LYRICS = "show_lyrics"
+        const val KEY_READY_THEME = "ready_theme"
+        const val KEY_FONT_CHOICE = "font_choice"
+        const val KEY_TEXT_SCALE = "text_scale_percent"
+        const val KEY_RESUME_HEADSET = "resume_on_headset_connect"
+        const val KEY_PAUSE_HEADSET = "pause_on_headset_disconnect"
+        const val KEY_RESUME_BLUETOOTH = "resume_on_bluetooth_connect"
+        const val KEY_PAUSE_BLUETOOTH = "pause_on_bluetooth_disconnect"
+        const val KEY_HEADSET_DOUBLE_NEXT = "headset_double_press_next"
+        const val KEY_SEEK_STEP = "seek_step_seconds"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -301,6 +342,22 @@ data class NavoraSettings(
                     ?: defaults.preferSidecarLyrics,
                 showLyrics = map[KEY_SHOW_LYRICS]?.toBooleanStrictOrNull()
                     ?: defaults.showLyrics,
+                readyTheme = enumOrDefault(map[KEY_READY_THEME], defaults.readyTheme),
+                fontChoice = enumOrDefault(map[KEY_FONT_CHOICE], defaults.fontChoice),
+                textScalePercent = (map[KEY_TEXT_SCALE]?.toIntOrNull()
+                    ?: defaults.textScalePercent).coerceIn(85, 130),
+                resumeOnHeadsetConnect = map[KEY_RESUME_HEADSET]?.toBooleanStrictOrNull()
+                    ?: defaults.resumeOnHeadsetConnect,
+                pauseOnHeadsetDisconnect = map[KEY_PAUSE_HEADSET]?.toBooleanStrictOrNull()
+                    ?: defaults.pauseOnHeadsetDisconnect,
+                resumeOnBluetoothConnect = map[KEY_RESUME_BLUETOOTH]?.toBooleanStrictOrNull()
+                    ?: defaults.resumeOnBluetoothConnect,
+                pauseOnBluetoothDisconnect = map[KEY_PAUSE_BLUETOOTH]?.toBooleanStrictOrNull()
+                    ?: defaults.pauseOnBluetoothDisconnect,
+                headsetDoublePressNext = map[KEY_HEADSET_DOUBLE_NEXT]?.toBooleanStrictOrNull()
+                    ?: defaults.headsetDoublePressNext,
+                seekStepSeconds = (map[KEY_SEEK_STEP]?.toIntOrNull()
+                    ?: defaults.seekStepSeconds).coerceIn(5, 60),
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

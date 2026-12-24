@@ -1,7 +1,13 @@
 package io.github.asterlywin.navora.core.database
 
 import io.github.asterlywin.navora.core.domain.SmartPlaylistEngine
+import io.github.asterlywin.navora.core.model.BackupBookmark
+import io.github.asterlywin.navora.core.model.BackupPlaylist
+import io.github.asterlywin.navora.core.model.BackupTrackData
+import io.github.asterlywin.navora.core.model.BackupTrackRef
 import io.github.asterlywin.navora.core.model.Bookmark
+import io.github.asterlywin.navora.core.model.NavoraBackup
+import io.github.asterlywin.navora.core.model.RestoreReport
 import io.github.asterlywin.navora.core.model.Playlist
 import io.github.asterlywin.navora.core.model.PlaylistKind
 import io.github.asterlywin.navora.core.model.SmartPlaylistRules
@@ -260,6 +266,28 @@ class LibraryRepository(private val db: NavoraDatabase) {
         playlistDao.observePlaylistTracks(playlistId)
             .map { list -> list.map { it.toTrack() } }.safeList("playlist tracks")
 
+    /** All playlists once (Android Auto browse, backup). */
+    suspend fun playlistsOnce(): List<Playlist> {
+        val counts = playlistDao.allPlaylistTracksOnce().groupingBy { it.playlistId }
+            .eachCount()
+        return playlistDao.allPlaylistsOnce().map { entity ->
+            Playlist(
+                id = entity.id,
+                name = entity.name,
+                createdAtMs = entity.createdAtMs,
+                trackCount = counts[entity.id] ?: 0,
+                kind = runCatching { PlaylistKind.valueOf(entity.kind) }
+                    .getOrDefault(PlaylistKind.MANUAL),
+                autoUpdate = entity.autoUpdate,
+                rules = if (entity.kind == PlaylistKind.SMART.name) {
+                    SmartPlaylistEngine.decode(entity.rules)
+                } else {
+                    null
+                },
+            )
+        }
+    }
+
     suspend fun playlistTracksOnce(playlistId: Long): List<Track> {
         val ids = playlistDao.playlistTrackIds(playlistId)
         if (ids.isEmpty()) return emptyList()
@@ -420,6 +448,185 @@ class LibraryRepository(private val db: NavoraDatabase) {
     }
 
     suspend fun clearQueue() = queueDao.clear()
+
+    suspend fun allTracksOnce(): List<Track> =
+        trackDao.allOnce().map { it.toTrack() }
+
+    // Phase 5 backup ---------------------------------------------------------
+
+    /**
+     * Snapshot everything a backup carries from the database side: playlists
+     * (with smart rules), per-track favorite/rating/statistics, bookmarks.
+     * Settings are added by the caller, which owns the settings store.
+     */
+    suspend fun exportBackupData(): Triple<List<BackupPlaylist>, List<BackupTrackData>, List<BackupBookmark>> {
+        val tracks = trackDao.allOnce().map { it.toTrack() }
+        val byId = tracks.associateBy { it.id }
+        val playlistTracks = playlistDao.allPlaylistTracksOnce()
+            .groupBy({ it.playlistId }, { it.trackId })
+        val playlists = playlistDao.allPlaylistsOnce().map { entity ->
+            BackupPlaylist(
+                name = entity.name,
+                createdAtMs = entity.createdAtMs,
+                kind = runCatching {
+                    io.github.asterlywin.navora.core.model.PlaylistKind.valueOf(entity.kind)
+                }.getOrDefault(io.github.asterlywin.navora.core.model.PlaylistKind.MANUAL),
+                autoUpdate = entity.autoUpdate,
+                rules = entity.rules,
+                tracks = playlistTracks[entity.id].orEmpty()
+                    .mapNotNull { byId[it] }
+                    .map { BackupTrackRef.of(it) },
+            )
+        }
+        val trackData = tracks
+            .filter {
+                it.isFavorite || it.rating > 0 || it.playCount > 0 || it.totalListenedMs > 0
+            }
+            .map { track ->
+                BackupTrackData(
+                    ref = BackupTrackRef.of(track),
+                    isFavorite = track.isFavorite,
+                    rating = track.rating,
+                    playCount = track.playCount,
+                    lastPlayedAtMs = track.lastPlayedAtMs,
+                    totalListenedMs = track.totalListenedMs,
+                )
+            }
+        val bookmarks = bookmarkDao.allOnce().mapNotNull { entity ->
+            val track = byId[entity.trackId] ?: return@mapNotNull null
+            BackupBookmark(
+                ref = BackupTrackRef.of(track),
+                positionMs = entity.positionMs,
+                label = entity.label,
+                createdAtMs = entity.createdAtMs,
+                isAuto = entity.isAuto,
+            )
+        }
+        return Triple(playlists, trackData, bookmarks)
+    }
+
+    /**
+     * Apply a validated backup in one transaction: playlists and bookmarks
+     * are replaced, user data is written onto matched tracks. The caller
+     * must have validated the file and confirmed with the user first —
+     * this replaces current playlists/bookmarks by design. Tracks that no
+     * longer exist are skipped and counted, never invented.
+     */
+    suspend fun restoreBackupData(backup: NavoraBackup): RestoreReport {
+        val tracks = trackDao.allOnce().map { it.toTrack() }
+        val matcher = TrackMatcher(tracks)
+        var playlistTracksRestored = 0
+        var playlistTracksSkipped = 0
+        var trackDataApplied = 0
+        var trackDataSkipped = 0
+        var bookmarksRestored = 0
+        var bookmarksSkipped = 0
+        db.withTransaction {
+            playlistDao.clearAllTracks()
+            playlistDao.deleteAllPlaylists()
+            for (playlist in backup.playlists) {
+                val newId = playlistDao.insertPlaylist(
+                    PlaylistEntity(
+                        name = playlist.name.trim().ifBlank { "Playlist" }.take(200),
+                        createdAtMs = playlist.createdAtMs,
+                        kind = playlist.kind.name,
+                        autoUpdate = playlist.autoUpdate,
+                        rules = if (playlist.kind ==
+                            io.github.asterlywin.navora.core.model.PlaylistKind.SMART
+                        ) {
+                            playlist.rules
+                        } else {
+                            null
+                        },
+                    ),
+                )
+                val ids = playlist.tracks.mapNotNull { ref ->
+                    val track = matcher.match(ref)
+                    if (track == null) playlistTracksSkipped++ else playlistTracksRestored++
+                    track?.id
+                }
+                playlistDao.replaceTracks(newId, ids)
+            }
+            for (data in backup.trackData) {
+                val track = matcher.match(data.ref)
+                if (track == null) {
+                    trackDataSkipped++
+                } else {
+                    trackDao.restoreUserData(
+                        id = track.id,
+                        favorite = data.isFavorite,
+                        rating = data.rating.coerceIn(0, 5),
+                        playCount = data.playCount.coerceAtLeast(0),
+                        lastPlayedAtMs = data.lastPlayedAtMs.coerceAtLeast(0L),
+                        totalListenedMs = data.totalListenedMs.coerceAtLeast(0L),
+                    )
+                    trackDataApplied++
+                }
+            }
+            bookmarkDao.deleteAll()
+            for (bookmark in backup.bookmarks) {
+                val track = matcher.match(bookmark.ref)
+                if (track == null) {
+                    bookmarksSkipped++
+                } else {
+                    bookmarkDao.insert(
+                        BookmarkEntity(
+                            trackId = track.id,
+                            positionMs = bookmark.positionMs.coerceAtLeast(0L),
+                            label = bookmark.label.take(120),
+                            createdAtMs = bookmark.createdAtMs,
+                            isAuto = bookmark.isAuto,
+                        ),
+                    )
+                    bookmarksRestored++
+                }
+            }
+        }
+        refreshSmartPlaylists()
+        return RestoreReport(
+            playlistsRestored = backup.playlists.size,
+            playlistTracksRestored = playlistTracksRestored,
+            playlistTracksSkipped = playlistTracksSkipped,
+            trackDataApplied = trackDataApplied,
+            trackDataSkipped = trackDataSkipped,
+            bookmarksRestored = bookmarksRestored,
+            bookmarksSkipped = bookmarksSkipped,
+        )
+    }
+
+    /**
+     * Matches backup track references to library tracks: exact URI + CUE
+     * start first, then title/artist/album with a duration tolerance, so a
+     * backup from another device (different MediaStore ids) still lands.
+     */
+    private class TrackMatcher(tracks: List<Track>) {
+        private val byUri = tracks.groupBy { it.uri to it.cueStartMs }
+        private val byMeta = tracks.groupBy {
+            Triple(normalize(it.title), normalize(it.artistDisplay), normalize(it.album))
+        }
+
+        fun match(ref: BackupTrackRef): Track? {
+            byUri[ref.uri to ref.cueStartMs]?.firstOrNull()?.let { return it }
+            val candidates = byMeta[
+                Triple(normalize(ref.title), normalize(ref.artist), normalize(ref.album))
+            ].orEmpty()
+            if (candidates.isEmpty()) return null
+            if (candidates.size == 1) return candidates.first()
+            // Several pressings of the same song: nearest duration wins,
+            // and only within a sane tolerance.
+            val best = candidates.minByOrNull {
+                kotlin.math.abs(it.durationMs - ref.durationMs)
+            } ?: return null
+            return best.takeIf {
+                ref.durationMs == 0L ||
+                    kotlin.math.abs(it.durationMs - ref.durationMs) <= 5_000L
+            }
+        }
+
+        private fun normalize(value: String): String = value.trim().lowercase()
+            .replace('ي', 'ی').replace('ك', 'ک')
+            .replace(Regex("\\s+"), " ")
+    }
 
     /** A database flow error must surface as an empty list + log, never a crash. */
     private fun <T> Flow<List<T>>.safeList(what: String): Flow<List<T>> =

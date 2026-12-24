@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +49,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import java.util.Locale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +87,19 @@ fun LibraryScreen(
     val detailTracks = remember(detailIds, state.tracks) {
         val byId = state.tracks.associateBy { it.id }
         detailIds.mapNotNull { byId[it] }
+    }
+    val context = LocalContext.current
+    val voicePrompt = stringResource(R.string.library_voice_prompt)
+    // Voice search (phase 5): system speech recognition fills the search box.
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) viewModel.setQuery(spoken)
+        }
     }
 
     Column(modifier.fillMaxSize()) {
@@ -141,6 +162,25 @@ fun LibraryScreen(
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = {
+                runCatching {
+                    voiceLauncher.launch(
+                        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                            )
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, voicePrompt)
+                        },
+                    )
+                }
+            }) {
+                Icon(
+                    Icons.Filled.Mic,
+                    contentDescription = stringResource(R.string.library_voice_search),
+                )
+            }
             Box {
                 IconButton(onClick = { sortMenuOpen = true }) {
                     Icon(

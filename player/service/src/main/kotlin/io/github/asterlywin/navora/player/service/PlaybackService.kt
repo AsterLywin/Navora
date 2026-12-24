@@ -3,9 +3,16 @@
 package io.github.asterlywin.navora.player.service
 
 import android.app.PendingIntent
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -19,8 +26,16 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.domain.PlaybackStatsPolicy
 import io.github.asterlywin.navora.core.database.NavoraDatabase
@@ -28,7 +43,10 @@ import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMath
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.player.api.BitPerfectState
+import io.github.asterlywin.navora.player.api.ControlBus
+import io.github.asterlywin.navora.player.api.ControlCommand
 import io.github.asterlywin.navora.player.api.DspBus
+import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
 import io.github.asterlywin.navora.player.api.RepeatMode
@@ -47,12 +65,17 @@ import kotlinx.coroutines.launch
  * Bluetooth controls come from the session), the DSP chain (EQ + ReplayGain gain),
  * the persistent queue, and the sleep timer. Gapless is ExoPlayer's playlist default.
  */
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var repository: LibraryRepository
     private lateinit var player: ExoPlayer
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaLibrarySession? = null
+    private var lastSearchQuery: String = ""
+    private var lastWidgetSignature: String = ""
+    private var lastHeadsetPressAtMs: Long = 0L
+    private var headsetPressJob: Job? = null
+    private var wasPlayingBeforeDisconnect: Boolean = false
 
     // One DSP chain per player: crossfade's helper must sound identical.
     private class DspChain(onLevel: (io.github.asterlywin.navora.core.dspmath.LevelReading) -> Unit) {
@@ -134,7 +157,7 @@ class PlaybackService : MediaSessionService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaLibrarySession.Builder(this, player, libraryCallback)
             .apply { sessionActivity?.let { setSessionActivity(it) } }
             .build()
 
@@ -193,12 +216,68 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        registerDeviceReceiver()
         restoreQueue()
         instance.value = this
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
-        mediaSession
+    /**
+     * Wired headset and Bluetooth connect/disconnect behaviour (phase 5),
+     * driven by [ControlBus] settings. Every path is guarded: a device
+     * event with an empty queue or a deleted track does nothing.
+     */
+    private val deviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val settings = ControlBus.settings.value.sanitized()
+            when (intent.action) {
+                AudioManager.ACTION_HEADSET_PLUG -> {
+                    val plugged = intent.getIntExtra("state", 0) == 1
+                    if (plugged) {
+                        if (settings.resumeOnHeadsetConnect) play()
+                    } else {
+                        wasPlayingBeforeDisconnect = ::player.isInitialized && player.isPlaying
+                        if (settings.pauseOnHeadsetDisconnect && wasPlayingBeforeDisconnect) {
+                            pause()
+                        }
+                    }
+                }
+                BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    if (settings.resumeOnBluetoothConnect) play()
+                }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    wasPlayingBeforeDisconnect = ::player.isInitialized && player.isPlaying
+                    if (settings.pauseOnBluetoothDisconnect && wasPlayingBeforeDisconnect) {
+                        pause()
+                    }
+                }
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
+                    // ExoPlayer already pauses (handleAudioBecomingNoisy);
+                    // honour the user's choice to keep playing instead.
+                    if (!settings.pauseOnHeadsetDisconnect &&
+                        ::player.isInitialized && queueManager.current != null
+                    ) {
+                        player.play()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun registerDeviceReceiver() {
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(AudioManager.ACTION_HEADSET_PLUG)
+                addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+                addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            }
+            registerReceiver(deviceReceiver, filter)
+        }.onFailure { Log.e(TAG, "Device receiver registration failed", it) }
+    }
+
+    override fun onGetSession(
+        controllerInfo: MediaSession.ControllerInfo,
+    ): MediaLibrarySession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         flushItemStats(completed = false)
@@ -209,6 +288,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(deviceReceiver) }
+        headsetPressJob?.cancel()
         crossfader?.release()
         crossfader = null
         if (::outputMonitor.isInitialized) outputMonitor.clearBitPerfect()
@@ -304,14 +385,41 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    fun play() = player.play()
+    fun play() {
+        if (queueManager.isEmpty) {
+            // Widget/Tile/Auto resume after process death: restore the
+            // persisted queue first, then play it.
+            scope.launch {
+                val persisted = runCatching { repository.loadQueue() }.getOrNull()
+                if (persisted != null && queueManager.isEmpty) {
+                    restored = true
+                    queueManager.restore(
+                        tracks = persisted.tracks,
+                        originalTracks = persisted.originalTracks,
+                        currentIndex = persisted.currentIndex,
+                        shuffle = persisted.shuffle,
+                        repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
+                            .getOrDefault(RepeatMode.OFF),
+                    )
+                    queueManager.setSmartShuffle(persisted.smartShuffle)
+                    loadQueueIntoPlayer(
+                        startIndex = persisted.currentIndex,
+                        startPositionMs = persisted.positionMs,
+                        playWhenReady = true,
+                    )
+                }
+            }
+        } else {
+            player.play()
+        }
+    }
     fun pause() {
         player.pause()
         persistQueue()
     }
 
     fun togglePlayPause() {
-        if (player.isPlaying) pause() else player.play()
+        if (player.isPlaying) pause() else play()
     }
 
     fun next() {
@@ -402,6 +510,102 @@ class PlaybackService : MediaSessionService() {
         player.stop()
         persistQueue()
         publishState()
+    }
+
+    // Phase 5 extended control commands --------------------------------------
+
+    fun seekForward() {
+        val step = ControlBus.settings.value.sanitized().seekStepSeconds * 1_000L
+        val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        seekTo((player.currentPosition + step).coerceAtMost(duration))
+    }
+
+    fun seekBackward() {
+        val step = ControlBus.settings.value.sanitized().seekStepSeconds * 1_000L
+        seekTo((player.currentPosition - step).coerceAtLeast(0L))
+    }
+
+    fun toggleShuffle() = setShuffle(!queueManager.shuffle)
+
+    fun cycleRepeat() {
+        setRepeat(
+            when (queueManager.repeat) {
+                RepeatMode.OFF -> RepeatMode.ALL
+                RepeatMode.ALL -> RepeatMode.ONE
+                RepeatMode.ONE -> RepeatMode.OFF
+            },
+        )
+    }
+
+    /** First track of the next different album in the queue. */
+    fun nextAlbum() {
+        val queue = queueManager.queue
+        val current = queueManager.current ?: return
+        val index = (queueManager.currentIndex + 1 until queue.size)
+            .firstOrNull { queue[it].album != current.album || queue[it].albumArtist != current.albumArtist }
+            ?: return
+        seekToIndex(index)
+    }
+
+    /** First track of the previous different album in the queue. */
+    fun previousAlbum() {
+        val queue = queueManager.queue
+        val current = queueManager.current ?: return
+        var index = queueManager.currentIndex - 1
+        // Skip the rest of the current album backwards.
+        while (index >= 0 && queue[index].album == current.album &&
+            queue[index].albumArtist == current.albumArtist
+        ) {
+            index--
+        }
+        if (index < 0) return
+        val album = queue[index].album
+        val artist = queue[index].albumArtist
+        while (index > 0 && queue[index - 1].album == album &&
+            queue[index - 1].albumArtist == artist
+        ) {
+            index--
+        }
+        seekToIndex(index)
+    }
+
+    fun toggleFavoriteCurrent() {
+        val track = queueManager.current ?: return
+        scope.launch {
+            runCatching {
+                val fresh = repository.trackById(track.id) ?: track
+                repository.setFavorite(track.id, !fresh.isFavorite)
+            }.onFailure { Log.e(TAG, "Favorite toggle failed", it) }
+        }
+    }
+
+    fun stopAndClear() {
+        flushItemStats(completed = false)
+        saveAutoBookmark()
+        clearQueue()
+        publishState()
+    }
+
+    /** Single entry point for every remote surface's command. */
+    fun runCommand(command: ControlCommand) {
+        runCatching {
+            when (command) {
+                ControlCommand.PLAY -> play()
+                ControlCommand.PAUSE -> pause()
+                ControlCommand.TOGGLE -> togglePlayPause()
+                ControlCommand.NEXT -> next()
+                ControlCommand.PREVIOUS -> previous()
+                ControlCommand.STOP -> stopPlayback()
+                ControlCommand.STOP_AND_CLEAR -> stopAndClear()
+                ControlCommand.SEEK_FORWARD -> seekForward()
+                ControlCommand.SEEK_BACKWARD -> seekBackward()
+                ControlCommand.TOGGLE_SHUFFLE -> toggleShuffle()
+                ControlCommand.CYCLE_REPEAT -> cycleRepeat()
+                ControlCommand.NEXT_ALBUM -> nextAlbum()
+                ControlCommand.PREVIOUS_ALBUM -> previousAlbum()
+                ControlCommand.TOGGLE_FAVORITE -> toggleFavoriteCurrent()
+            }
+        }.onFailure { Log.e(TAG, "Control command $command failed", it) }
     }
 
     // Internals -----------------------------------------------------------------
@@ -566,7 +770,7 @@ class PlaybackService : MediaSessionService() {
         ) {
             queueManager.seekToIndex(playerIndex)
         }
-        _state.value = PlaybackState(
+        val newState = PlaybackState(
             queue = queueManager.queue,
             currentIndex = queueManager.currentIndex,
             isPlaying = player.isPlaying,
@@ -579,6 +783,31 @@ class PlaybackService : MediaSessionService() {
             sleepTimerEndsAtMs = sleepEndsAtMs,
             errorMessage = error,
         )
+        _state.value = newState
+        PlaybackBus.state.value = newState
+        notifySurfaces(newState)
+    }
+
+    /**
+     * Widget/Tile sync: broadcast only when what they show changed (track or
+     * playing), never on the position ticker.
+     */
+    private fun notifySurfaces(state: PlaybackState) {
+        val track = state.currentTrack
+        val signature = "${track?.id}|${state.isPlaying}|${track?.title}|${track?.artistDisplay}"
+        if (signature == lastWidgetSignature) return
+        lastWidgetSignature = signature
+        runCatching {
+            sendBroadcast(
+                Intent(ACTION_SURFACE_UPDATE).setPackage(packageName).apply {
+                    putExtra(EXTRA_TITLE, track?.title.orEmpty())
+                    putExtra(EXTRA_ARTIST, track?.artistDisplay.orEmpty())
+                    putExtra(EXTRA_ARTWORK, track?.artworkUri)
+                    putExtra(EXTRA_PLAYING, state.isPlaying)
+                    putExtra(EXTRA_HAS_TRACK, track != null)
+                },
+            )
+        }.onFailure { Log.e(TAG, "Surface update broadcast failed", it) }
     }
 
     private val playerListener = object : Player.Listener {
@@ -650,8 +879,321 @@ class PlaybackService : MediaSessionService() {
             )
             .build()
 
+    // Android Auto / media library -------------------------------------------
+
+    private fun autoTitles(): AutoBrowse.Titles = AutoBrowse.Titles(
+        songs = getString(R.string.auto_songs),
+        albums = getString(R.string.auto_albums),
+        artists = getString(R.string.auto_artists),
+        playlists = getString(R.string.auto_playlists),
+        favorites = getString(R.string.auto_favorites),
+        appName = getString(R.string.auto_app_name),
+    )
+
+    private suspend fun librarySnapshot(): Triple<
+        List<Track>,
+        List<io.github.asterlywin.navora.core.model.Playlist>,
+        Map<Long, List<Track>>,
+        > {
+        val tracks = runCatching { repository.allTracksOnce() }.getOrDefault(emptyList())
+        val realPlaylists = runCatching { repository.playlistsOnce() }
+            .getOrDefault(emptyList())
+        val playlistTracks = realPlaylists.associate { playlist ->
+            playlist.id to runCatching { repository.playlistTracksOnce(playlist.id) }
+                .getOrDefault(emptyList())
+        }
+        return Triple(tracks, realPlaylists, playlistTracks)
+    }
+
+    private fun <T> future(block: suspend () -> T): ListenableFuture<T> {
+        val future = com.google.common.util.concurrent.SettableFuture.create<T>()
+        scope.launch {
+            runCatching { block() }
+                .onSuccess { future.set(it) }
+                .onFailure { future.setException(it) }
+        }
+        return future
+    }
+
+    private fun AutoNode.toMediaItem(): MediaItem {
+        val mediaType = when (kind) {
+            AutoNode.Kind.ROOT -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+            AutoNode.Kind.SONGS -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+            AutoNode.Kind.ALBUMS -> MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
+            AutoNode.Kind.ARTISTS -> MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS
+            AutoNode.Kind.PLAYLISTS -> MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
+            AutoNode.Kind.FAVORITES -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+            AutoNode.Kind.ALBUM -> MediaMetadata.MEDIA_TYPE_ALBUM
+            AutoNode.Kind.ARTIST -> MediaMetadata.MEDIA_TYPE_ARTIST
+            AutoNode.Kind.PLAYLIST -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+            AutoNode.Kind.TRACK -> MediaMetadata.MEDIA_TYPE_MUSIC
+        }
+        val builder = MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle.ifBlank { null })
+                    .setArtist(track?.artistDisplay ?: subtitle.ifBlank { null })
+                    .setAlbumTitle(track?.album)
+                    .setArtworkUri(artworkUri?.let { runCatching { Uri.parse(it) }.getOrNull() })
+                    .setIsBrowsable(isBrowsable)
+                    .setIsPlayable(isPlayable)
+                    .setMediaType(mediaType)
+                    .build(),
+            )
+        track?.let { builder.setUri(Uri.parse(it.uri)) }
+        return builder.build()
+    }
+
+    private val libraryCallback = object : MediaLibrarySession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val commands = SessionCommands.Builder()
+                .addSessionCommands(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.commands,
+                )
+                .apply {
+                    ControlCommand.entries.forEach { command ->
+                        add(SessionCommand(COMMAND_PREFIX + command.name, Bundle.EMPTY))
+                    }
+                }
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            val name = customCommand.customAction.removePrefix(COMMAND_PREFIX)
+            val command = ControlCommand.entries.firstOrNull { it.name == name }
+            return if (command == null) {
+                Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            } else {
+                runCommand(command)
+                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+        }
+
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            // Headset double-press = next track (phase 5 setting). Single
+            // press keeps the platform behaviour after a short wait.
+            if (!ControlBus.settings.value.sanitized().headsetDoublePressNext) {
+                return super.onMediaButtonEvent(session, controller, intent)
+            }
+            val event = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+            } ?: return super.onMediaButtonEvent(session, controller, intent)
+            val isHeadsetButton = event.keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
+                event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            if (!isHeadsetButton || event.action != KeyEvent.ACTION_DOWN ||
+                event.repeatCount > 0
+            ) {
+                return super.onMediaButtonEvent(session, controller, intent)
+            }
+            val now = System.currentTimeMillis()
+            return if (now - lastHeadsetPressAtMs <= 400L) {
+                headsetPressJob?.cancel()
+                lastHeadsetPressAtMs = 0L
+                next()
+                true
+            } else {
+                lastHeadsetPressAtMs = now
+                headsetPressJob?.cancel()
+                headsetPressJob = scope.launch {
+                    delay(420)
+                    togglePlayPause()
+                }
+                true
+            }
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            controller: MediaSession.ControllerInfo,
+            params: MediaLibraryService.LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(
+                LibraryResult.ofItem(AutoBrowse.root(autoTitles()).toMediaItem(), params),
+            )
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            controller: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: MediaLibraryService.LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
+            val (tracks, playlists, playlistTracks) = librarySnapshot()
+            val children = AutoBrowse.children(
+                parentId, tracks, playlists, playlistTracks, autoTitles(),
+            )
+            val paged = children.drop(page.coerceAtLeast(0) * pageSize.coerceAtLeast(1))
+                .take(pageSize.coerceAtLeast(1))
+            LibraryResult.ofItemList(paged.map { it.toMediaItem() }, params)
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            controller: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> = future {
+            val (tracks, playlists, playlistTracks) = librarySnapshot()
+            val node = AutoBrowse.item(mediaId, tracks, playlists, playlistTracks, autoTitles())
+            if (node == null) {
+                LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            } else {
+                LibraryResult.ofItem(node.toMediaItem(), null)
+            }
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            controller: MediaSession.ControllerInfo,
+            query: String,
+            params: MediaLibraryService.LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            lastSearchQuery = query
+            scope.launch {
+                runCatching { session.notifySearchResultChanged(controller, query, 100, params) }
+            }
+            return Futures.immediateFuture(LibraryResult.ofVoid(params))
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            controller: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: MediaLibraryService.LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
+            val tracks = runCatching { repository.allTracksOnce() }
+                .getOrDefault(emptyList())
+            val results = AutoBrowse.search(query.ifBlank { lastSearchQuery }, tracks)
+            val paged = results.drop(page.coerceAtLeast(0) * pageSize.coerceAtLeast(1))
+                .take(pageSize.coerceAtLeast(1))
+            LibraryResult.ofItemList(paged.map { it.toMediaItem() }, params)
+        }
+
+        override fun onSetMediaItems(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = future {
+            resolveForPlayback(mediaItems, startIndex, startPositionMs)
+        }
+
+        override fun onAddMediaItems(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+        ): ListenableFuture<List<MediaItem>> = future {
+            val (tracks, playlists, playlistTracks) = librarySnapshot()
+            mediaItems.flatMap { item ->
+                val expanded = AutoBrowse.expandForPlayback(
+                    item.mediaId, tracks, playlists, playlistTracks, autoTitles(),
+                )
+                expanded?.first?.map { it.toMediaItem() }
+                    ?: listOfNotNull(
+                        AutoBrowse.trackIdOf(item.mediaId)
+                            ?.let { id -> tracks.firstOrNull { it.id == id } }
+                            ?.toMediaItem(),
+                    )
+            }
+        }
+
+        override fun onPlaybackResumption(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = future {
+            val persisted = runCatching { repository.loadQueue() }.getOrNull()
+            if (persisted == null || persisted.tracks.isEmpty()) {
+                throw UnsupportedOperationException("No queue to resume")
+            }
+            MediaSession.MediaItemsWithStartPosition(
+                persisted.tracks.map { it.toMediaItem() },
+                persisted.currentIndex.coerceIn(0, persisted.tracks.lastIndex),
+                persisted.positionMs.coerceAtLeast(0L),
+            )
+        }
+
+        private suspend fun resolveForPlayback(
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): MediaSession.MediaItemsWithStartPosition {
+            val (tracks, playlists, playlistTracks) = librarySnapshot()
+            val first = mediaItems.getOrNull(startIndex.coerceAtLeast(0))
+                ?: mediaItems.firstOrNull()
+            // A browsable container or a single track expands to its context;
+            // an explicit multi-item queue is honoured as sent.
+            if (mediaItems.size == 1 && first != null) {
+                AutoBrowse.expandForPlayback(
+                    first.mediaId, tracks, playlists, playlistTracks, autoTitles(),
+                )?.let { (queue, start) ->
+                    // Keep our queue manager in sync with what Auto plays.
+                    queueManager.setQueue(queue, start)
+                    return MediaSession.MediaItemsWithStartPosition(
+                        queue.map { it.toMediaItem() },
+                        start,
+                        startPositionMs.coerceAtLeast(0L),
+                    )
+                }
+            }
+            val resolved = mediaItems.mapNotNull { item ->
+                AutoBrowse.trackIdOf(item.mediaId)
+                    ?.let { id -> tracks.firstOrNull { it.id == id } }
+                    ?: tracks.firstOrNull { it.uri == item.localConfiguration?.uri?.toString() }
+            }
+            if (resolved.isNotEmpty()) {
+                queueManager.setQueue(
+                    resolved,
+                    startIndex.coerceIn(0, resolved.lastIndex),
+                )
+            }
+            return MediaSession.MediaItemsWithStartPosition(
+                resolved.map { it.toMediaItem() },
+                startIndex.coerceIn(0, maxOf(0, resolved.lastIndex)),
+                startPositionMs.coerceAtLeast(0L),
+            )
+        }
+    }
+
+
     companion object {
         private const val TAG = "PlaybackService"
+
+        /** Broadcast the app widget/Tile receiver listens to. */
+        const val ACTION_SURFACE_UPDATE =
+            "io.github.asterlywin.navora.action.SURFACE_UPDATE"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_ARTIST = "artist"
+        const val EXTRA_ARTWORK = "artwork"
+        const val EXTRA_PLAYING = "playing"
+        const val EXTRA_HAS_TRACK = "has_track"
+
+        /** Custom session command prefix: prefix + ControlCommand name. */
+        const val COMMAND_PREFIX = "io.github.asterlywin.navora.command."
 
         /** The running service in this process, for the UI controller. */
         val instance = MutableStateFlow<PlaybackService?>(null)

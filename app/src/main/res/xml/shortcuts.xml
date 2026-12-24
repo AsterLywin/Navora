@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="resume"
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_play"
+        android:shortcutShortLabel="@string/shortcut_resume_short"
+        android:shortcutLongLabel="@string/shortcut_resume_long">
+        <intent
+            android:action="io.github.asterlywin.navora.action.SHORTCUT"
+            android:targetPackage="io.github.asterlywin.navora"
+            android:targetClass="io.github.asterlywin.navora.MainActivity">
+            <extra android:name="shortcut" android:value="resume" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="shuffle_all"
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_next"
+        android:shortcutShortLabel="@string/shortcut_shuffle_short"
+        android:shortcutLongLabel="@string/shortcut_shuffle_long">
+        <intent
+            android:action="io.github.asterlywin.navora.action.SHORTCUT"
+            android:targetPackage="io.github.asterlywin.navora"
+            android:targetClass="io.github.asterlywin.navora.MainActivity">
+            <extra android:name="shortcut" android:value="shuffle_all" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="favorites"
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_play"
+        android:shortcutShortLabel="@string/shortcut_favorites_short"
+        android:shortcutLongLabel="@string/shortcut_favorites_long">
+        <intent
+            android:action="io.github.asterlywin.navora.action.SHORTCUT"
+            android:targetPackage="io.github.asterlywin.navora"
+            android:targetClass="io.github.asterlywin.navora.MainActivity">
+            <extra android:name="shortcut" android:value="favorites" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="now_playing"
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_play"
+        android:shortcutShortLabel="@string/shortcut_now_playing_short"
+        android:shortcutLongLabel="@string/shortcut_now_playing_long">
+        <intent
+            android:action="io.github.asterlywin.navora.action.SHORTCUT"
+            android:targetPackage="io.github.asterlywin.navora"
+            android:targetClass="io.github.asterlywin.navora.MainActivity">
+            <extra android:name="shortcut" android:value="now_playing" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

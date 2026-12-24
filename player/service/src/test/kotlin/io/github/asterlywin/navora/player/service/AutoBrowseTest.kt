@@ -1,0 +1,125 @@
+package io.github.asterlywin.navora.player.service
+
+import io.github.asterlywin.navora.core.model.Playlist
+import io.github.asterlywin.navora.core.model.Track
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Phase 5 Android Auto browse tree over a small library. */
+class AutoBrowseTest {
+
+    private val titles = AutoBrowse.Titles(
+        songs = "Songs", albums = "Albums", artists = "Artists",
+        playlists = "Playlists", favorites = "Favorites", appName = "Navora",
+    )
+
+    private fun track(
+        id: Long,
+        title: String,
+        artist: String = "دمونز",
+        album: String = "آلبوم یک",
+        favorite: Boolean = false,
+        trackNumber: Int = 0,
+    ) = Track(
+        id = id, title = title, artist = artist, album = album,
+        uri = "content://media/$id", durationMs = 200_000,
+        isFavorite = favorite, trackNumber = trackNumber,
+    )
+
+    private val tracks = listOf(
+        track(1, "دارمت", favorite = true, trackNumber = 2),
+        track(2, "اول", trackNumber = 1),
+        track(3, "دیگر", artist = "خواننده‌ی دیگر", album = "آلبوم دو"),
+    )
+    private val playlists = listOf(
+        Playlist(id = 7, name = "شب", createdAtMs = 1, trackCount = 2),
+    )
+    private val playlistTracks = mapOf(7L to listOf(tracks[2], tracks[0]))
+
+    @Test
+    fun `root categories and children resolve`() {
+        val root = AutoBrowse.children(
+            AutoBrowse.ROOT_ID, tracks, playlists, playlistTracks, titles,
+        )
+        assertEquals(5, root.size)
+        assertTrue(root.all { it.isBrowsable })
+
+        val songs = AutoBrowse.children(
+            AutoBrowse.SONGS_ID, tracks, playlists, playlistTracks, titles,
+        )
+        assertEquals(3, songs.size)
+        assertTrue(songs.all { it.isPlayable })
+
+        val favorites = AutoBrowse.children(
+            AutoBrowse.FAVORITES_ID, tracks, playlists, playlistTracks, titles,
+        )
+        assertEquals(listOf("track:1"), favorites.map { it.mediaId })
+
+        val albums = AutoBrowse.children(
+            AutoBrowse.ALBUMS_ID, tracks, playlists, playlistTracks, titles,
+        )
+        assertEquals(2, albums.size)
+        val albumChildren = AutoBrowse.children(
+            albums.first { it.title == "آلبوم یک" }.mediaId,
+            tracks, playlists, playlistTracks, titles,
+        )
+        // Album order by track number.
+        assertEquals(listOf("track:2", "track:1"), albumChildren.map { it.mediaId })
+
+        val playlistChildren = AutoBrowse.children(
+            "playlist:7", tracks, playlists, playlistTracks, titles,
+        )
+        assertEquals(listOf("track:3", "track:1"), playlistChildren.map { it.mediaId })
+    }
+
+    @Test
+    fun `search matches every word and folds Arabic letters`() {
+        assertEquals(
+            listOf("track:1"),
+            AutoBrowse.search("دارمت دمونز", tracks).map { it.mediaId },
+        )
+        // Arabic ي in the query still finds Persian ی titles/artists.
+        assertEquals(
+            listOf("track:3"),
+            AutoBrowse.search("ديگر", tracks).map { it.mediaId },
+        )
+        assertTrue(AutoBrowse.search("", tracks).isEmpty())
+        assertTrue(AutoBrowse.search("ناموجود", tracks).isEmpty())
+    }
+
+    @Test
+    fun `stale and hostile ids never crash`() {
+        assertNull(AutoBrowse.item("track:999", tracks, playlists, playlistTracks, titles))
+        assertNull(AutoBrowse.item("garbage", tracks, playlists, playlistTracks, titles))
+        assertTrue(
+            AutoBrowse.children("album:%zz", tracks, playlists, playlistTracks, titles)
+                .isEmpty(),
+        )
+        assertTrue(
+            AutoBrowse.children("playlist:abc", tracks, playlists, playlistTracks, titles)
+                .isEmpty(),
+        )
+        assertNull(
+            AutoBrowse.expandForPlayback(
+                "track:999", tracks, playlists, playlistTracks, titles,
+            ),
+        )
+    }
+
+    @Test
+    fun `playing a track expands to its album, a playlist to its tracks`() {
+        val (queue, start) = AutoBrowse.expandForPlayback(
+            "track:1", tracks, playlists, playlistTracks, titles,
+        )!!
+        assertEquals(listOf(2L, 1L), queue.map { it.id })
+        assertEquals(1, start)
+
+        val (playlistQueue, playlistStart) = AutoBrowse.expandForPlayback(
+            "playlist:7", tracks, playlists, playlistTracks, titles,
+        )!!
+        assertEquals(listOf(3L, 1L), playlistQueue.map { it.id })
+        assertEquals(0, playlistStart)
+    }
+}

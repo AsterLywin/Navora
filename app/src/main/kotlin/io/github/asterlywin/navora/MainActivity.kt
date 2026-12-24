@@ -42,6 +42,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +73,11 @@ import io.github.asterlywin.navora.core.media.LyricsLoader
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
 import io.github.asterlywin.navora.core.media.TagEditor
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.NavoraBackup
 import io.github.asterlywin.navora.core.model.TrackSource
+import io.github.asterlywin.navora.core.settingsschema.BackupCodec
+import io.github.asterlywin.navora.core.settingsschema.BackupError
+import io.github.asterlywin.navora.core.settingsschema.BackupResult
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.CrackDivider
@@ -95,6 +104,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var container: AppContainer
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
+    private var pendingShortcut by mutableStateOf<String?>(null)
+    private var pendingVoiceQuery by mutableStateOf<String?>(null)
 
     override fun attachBaseContext(newBase: Context) {
         val language = runCatching {
@@ -121,15 +132,27 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         container = AppContainer(applicationContext)
         pendingExternalUri = extractAudioUri(intent)
+        pendingShortcut = intent?.getStringExtra(EXTRA_SHORTCUT)
+        pendingVoiceQuery = extractVoiceQuery(intent)
         setContent {
             val settings by container.settingsStore.settings.collectAsStateWithLifecycle()
-            NavoraTheme(themeMode = settings.themeMode, accent = settings.accent) {
+            NavoraTheme(
+                themeMode = settings.themeMode,
+                accent = settings.accent,
+                readyTheme = settings.readyTheme,
+                fontChoice = settings.fontChoice,
+                textScalePercent = settings.textScalePercent,
+            ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     NavoraApp(
                         container = container,
                         externalUri = pendingExternalUri,
                         onExternalConsumed = { pendingExternalUri = null },
                         onLanguageChanged = { recreate() },
+                        shortcut = pendingShortcut,
+                        onShortcutConsumed = { pendingShortcut = null },
+                        voiceQuery = pendingVoiceQuery,
+                        onVoiceQueryConsumed = { pendingVoiceQuery = null },
                     )
                 }
             }
@@ -139,6 +162,25 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         pendingExternalUri = extractAudioUri(intent)
+        pendingShortcut = intent.getStringExtra(EXTRA_SHORTCUT)
+        pendingVoiceQuery = extractVoiceQuery(intent)
+    }
+
+    /** Assistant/voice search: "play <query>" arrives as MEDIA_PLAY_FROM_SEARCH. */
+    private fun extractVoiceQuery(intent: Intent?): String? {
+        if (intent?.action != "android.media.action.MEDIA_PLAY_FROM_SEARCH") return null
+        return intent.getStringExtra(android.app.SearchManager.QUERY)
+            ?.trim()?.takeIf { it.isNotEmpty() }
+            ?: intent.getStringExtra("query")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
+    }
+
+    companion object {
+        const val EXTRA_SHORTCUT = "shortcut"
+        const val SHORTCUT_RESUME = "resume"
+        const val SHORTCUT_SHUFFLE_ALL = "shuffle_all"
+        const val SHORTCUT_FAVORITES = "favorites"
+        const val SHORTCUT_NOW_PLAYING = "now_playing"
     }
 
     private fun extractAudioUri(intent: Intent?): Uri? = when (intent?.action) {
@@ -178,8 +220,13 @@ private fun NavoraApp(
     externalUri: Uri?,
     onExternalConsumed: () -> Unit,
     onLanguageChanged: () -> Unit,
+    shortcut: String? = null,
+    onShortcutConsumed: () -> Unit = {},
+    voiceQuery: String? = null,
+    onVoiceQueryConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val resources = androidx.compose.ui.platform.LocalResources.current
     val scope = rememberCoroutineScope()
     val settings by container.settingsStore.settings.collectAsStateWithLifecycle()
     var destination by remember { mutableStateOf(Destination.LIBRARY) }
@@ -187,6 +234,12 @@ private fun NavoraApp(
     var scanFailed by remember { mutableStateOf(false) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
+    var pendingRestore by remember { mutableStateOf<NavoraBackup?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    val configuration = LocalConfiguration.current
+    // Landscape phones and tablets get a navigation rail (phase 5 layout).
+    val wideLayout = configuration.screenWidthDp >= 600 ||
+        configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -303,6 +356,176 @@ private fun NavoraApp(
         }
     }
 
+    // Launcher shortcuts (phase 5).
+    LaunchedEffect(shortcut, hasPermission) {
+        val action = shortcut ?: return@LaunchedEffect
+        if (!hasPermission && action != MainActivity.SHORTCUT_NOW_PLAYING) {
+            return@LaunchedEffect
+        }
+        onShortcutConsumed()
+        when (action) {
+            MainActivity.SHORTCUT_RESUME -> container.controller.play()
+            MainActivity.SHORTCUT_NOW_PLAYING -> destination = Destination.NOW_PLAYING
+            MainActivity.SHORTCUT_SHUFFLE_ALL -> {
+                val tracks = withContext(Dispatchers.IO) {
+                    runCatching { container.repository.allTracksOnce() }
+                        .getOrDefault(emptyList())
+                }
+                if (tracks.isNotEmpty()) {
+                    container.controller.playQueue(tracks, 0)
+                    container.controller.setShuffle(true)
+                    destination = Destination.NOW_PLAYING
+                }
+            }
+            MainActivity.SHORTCUT_FAVORITES -> {
+                val tracks = withContext(Dispatchers.IO) {
+                    runCatching { container.repository.allTracksOnce() }
+                        .getOrDefault(emptyList())
+                }.filter { it.isFavorite }
+                if (tracks.isNotEmpty()) {
+                    container.controller.playQueue(tracks, 0)
+                    destination = Destination.NOW_PLAYING
+                }
+            }
+        }
+    }
+
+    // Voice search: play the best library matches for the spoken query.
+    LaunchedEffect(voiceQuery, hasPermission) {
+        val query = voiceQuery ?: return@LaunchedEffect
+        if (!hasPermission) return@LaunchedEffect
+        onVoiceQueryConsumed()
+        val tracks = withContext(Dispatchers.IO) {
+            runCatching { container.repository.allTracksOnce() }.getOrDefault(emptyList())
+        }
+        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val matches = if (words.isEmpty()) {
+            tracks
+        } else {
+            tracks.filter { track ->
+                val haystack = "${track.title} ${track.artistDisplay} ${track.album}"
+                    .lowercase()
+                words.all { it in haystack }
+            }
+        }
+        if (matches.isNotEmpty()) {
+            container.controller.playQueue(matches, 0)
+            destination = Destination.NOW_PLAYING
+        }
+    }
+
+    // Phase 5 backup / settings file flows. Writing goes through the system
+    // file picker; reading validates fully before anything is applied, and
+    // a restore always asks for confirmation first.
+    fun showMessage(message: String) {
+        scope.launch { snackbar.showSnackbar(message) }
+    }
+    val backupCreateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (playlists, trackData, bookmarks) =
+                        container.repository.exportBackupData()
+                    val backup = NavoraBackup(
+                        createdAtMs = System.currentTimeMillis(),
+                        settings = settings.toMap(),
+                        playlists = playlists,
+                        trackData = trackData,
+                        bookmarks = bookmarks,
+                    )
+                    val text = BackupCodec.encodeBackup(backup)
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(text.encodeToByteArray())
+                    } ?: error("No output stream")
+                }
+            }
+            showMessage(
+                resources.getString(
+                    if (result.isSuccess) R.string.backup_done else R.string.backup_failed,
+                ),
+            )
+        }
+    }
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                readBackupText(context, uri)?.let { BackupCodec.decodeBackup(it) }
+                    ?: BackupResult.Failed(BackupError.CORRUPT)
+            }
+            when (decoded) {
+                is BackupResult.Ok -> pendingRestore = decoded.value
+                is BackupResult.Failed -> showMessage(
+                    resources.getString(
+                        when (decoded.error) {
+                            BackupError.CORRUPT -> R.string.backup_corrupt
+                            BackupError.UNSUPPORTED_VERSION -> R.string.backup_unsupported
+                            BackupError.TOO_LARGE -> R.string.backup_too_large
+                        },
+                    ),
+                )
+            }
+        }
+    }
+    val settingsExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = BackupCodec.encodeSettings(settings)
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(text.encodeToByteArray())
+                    } ?: error("No output stream")
+                }
+            }
+            showMessage(
+                resources.getString(
+                    if (result.isSuccess) {
+                        R.string.settings_export_done
+                    } else {
+                        R.string.backup_failed
+                    },
+                ),
+            )
+        }
+    }
+    val settingsImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                readBackupText(context, uri)?.let { BackupCodec.decodeSettings(it) }
+                    ?: BackupResult.Failed(BackupError.CORRUPT)
+            }
+            when (decoded) {
+                is BackupResult.Ok -> {
+                    val languageChanged = decoded.value.language != settings.language
+                    container.settingsStore.update { decoded.value }
+                    showMessage(resources.getString(R.string.settings_import_done))
+                    if (languageChanged) onLanguageChanged()
+                }
+                is BackupResult.Failed -> showMessage(
+                    resources.getString(
+                        when (decoded.error) {
+                            BackupError.CORRUPT -> R.string.settings_file_corrupt
+                            BackupError.UNSUPPORTED_VERSION ->
+                                R.string.settings_file_unsupported
+                            BackupError.TOO_LARGE -> R.string.settings_file_too_large
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
     if (!hasPermission) {
         Column(
             Modifier.fillMaxSize().padding(32.dp),
@@ -331,7 +554,17 @@ private fun NavoraApp(
 
     val playback by container.controller.state.collectAsStateWithLifecycle()
 
+    val destinations = listOf(
+        Triple(Destination.LIBRARY, Icons.Filled.LibraryMusic, R.string.nav_library),
+        Triple(Destination.PLAYLISTS, Icons.Filled.QueueMusic, R.string.nav_playlists),
+        Triple(Destination.FILES, Icons.Filled.Folder, R.string.nav_files),
+        Triple(Destination.NOW_PLAYING, Icons.Filled.PlayArrow, R.string.nav_now_playing),
+        Triple(Destination.SOUND, Icons.Filled.Equalizer, R.string.nav_sound),
+        Triple(Destination.SETTINGS, Icons.Filled.Settings, R.string.nav_settings),
+    )
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column {
                 if (destination != Destination.NOW_PLAYING && playback.currentTrack != null) {
@@ -341,48 +574,35 @@ private fun NavoraApp(
                     )
                     CrackDivider()
                 }
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = destination == Destination.LIBRARY,
-                        onClick = { destination = Destination.LIBRARY },
-                        icon = { Icon(Icons.Filled.LibraryMusic, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_library)) },
-                    )
-                    NavigationBarItem(
-                        selected = destination == Destination.PLAYLISTS,
-                        onClick = { destination = Destination.PLAYLISTS },
-                        icon = { Icon(Icons.Filled.QueueMusic, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_playlists)) },
-                    )
-                    NavigationBarItem(
-                        selected = destination == Destination.FILES,
-                        onClick = { destination = Destination.FILES },
-                        icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_files)) },
-                    )
-                    NavigationBarItem(
-                        selected = destination == Destination.NOW_PLAYING,
-                        onClick = { destination = Destination.NOW_PLAYING },
-                        icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_now_playing)) },
-                    )
-                    NavigationBarItem(
-                        selected = destination == Destination.SOUND,
-                        onClick = { destination = Destination.SOUND },
-                        icon = { Icon(Icons.Filled.Equalizer, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_sound)) },
-                    )
-                    NavigationBarItem(
-                        selected = destination == Destination.SETTINGS,
-                        onClick = { destination = Destination.SETTINGS },
-                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_settings)) },
-                    )
+                if (!wideLayout) {
+                    NavigationBar {
+                        destinations.forEach { (dest, icon, labelRes) ->
+                            NavigationBarItem(
+                                selected = destination == dest,
+                                onClick = { destination = dest },
+                                icon = { Icon(icon, contentDescription = null) },
+                                label = { Text(stringResource(labelRes)) },
+                            )
+                        }
+                    }
                 }
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Row(Modifier.fillMaxSize().padding(padding)) {
+            if (wideLayout) {
+                NavigationRail {
+                    destinations.forEach { (dest, icon, labelRes) ->
+                        NavigationRailItem(
+                            selected = destination == dest,
+                            onClick = { destination = dest },
+                            icon = { Icon(icon, contentDescription = null) },
+                            label = { Text(stringResource(labelRes)) },
+                        )
+                    }
+                }
+            }
+        Box(Modifier.weight(1f).fillMaxSize()) {
             when (destination) {
                 Destination.LIBRARY -> {
                     val viewModel: LibraryViewModel = viewModel(
@@ -498,6 +718,22 @@ private fun NavoraApp(
                         folders = folders,
                         onRescan = { rescan() },
                         versionName = BuildConfig.VERSION_NAME,
+                        onCreateBackup = {
+                            backupCreateLauncher.launch("navora-backup.json")
+                        },
+                        onRestoreBackup = {
+                            backupRestoreLauncher.launch(
+                                arrayOf("application/json", "text/plain", "*/*"),
+                            )
+                        },
+                        onExportSettings = {
+                            settingsExportLauncher.launch("navora-settings.json")
+                        },
+                        onImportSettings = {
+                            settingsImportLauncher.launch(
+                                arrayOf("application/json", "text/plain", "*/*"),
+                            )
+                        },
                     )
                 }
             }
@@ -525,6 +761,70 @@ private fun NavoraApp(
                 }
             }
         }
+        }
+    }
+
+    pendingRestore?.let { backup ->
+        AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            title = { Text(stringResource(R.string.restore_confirm_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.restore_confirm_body))
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        stringResource(
+                            R.string.restore_confirm_summary,
+                            backup.playlists.size,
+                            backup.bookmarks.size,
+                            backup.trackData.size,
+                        ),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRestore = null
+                        scope.launch {
+                            // Database first (one transaction), then settings:
+                            // a failure leaves current data untouched.
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    container.repository.restoreBackupData(backup)
+                                }
+                            }
+                            result.onSuccess { report ->
+                                val restoredSettings =
+                                    io.github.asterlywin.navora.core.settingsschema
+                                        .NavoraSettings.fromMap(backup.settings)
+                                val languageChanged =
+                                    restoredSettings.language != settings.language
+                                container.settingsStore.update { restoredSettings }
+                                showMessage(
+                                    resources.getString(
+                                        R.string.restore_done,
+                                        report.playlistsRestored,
+                                        report.bookmarksRestored,
+                                    ),
+                                )
+                                if (languageChanged) onLanguageChanged()
+                            }.onFailure { error ->
+                                Log.e("NavoraApp", "Restore failed", error)
+                                showMessage(resources.getString(R.string.restore_failed))
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.restore_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestore = null }) {
+                    Text(stringResource(R.string.restore_cancel))
+                }
+            },
+        )
     }
 
     infoTrack?.let { track ->
@@ -717,3 +1017,21 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
         runCatching { retriever.release() }
     }
 }
+
+/**
+ * Reads a backup/settings file with a hard size cap: an oversized or
+ * unreadable file returns null and is refused as corrupt, never OOM.
+ */
+private fun readBackupText(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        val buffer = ByteArray(64 * 1024)
+        val output = java.io.ByteArrayOutputStream()
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            output.write(buffer, 0, read)
+            if (output.size() > BackupCodec.MAX_BYTES) return@runCatching null
+        }
+        output.toByteArray().decodeToString()
+    }
+}.getOrNull()
