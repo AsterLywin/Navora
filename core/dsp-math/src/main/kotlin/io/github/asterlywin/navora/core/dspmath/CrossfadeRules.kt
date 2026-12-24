@@ -1,8 +1,7 @@
 package io.github.asterlywin.navora.core.dspmath
 
 /**
- * Crossfade decision rules. The crossfade engine itself lands in phase 3; the rules are
- * written and tested now (spec phase 1 test list) so the engine has a fixed contract:
+ * Crossfade decision rules (written in phase 1, engine landed in phase 3):
  * never crossfade into a gapless album continuation, never on short tracks, and the fade
  * is clamped to what both tracks can give.
  */
@@ -29,6 +28,48 @@ object CrossfadeRules {
         if (requestedMs > shortest / 2) return 0L // overflow-safe form of shortest < requested*2
         return requestedMs.coerceAtMost(MAX_CROSSFADE_MS)
     }
+
+    /**
+     * Whether [next] is the gapless continuation of [current]: same album and
+     * the very next track number (or, without track numbers, same album and
+     * artist). Such joins are never crossfaded — the album was mastered as one.
+     */
+    fun isGaplessContinuation(
+        currentAlbum: String?,
+        currentArtist: String?,
+        currentTrackNumber: Int,
+        nextAlbum: String?,
+        nextArtist: String?,
+        nextTrackNumber: Int,
+    ): Boolean {
+        val album = currentAlbum?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        if (album != nextAlbum?.trim()?.lowercase()) return false
+        if (currentTrackNumber > 0 && nextTrackNumber > 0) {
+            return nextTrackNumber == currentTrackNumber + 1
+        }
+        val artist = currentArtist?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        return artist == nextArtist?.trim()?.lowercase()
+    }
+
+    /**
+     * Speed factor that brings a silent helper player level with the main one:
+     * [driftMs] is helper position minus main position. Gentle (at most ±10%)
+     * because the helper is silent only until the swap, and a wild factor
+     * would make its buffer underrun. Adapted from Podium's crossfader
+     * levelling (GPL-3.0, credited in NOTICE).
+     */
+    fun catchUpSpeed(driftMs: Long): Float = when {
+        driftMs > 400 -> 0.90f
+        driftMs > 150 -> 0.96f
+        driftMs > IN_STEP_MS -> 0.99f
+        driftMs < -400 -> 1.10f
+        driftMs < -150 -> 1.04f
+        driftMs < -IN_STEP_MS -> 1.01f
+        else -> 1f
+    }
+
+    /** Positions within this many ms count as level for the swap. */
+    const val IN_STEP_MS = 40L
 
     /** Equal-power fade gains at [fraction] (0 = start, 1 = end): (outgoing, incoming). */
     fun equalPowerGains(fraction: Float): Pair<Float, Float> {

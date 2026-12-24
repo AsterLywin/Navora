@@ -1,8 +1,13 @@
 package io.github.asterlywin.navora.core.settingsschema
 
+import io.github.asterlywin.navora.core.dspmath.DspSettings
+import io.github.asterlywin.navora.core.dspmath.EqQuality
 import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
 import io.github.asterlywin.navora.core.dspmath.EqualizerSettings
+import io.github.asterlywin.navora.core.dspmath.PeakLimiter
+import io.github.asterlywin.navora.core.dspmath.PeakNormalizer
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.dspmath.UserEqPreset
 import io.github.asterlywin.navora.core.model.TrackSort
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -48,7 +53,70 @@ data class NavoraSettings(
     val smartPlaylistAutoUpdate: Boolean = true,
     /** Anti-repeat shuffle: avoid the same artist/album back to back. */
     val smartShuffle: Boolean = true,
+    // Phase 3: full DSP. [equalizer]/ReplayGain fields above stay the stored
+    // form; [dsp] is the aggregate the service consumes.
+    val eqPreampDb: Float = 0f,
+    val eqQuality: EqQuality = EqQuality.STANDARD,
+    val eqUserPresetName: String? = null,
+    val userEqPresets: List<UserEqPreset> = emptyList(),
+    val limiterEnabled: Boolean = false,
+    val limiterCeilingDb: Float = PeakLimiter.DEFAULT_CEILING_DB,
+    val normalizerEnabled: Boolean = false,
+    val normalizerTargetDb: Float = PeakNormalizer.DEFAULT_TARGET_DB,
+    val balance: Float = 0f,
+    val mono: Boolean = false,
+    val speed: Float = 1f,
+    val pitchSemitones: Float = 0f,
+    val crossfadeMs: Long = 0L,
+    val bitPerfect: Boolean = false,
 ) {
+    /** The phase-3 DSP aggregate, sanitized. */
+    val dsp: DspSettings
+        get() = DspSettings(
+            equalizer = equalizer.copy(
+                preampDb = eqPreampDb,
+                quality = eqQuality,
+                userPresetName = eqUserPresetName,
+            ),
+            replayGainMode = replayGainMode,
+            replayGainPreampDb = replayGainPreampDb,
+            replayGainPreventClipping = replayGainPreventClipping,
+            limiterEnabled = limiterEnabled,
+            limiterCeilingDb = limiterCeilingDb,
+            normalizerEnabled = normalizerEnabled,
+            normalizerTargetDb = normalizerTargetDb,
+            balance = balance,
+            mono = mono,
+            speed = speed,
+            pitchSemitones = pitchSemitones,
+            crossfadeMs = crossfadeMs,
+            bitPerfect = bitPerfect,
+        ).sanitized()
+
+    /** Applies a DSP-page edit back into the stored fields. */
+    fun withDsp(dsp: DspSettings): NavoraSettings {
+        val safe = dsp.sanitized()
+        return copy(
+            equalizer = safe.equalizer,
+            replayGainMode = safe.replayGainMode,
+            replayGainPreampDb = safe.replayGainPreampDb,
+            replayGainPreventClipping = safe.replayGainPreventClipping,
+            eqPreampDb = safe.equalizer.preampDb,
+            eqQuality = safe.equalizer.quality,
+            eqUserPresetName = safe.equalizer.userPresetName,
+            limiterEnabled = safe.limiterEnabled,
+            limiterCeilingDb = safe.limiterCeilingDb,
+            normalizerEnabled = safe.normalizerEnabled,
+            normalizerTargetDb = safe.normalizerTargetDb,
+            balance = safe.balance,
+            mono = safe.mono,
+            speed = safe.speed,
+            pitchSemitones = safe.pitchSemitones,
+            crossfadeMs = safe.crossfadeMs,
+            bitPerfect = safe.bitPerfect,
+        )
+    }
+
     fun toMap(): Map<String, String> = buildMap {
         put(KEY_THEME_MODE, themeMode.name)
         put(KEY_ACCENT, accent.name)
@@ -67,6 +135,20 @@ data class NavoraSettings(
         put(KEY_AUTO_BOOKMARK, autoBookmark.toString())
         put(KEY_SMART_AUTO_UPDATE, smartPlaylistAutoUpdate.toString())
         put(KEY_SMART_SHUFFLE, smartShuffle.toString())
+        put(KEY_EQ_PREAMP, eqPreampDb.toString())
+        put(KEY_EQ_QUALITY, eqQuality.name)
+        eqUserPresetName?.let { put(KEY_EQ_USER_PRESET, it) }
+        put(KEY_USER_PRESETS, encodeUserPresets(userEqPresets))
+        put(KEY_LIMITER_ENABLED, limiterEnabled.toString())
+        put(KEY_LIMITER_CEILING, limiterCeilingDb.toString())
+        put(KEY_NORMALIZER_ENABLED, normalizerEnabled.toString())
+        put(KEY_NORMALIZER_TARGET, normalizerTargetDb.toString())
+        put(KEY_BALANCE, balance.toString())
+        put(KEY_MONO, mono.toString())
+        put(KEY_SPEED, speed.toString())
+        put(KEY_PITCH, pitchSemitones.toString())
+        put(KEY_CROSSFADE_MS, crossfadeMs.toString())
+        put(KEY_BIT_PERFECT, bitPerfect.toString())
     }
 
     companion object {
@@ -87,24 +169,54 @@ data class NavoraSettings(
         const val KEY_AUTO_BOOKMARK = "auto_bookmark"
         const val KEY_SMART_AUTO_UPDATE = "smart_playlist_auto_update"
         const val KEY_SMART_SHUFFLE = "smart_shuffle"
+        const val KEY_EQ_PREAMP = "eq_preamp_db"
+        const val KEY_EQ_QUALITY = "eq_quality"
+        const val KEY_EQ_USER_PRESET = "eq_user_preset_name"
+        const val KEY_USER_PRESETS = "eq_user_presets"
+        const val KEY_LIMITER_ENABLED = "limiter_enabled"
+        const val KEY_LIMITER_CEILING = "limiter_ceiling_db"
+        const val KEY_NORMALIZER_ENABLED = "normalizer_enabled"
+        const val KEY_NORMALIZER_TARGET = "normalizer_target_db"
+        const val KEY_BALANCE = "balance"
+        const val KEY_MONO = "mono"
+        const val KEY_SPEED = "speed"
+        const val KEY_PITCH = "pitch_semitones"
+        const val KEY_CROSSFADE_MS = "crossfade_ms"
+        const val KEY_BIT_PERFECT = "bit_perfect"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
             val defaults = NavoraSettings()
-            val gains = map[KEY_EQ_GAINS]
+            val rawGains = map[KEY_EQ_GAINS]
                 ?.split(",")
-                ?.mapNotNull { it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() } }
-                ?.takeIf { it.size == EqualizerSettings.BANDS_HZ.size }
-                ?: defaults.equalizer.gainsDb
-            return NavoraSettings(
+                ?.map { it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() } }
+            val eqEnabled = map[KEY_EQ_ENABLED]?.toBooleanStrictOrNull()
+                ?: defaults.equalizer.enabled
+            val eqPreset = enumOrDefault(map[KEY_EQ_PRESET], defaults.equalizer.preset)
+            // Phase 1 stored 10 gains; map that curve onto the 20 bands so
+            // the user's sound survives. Anything else broken falls back.
+            val equalizer = when {
+                rawGains != null && rawGains.size == EqualizerSettings.BANDS_HZ.size &&
+                    rawGains.all { it != null } -> EqualizerSettings(
+                    enabled = eqEnabled,
+                    preset = eqPreset,
+                    gainsDb = rawGains.filterNotNull().map {
+                        it.coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB)
+                    },
+                )
+                rawGains != null && rawGains.size == EqualizerSettings.LEGACY_BANDS_HZ.size &&
+                    rawGains.all { it != null } -> EqualizerSettings.fromLegacy10Band(
+                    enabled = eqEnabled,
+                    preset = eqPreset,
+                    gainsDb = rawGains.filterNotNull(),
+                )
+                else -> defaults.equalizer.copy(enabled = eqEnabled)
+            }
+            val parsed = NavoraSettings(
                 themeMode = enumOrDefault(map[KEY_THEME_MODE], defaults.themeMode),
                 accent = enumOrDefault(map[KEY_ACCENT], defaults.accent),
                 language = enumOrDefault(map[KEY_LANGUAGE], defaults.language),
-                equalizer = EqualizerSettings(
-                    enabled = map[KEY_EQ_ENABLED]?.toBooleanStrictOrNull() ?: defaults.equalizer.enabled,
-                    preset = enumOrDefault(map[KEY_EQ_PRESET], defaults.equalizer.preset),
-                    gainsDb = gains.map { it.coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB) },
-                ),
+                equalizer = equalizer,
                 replayGainMode = enumOrDefault(map[KEY_RG_MODE], defaults.replayGainMode),
                 // "NaN"/"Infinity" parse as floats and coerceIn keeps NaN;
                 // a NaN slider value crashes Compose, so reject non-finite.
@@ -128,7 +240,101 @@ data class NavoraSettings(
                     ?: defaults.smartPlaylistAutoUpdate,
                 smartShuffle = map[KEY_SMART_SHUFFLE]?.toBooleanStrictOrNull()
                     ?: defaults.smartShuffle,
+                eqPreampDb = finiteFloat(map[KEY_EQ_PREAMP], defaults.eqPreampDb)
+                    .coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB),
+                eqQuality = enumOrDefault(map[KEY_EQ_QUALITY], defaults.eqQuality),
+                eqUserPresetName = map[KEY_EQ_USER_PRESET]
+                    ?.trim()?.take(UserEqPreset.MAX_NAME_LENGTH)?.takeIf { it.isNotEmpty() }
+                    ?.takeIf { equalizer.preset == EqualizerPreset.USER },
+                userEqPresets = decodeUserPresets(map[KEY_USER_PRESETS]),
+                limiterEnabled = map[KEY_LIMITER_ENABLED]?.toBooleanStrictOrNull()
+                    ?: defaults.limiterEnabled,
+                limiterCeilingDb = PeakLimiter.sanitizeCeilingDb(
+                    finiteFloat(map[KEY_LIMITER_CEILING], defaults.limiterCeilingDb),
+                ),
+                normalizerEnabled = map[KEY_NORMALIZER_ENABLED]?.toBooleanStrictOrNull()
+                    ?: defaults.normalizerEnabled,
+                normalizerTargetDb = PeakNormalizer.sanitizeTargetDb(
+                    finiteFloat(map[KEY_NORMALIZER_TARGET], defaults.normalizerTargetDb),
+                ),
+                balance = finiteFloat(map[KEY_BALANCE], defaults.balance).coerceIn(-1f, 1f),
+                mono = map[KEY_MONO]?.toBooleanStrictOrNull() ?: defaults.mono,
+                speed = DspSettings.sanitizeSpeed(finiteFloat(map[KEY_SPEED], defaults.speed)),
+                pitchSemitones = DspSettings.sanitizePitch(
+                    finiteFloat(map[KEY_PITCH], defaults.pitchSemitones),
+                ),
+                crossfadeMs = (map[KEY_CROSSFADE_MS]?.toLongOrNull() ?: defaults.crossfadeMs)
+                    .coerceIn(0L, 12_000L),
+                bitPerfect = map[KEY_BIT_PERFECT]?.toBooleanStrictOrNull()
+                    ?: defaults.bitPerfect,
             )
+            // Preamp/quality/user-preset live in their own keys; fold them
+            // back into the equalizer value so round trips are exact.
+            return parsed.copy(
+                equalizer = parsed.equalizer.copy(
+                    preampDb = parsed.eqPreampDb,
+                    quality = parsed.eqQuality,
+                    userPresetName = parsed.eqUserPresetName,
+                ),
+            )
+        }
+
+        private fun finiteFloat(raw: String?, default: Float): Float =
+            raw?.toFloatOrNull()?.takeIf { it.isFinite() } ?: default
+
+        /**
+         * User presets as lines of `name\tgains\tpreamp`; the name is
+         * percent-encoded so tabs/newlines in it cannot break the format.
+         */
+        internal fun encodeUserPresets(presets: List<UserEqPreset>): String =
+            presets.take(UserEqPreset.MAX_PRESETS).joinToString("\n") { preset ->
+                val name = preset.name.encodeToByteArray().joinToString("") { byte ->
+                    val b = byte.toInt() and 0xFF
+                    if (b in 0x21..0x7E && b != '%'.code) b.toChar().toString()
+                    else "%%%02X".format(b)
+                }
+                "$name\t${preset.gainsDb.joinToString(",")}\t${preset.preampDb}"
+            }
+
+        internal fun decodeUserPresets(raw: String?): List<UserEqPreset> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split("\n").mapNotNull { line ->
+                val parts = line.split("\t")
+                if (parts.size != 3) return@mapNotNull null
+                val name = decodePercent(parts[0])
+                    ?.trim()?.take(UserEqPreset.MAX_NAME_LENGTH)
+                    ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val gains = parts[1].split(",")
+                    .map { it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() } }
+                if (gains.size != EqualizerSettings.BANDS_HZ.size || gains.any { it == null }) {
+                    return@mapNotNull null
+                }
+                UserEqPreset(
+                    name = name,
+                    gainsDb = gains.filterNotNull().map {
+                        it.coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB)
+                    },
+                    preampDb = finiteFloat(parts[2], 0f)
+                        .coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB),
+                )
+            }.distinctBy { it.name }.take(UserEqPreset.MAX_PRESETS)
+        }
+
+        private fun decodePercent(raw: String): String? {
+            val bytes = mutableListOf<Byte>()
+            var i = 0
+            while (i < raw.length) {
+                if (raw[i] == '%') {
+                    if (i + 2 >= raw.length) return null
+                    val value = raw.substring(i + 1, i + 3).toIntOrNull(16) ?: return null
+                    bytes.add(value.toByte())
+                    i += 3
+                } else {
+                    bytes.add(raw[i].code.toByte())
+                    i++
+                }
+            }
+            return runCatching { bytes.toByteArray().decodeToString() }.getOrNull()
         }
 
         private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =

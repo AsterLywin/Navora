@@ -17,8 +17,11 @@ object Biquad {
     /** An octave-wide peaking filter: Q = √2. */
     private val Q = sqrt(2.0)
 
+    /** Half-octave bands (the 20-band layout): Q = √(2^0.5)/(2^0.5−1) ≈ 2.87. */
+    const val HALF_OCTAVE_Q = 2.871
+
     /** Normalised coefficients: b0, b1, b2, a1, a2 (a0 folded in). */
-    fun peaking(f0Hz: Double, gainDb: Double, sampleRateHz: Double): DoubleArray {
+    fun peaking(f0Hz: Double, gainDb: Double, sampleRateHz: Double, q: Double = Q): DoubleArray {
         if (!f0Hz.isFinite() || !gainDb.isFinite() || !sampleRateHz.isFinite() ||
             f0Hz <= 0.0 || sampleRateHz <= 0.0 || f0Hz >= sampleRateHz / 2
         ) {
@@ -26,7 +29,8 @@ object Biquad {
         }
         val a = 10.0.pow(gainDb.coerceIn(-24.0, 24.0) / 40)
         val w0 = 2 * PI * f0Hz / sampleRateHz
-        val alpha = sin(w0) / (2 * Q)
+        val safeQ = if (q.isFinite() && q > 0.0) q else Q
+        val alpha = sin(w0) / (2 * safeQ)
         val a0 = 1 + alpha / a
         return doubleArrayOf(
             (1 + alpha * a) / a0,

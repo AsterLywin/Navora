@@ -1,7 +1,7 @@
 package io.github.asterlywin.navora.player.api
 
-import io.github.asterlywin.navora.core.dspmath.EqualizerSettings
-import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.dspmath.DspSettings
+import io.github.asterlywin.navora.core.dspmath.LevelReading
 import io.github.asterlywin.navora.core.model.Track
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,12 +68,46 @@ interface PlaybackController {
 }
 
 /**
- * Same-process DSP settings channel between the UI and the playback service.
- * The service observes these flows and reshapes the audio chain live.
+ * Same-process DSP channel between the UI and the playback service.
+ * The service observes [settings] and reshapes the audio chain live;
+ * [level] and [output] flow back for the DSP manager page.
  */
 object DspBus {
-    val equalizer = MutableStateFlow(EqualizerSettings())
-    val replayGainMode = MutableStateFlow(ReplayGainMode.OFF)
-    val replayGainPreampDb = MutableStateFlow(0f)
-    val replayGainPreventClipping = MutableStateFlow(true)
+    val settings = MutableStateFlow(DspSettings())
+    val level = MutableStateFlow(LevelReading())
+    val output = MutableStateFlow(OutputReport())
 }
+
+/** Why bit-perfect is or is not engaged right now. */
+enum class BitPerfectState {
+    /** Not requested. */
+    OFF,
+
+    /** Requested, but this Android version has no bit-perfect mixer (pre-14). */
+    UNSUPPORTED_ANDROID,
+
+    /** Requested, but no USB audio device is attached. */
+    NO_USB_DEVICE,
+
+    /** Requested and a USB device is there, but it offers no bit-perfect mode. */
+    DEVICE_UNSUPPORTED,
+
+    /** The system mixer is in bit-perfect mode and DSP is bypassed. */
+    ACTIVE,
+}
+
+/**
+ * What the sound is really doing: the output device and the current file's
+ * format, as reported by the player and the system. Nulls mean "not known
+ * yet" (nothing loaded), never a guess.
+ */
+data class OutputReport(
+    val deviceName: String? = null,
+    val deviceType: String? = null,
+    val isUsb: Boolean = false,
+    val sampleRateHz: Int? = null,
+    val channelCount: Int? = null,
+    val codec: String? = null,
+    val bitrateKbps: Int? = null,
+    val bitPerfect: BitPerfectState = BitPerfectState.OFF,
+)

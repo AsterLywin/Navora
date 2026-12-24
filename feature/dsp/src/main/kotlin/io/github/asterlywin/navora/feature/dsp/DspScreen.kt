@@ -1,5 +1,6 @@
 package io.github.asterlywin.navora.feature.dsp
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,32 +8,52 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.github.asterlywin.navora.core.dspmath.DspSettings
+import io.github.asterlywin.navora.core.dspmath.EqQuality
 import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
 import io.github.asterlywin.navora.core.dspmath.EqualizerSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.dspmath.UserEqPreset
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.SharpSlider
-import androidx.compose.ui.text.font.FontFamily
+import io.github.asterlywin.navora.player.api.BitPerfectState
+import io.github.asterlywin.navora.player.api.DspBus
+import kotlin.math.log10
 import kotlin.math.roundToInt
 
 /**
- * Phase 1 DSP page: 10-band equalizer with presets and ReplayGain (track/album,
- * preamp, clipping prevention). The 20-band EQ and the rest of the DSP manager
- * arrive in phase 3.
+ * Phase 3 DSP manager: 20-band equalizer with preamp, user presets and
+ * quality levels; ReplayGain; limiter; peak normalizer; balance/mono;
+ * separate speed and pitch; rule-based crossfade; bit-perfect USB output
+ * with a real output-path report; and the level meter / waveform.
+ * Shadow-mask identity throughout: sharp corners, diamond sliders,
+ * monospace numbers, red only for the live peak.
  */
 @Composable
 fun DspScreen(
@@ -40,7 +61,12 @@ fun DspScreen(
     onSettingsChange: (NavoraSettings) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val eq = settings.equalizer
+    val dsp = settings.dsp
+    val eq = dsp.equalizer
+    fun update(transform: (DspSettings) -> DspSettings) {
+        onSettingsChange(settings.withDsp(transform(dsp)))
+    }
+
     Column(
         modifier
             .fillMaxSize()
@@ -55,152 +81,571 @@ fun DspScreen(
         CrackDivider()
         Spacer(Modifier.size(8.dp))
 
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.dsp_equalizer),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Switch(
-                checked = eq.enabled,
-                onCheckedChange = { enabled ->
-                    onSettingsChange(settings.copy(equalizer = eq.copy(enabled = enabled)))
-                },
-            )
-        }
+        LevelMeterSection()
+        Spacer(Modifier.size(16.dp))
 
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            EqualizerPreset.entries
-                .filter { it != EqualizerPreset.CUSTOM }
-                .forEach { preset ->
-                    FilterChip(
-                        selected = eq.preset == preset,
-                        onClick = {
-                            onSettingsChange(
-                                settings.copy(equalizer = eq.withPreset(preset).copy(enabled = true)),
-                            )
-                        },
-                        label = { Text(stringResource(preset.labelRes())) },
-                    )
-                }
-            if (eq.preset == EqualizerPreset.CUSTOM) {
-                FilterChip(
-                    selected = true,
-                    onClick = {},
-                    label = { Text(stringResource(R.string.dsp_preset_custom)) },
-                )
-            }
-        }
+        // --- Equalizer -----------------------------------------------------
+        SectionHeader(
+            title = stringResource(R.string.dsp_equalizer),
+            checked = eq.enabled,
+            onCheckedChange = { enabled ->
+                update { it.copy(equalizer = eq.copy(enabled = enabled)) }
+            },
+        )
+        PresetRow(settings, dsp, onSettingsChange)
         Spacer(Modifier.size(8.dp))
-
         EqualizerSettings.BANDS_HZ.forEachIndexed { band, hz ->
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (hz >= 1000) "${hz / 1000}k" else "$hz",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.size(width = 44.dp, height = 24.dp),
+                    text = bandLabel(hz),
+                    style = MaterialTheme.typography.bodyMedium
+                        .copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.size(width = 48.dp, height = 24.dp),
                 )
                 SharpSlider(
                     value = eq.gainsDb[band],
                     onValueChange = { value ->
-                        val stepped = value.roundToInt().toFloat()
-                        onSettingsChange(
-                            settings.copy(equalizer = eq.withGain(band, stepped).copy(enabled = true)),
-                        )
+                        val stepped = (value * 2).roundToInt() / 2f
+                        update {
+                            it.copy(equalizer = eq.withGain(band, stepped).copy(enabled = true))
+                        }
                     },
                     valueRange = -EqualizerSettings.MAX_GAIN_DB..EqualizerSettings.MAX_GAIN_DB,
-                    steps = (EqualizerSettings.MAX_GAIN_DB * 2 - 1).toInt(),
+                    steps = (EqualizerSettings.MAX_GAIN_DB * 4 - 1).toInt(),
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "%+d".format(eq.gainsDb[band].roundToInt()),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.size(width = 36.dp, height = 24.dp),
+                    text = "%+.1f".format(eq.gainsDb[band]),
+                    style = MaterialTheme.typography.bodyMedium
+                        .copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.size(width = 44.dp, height = 24.dp),
+                )
+            }
+        }
+        LabeledSlider(
+            label = stringResource(R.string.dsp_eq_preamp),
+            valueText = "%+.0f dB".format(eq.preampDb),
+            value = eq.preampDb,
+            valueRange = -15f..15f,
+            steps = 29,
+            onValueChange = { value ->
+                update { it.copy(equalizer = eq.withPreamp(value.roundToInt().toFloat())) }
+            },
+        )
+        Text(
+            text = stringResource(R.string.dsp_eq_quality),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Spacer(Modifier.size(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EqQuality.entries.forEach { quality ->
+                FilterChip(
+                    selected = eq.quality == quality,
+                    onClick = {
+                        update { it.copy(equalizer = eq.copy(quality = quality)) }
+                    },
+                    label = { Text(stringResource(quality.labelRes())) },
                 )
             }
         }
 
+        // --- ReplayGain ----------------------------------------------------
         Spacer(Modifier.size(24.dp))
-        Text(
-            text = stringResource(R.string.dsp_replaygain),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Text(
-            text = stringResource(R.string.dsp_replaygain_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        SectionTitle(stringResource(R.string.dsp_replaygain))
+        Hint(stringResource(R.string.dsp_replaygain_hint))
         Spacer(Modifier.size(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
-                selected = settings.replayGainMode == ReplayGainMode.OFF,
-                onClick = { onSettingsChange(settings.copy(replayGainMode = ReplayGainMode.OFF)) },
+                selected = dsp.replayGainMode == ReplayGainMode.OFF,
+                onClick = { update { it.copy(replayGainMode = ReplayGainMode.OFF) } },
                 label = { Text(stringResource(R.string.dsp_rg_off)) },
             )
             FilterChip(
-                selected = settings.replayGainMode == ReplayGainMode.TRACK,
-                onClick = { onSettingsChange(settings.copy(replayGainMode = ReplayGainMode.TRACK)) },
+                selected = dsp.replayGainMode == ReplayGainMode.TRACK,
+                onClick = { update { it.copy(replayGainMode = ReplayGainMode.TRACK) } },
                 label = { Text(stringResource(R.string.dsp_rg_track)) },
             )
             FilterChip(
-                selected = settings.replayGainMode == ReplayGainMode.ALBUM,
-                onClick = { onSettingsChange(settings.copy(replayGainMode = ReplayGainMode.ALBUM)) },
+                selected = dsp.replayGainMode == ReplayGainMode.ALBUM,
+                onClick = { update { it.copy(replayGainMode = ReplayGainMode.ALBUM) } },
                 label = { Text(stringResource(R.string.dsp_rg_album)) },
             )
         }
-        Spacer(Modifier.size(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.dsp_rg_preamp),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "%+d dB".format(settings.replayGainPreampDb.roundToInt()),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-            )
-        }
-        SharpSlider(
-            value = settings.replayGainPreampDb,
-            onValueChange = { value ->
-                onSettingsChange(settings.copy(replayGainPreampDb = value.roundToInt().toFloat()))
-            },
+        LabeledSlider(
+            label = stringResource(R.string.dsp_rg_preamp),
+            valueText = "%+d dB".format(dsp.replayGainPreampDb.roundToInt()),
+            value = dsp.replayGainPreampDb,
             valueRange = -15f..15f,
             steps = 29,
-            modifier = Modifier.fillMaxWidth(),
+            onValueChange = { value ->
+                update { it.copy(replayGainPreampDb = value.roundToInt().toFloat()) }
+            },
         )
+        SwitchRow(
+            label = stringResource(R.string.dsp_rg_prevent_clipping),
+            checked = dsp.replayGainPreventClipping,
+            onCheckedChange = { checked ->
+                update { it.copy(replayGainPreventClipping = checked) }
+            },
+        )
+
+        // --- Limiter -------------------------------------------------------
+        Spacer(Modifier.size(24.dp))
+        SectionHeader(
+            title = stringResource(R.string.dsp_limiter),
+            checked = dsp.limiterEnabled,
+            onCheckedChange = { enabled -> update { it.copy(limiterEnabled = enabled) } },
+        )
+        Hint(stringResource(R.string.dsp_limiter_hint))
+        LabeledSlider(
+            label = stringResource(R.string.dsp_limiter_ceiling),
+            valueText = "%.1f dB".format(dsp.limiterCeilingDb),
+            value = dsp.limiterCeilingDb,
+            valueRange = -12f..0f,
+            steps = 23,
+            onValueChange = { value ->
+                update { it.copy(limiterCeilingDb = (value * 2).roundToInt() / 2f) }
+            },
+        )
+
+        // --- Normalizer ----------------------------------------------------
+        Spacer(Modifier.size(24.dp))
+        SectionHeader(
+            title = stringResource(R.string.dsp_normalizer),
+            checked = dsp.normalizerEnabled,
+            onCheckedChange = { enabled -> update { it.copy(normalizerEnabled = enabled) } },
+        )
+        Hint(stringResource(R.string.dsp_normalizer_hint))
+        LabeledSlider(
+            label = stringResource(R.string.dsp_normalizer_target),
+            valueText = "%.0f dB".format(dsp.normalizerTargetDb),
+            value = dsp.normalizerTargetDb,
+            valueRange = -24f..0f,
+            steps = 23,
+            onValueChange = { value ->
+                update { it.copy(normalizerTargetDb = value.roundToInt().toFloat()) }
+            },
+        )
+
+        // --- Balance / mono -------------------------------------------------
+        Spacer(Modifier.size(24.dp))
+        SectionTitle(stringResource(R.string.dsp_channels))
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = stringResource(R.string.dsp_rg_prevent_clipping),
-                style = MaterialTheme.typography.bodyLarge,
+                text = stringResource(R.string.dsp_balance_left),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            SharpSlider(
+                value = dsp.balance,
+                onValueChange = { value ->
+                    update { it.copy(balance = (value * 20).roundToInt() / 20f) }
+                },
+                valueRange = -1f..1f,
+                steps = 39,
                 modifier = Modifier.weight(1f),
             )
-            Switch(
-                checked = settings.replayGainPreventClipping,
-                onCheckedChange = { checked ->
-                    onSettingsChange(settings.copy(replayGainPreventClipping = checked))
-                },
+            Text(
+                text = stringResource(R.string.dsp_balance_right),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        SwitchRow(
+            label = stringResource(R.string.dsp_mono),
+            checked = dsp.mono,
+            onCheckedChange = { checked -> update { it.copy(mono = checked) } },
+        )
+
+        // --- Speed / pitch --------------------------------------------------
+        Spacer(Modifier.size(24.dp))
+        SectionTitle(stringResource(R.string.dsp_speed_pitch))
+        LabeledSlider(
+            label = stringResource(R.string.dsp_speed),
+            valueText = "%.2f×".format(dsp.speed),
+            value = dsp.speed,
+            valueRange = DspSettings.MIN_SPEED..DspSettings.MAX_SPEED,
+            steps = 54,
+            onValueChange = { value ->
+                update { it.copy(speed = (value * 20).roundToInt() / 20f) }
+            },
+        )
+        LabeledSlider(
+            label = stringResource(R.string.dsp_pitch),
+            valueText = "%+.0f %s".format(
+                dsp.pitchSemitones,
+                stringResource(R.string.dsp_pitch_unit),
+            ),
+            value = dsp.pitchSemitones,
+            valueRange = DspSettings.MIN_PITCH_SEMITONES..DspSettings.MAX_PITCH_SEMITONES,
+            steps = 23,
+            onValueChange = { value ->
+                update { it.copy(pitchSemitones = value.roundToInt().toFloat()) }
+            },
+        )
+        if (dsp.speed != 1f || dsp.pitchSemitones != 0f) {
+            TextButton(
+                onClick = { update { it.copy(speed = 1f, pitchSemitones = 0f) } },
+            ) {
+                Text(stringResource(R.string.dsp_reset))
+            }
+        }
+
+        // --- Crossfade ------------------------------------------------------
+        Spacer(Modifier.size(24.dp))
+        SectionTitle(stringResource(R.string.dsp_crossfade))
+        Hint(stringResource(R.string.dsp_crossfade_hint))
+        LabeledSlider(
+            label = stringResource(R.string.dsp_crossfade),
+            valueText = if (dsp.crossfadeMs == 0L) {
+                stringResource(R.string.dsp_crossfade_off)
+            } else {
+                stringResource(R.string.dsp_seconds, (dsp.crossfadeMs / 1000).toInt())
+            },
+            value = dsp.crossfadeMs / 1000f,
+            valueRange = 0f..12f,
+            steps = 11,
+            onValueChange = { value ->
+                update { it.copy(crossfadeMs = value.roundToInt() * 1000L) }
+            },
+        )
+
+        // --- Output / bit-perfect ------------------------------------------
+        Spacer(Modifier.size(24.dp))
+        SectionTitle(stringResource(R.string.dsp_output))
+        OutputSection(dsp) { enabled -> update { it.copy(bitPerfect = enabled) } }
+        Spacer(Modifier.size(32.dp))
+    }
+}
+
+@Composable
+private fun LevelMeterSection() {
+    val level by DspBus.level.collectAsState()
+    val silver = MaterialTheme.colorScheme.primary
+    val outline = MaterialTheme.colorScheme.outline
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(R.string.dsp_meter),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            text = if (level.peak > 0f) {
+                "%.1f dB".format(20 * log10(level.peak.toDouble()))
+            } else {
+                "-∞ dB"
+            },
+            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            color = if (level.peak >= 0.99f) {
+                Color(0xFFE11D2E)
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
+    Spacer(Modifier.size(4.dp))
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(48.dp),
+    ) {
+        val buckets = level.waveform
+        if (buckets.isEmpty()) {
+            drawLine(outline, Offset(0f, size.height / 2), Offset(size.width, size.height / 2))
+            return@Canvas
+        }
+        val step = size.width / buckets.size
+        val mid = size.height / 2f
+        buckets.forEachIndexed { i, peak ->
+            val h = (peak.coerceIn(0f, 1f) * mid).coerceAtLeast(1f)
+            val x = i * step + step / 2f
+            drawLine(
+                color = if (peak >= 0.99f) Color(0xFFE11D2E) else silver,
+                start = Offset(x, mid - h),
+                end = Offset(x, mid + h),
+                strokeWidth = (step * 0.6f).coerceAtLeast(1f),
             )
         }
     }
+}
+
+@Composable
+private fun PresetRow(
+    settings: NavoraSettings,
+    dsp: DspSettings,
+    onSettingsChange: (NavoraSettings) -> Unit,
+) {
+    val eq = dsp.equalizer
+    var showSave by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        EqualizerPreset.entries
+            .filter { it != EqualizerPreset.CUSTOM && it != EqualizerPreset.USER }
+            .forEach { preset ->
+                FilterChip(
+                    selected = eq.preset == preset,
+                    onClick = {
+                        onSettingsChange(
+                            settings.withDsp(
+                                dsp.copy(equalizer = eq.withPreset(preset).copy(enabled = true)),
+                            ),
+                        )
+                    },
+                    label = { Text(stringResource(preset.labelRes())) },
+                )
+            }
+        settings.userEqPresets.forEach { user ->
+            FilterChip(
+                selected = eq.preset == EqualizerPreset.USER && eq.userPresetName == user.name,
+                onClick = {
+                    onSettingsChange(
+                        settings.withDsp(
+                            dsp.copy(equalizer = eq.withUserPreset(user).copy(enabled = true)),
+                        ),
+                    )
+                },
+                label = { Text(user.name) },
+            )
+        }
+        if (eq.preset == EqualizerPreset.CUSTOM) {
+            FilterChip(
+                selected = true,
+                onClick = {},
+                label = { Text(stringResource(R.string.dsp_preset_custom)) },
+            )
+        }
+        FilterChip(
+            selected = false,
+            onClick = { showSave = true },
+            label = { Text(stringResource(R.string.dsp_preset_save)) },
+        )
+    }
+    if (eq.preset == EqualizerPreset.USER && eq.userPresetName != null) {
+        TextButton(
+            onClick = {
+                onSettingsChange(
+                    settings.copy(
+                        userEqPresets = settings.userEqPresets
+                            .filterNot { it.name == eq.userPresetName },
+                    ).withDsp(
+                        dsp.copy(
+                            equalizer = eq.copy(
+                                preset = EqualizerPreset.CUSTOM,
+                                userPresetName = null,
+                            ),
+                        ),
+                    ),
+                )
+            },
+        ) {
+            Text(stringResource(R.string.dsp_preset_delete))
+        }
+    }
+    if (showSave) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSave = false },
+            title = { Text(stringResource(R.string.dsp_preset_save_title)) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.dsp_preset_name)) },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = UserEqPreset.sanitizeName(name)
+                        if (clean != null) {
+                            val preset = UserEqPreset(clean, eq.gainsDb, eq.preampDb)
+                            val presets = (settings.userEqPresets
+                                .filterNot { it.name == clean } + preset)
+                                .takeLast(UserEqPreset.MAX_PRESETS)
+                            onSettingsChange(
+                                settings.copy(userEqPresets = presets).withDsp(
+                                    dsp.copy(equalizer = eq.withUserPreset(preset)),
+                                ),
+                            )
+                        }
+                        showSave = false
+                    },
+                ) {
+                    Text(stringResource(R.string.dsp_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSave = false }) {
+                    Text(stringResource(R.string.dsp_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun OutputSection(dsp: DspSettings, onBitPerfectChange: (Boolean) -> Unit) {
+    val output by DspBus.output.collectAsState()
+    SwitchRow(
+        label = stringResource(R.string.dsp_bit_perfect),
+        checked = dsp.bitPerfect,
+        onCheckedChange = onBitPerfectChange,
+    )
+    Hint(stringResource(R.string.dsp_bit_perfect_hint))
+    Spacer(Modifier.size(8.dp))
+    val unknown = stringResource(R.string.dsp_output_unknown)
+    Text(
+        text = "${stringResource(R.string.dsp_output_device)}: " +
+            (output.deviceName ?: output.deviceType ?: unknown),
+        style = MaterialTheme.typography.bodyMedium
+            .copy(fontFamily = FontFamily.Monospace),
+    )
+    val sampleRateHz = output.sampleRateHz
+    val channelCount = output.channelCount
+    if (sampleRateHz != null && channelCount != null) {
+        Text(
+            text = stringResource(
+                R.string.dsp_output_format,
+                output.codec ?: unknown,
+                sampleRateHz,
+                channelCount,
+            ) + (output.bitrateKbps?.let {
+                " · " + stringResource(R.string.dsp_output_bitrate, it)
+            } ?: ""),
+            style = MaterialTheme.typography.bodyMedium
+                .copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Text(
+        text = stringResource(
+            when (output.bitPerfect) {
+                BitPerfectState.OFF -> R.string.dsp_bp_off
+                BitPerfectState.UNSUPPORTED_ANDROID -> R.string.dsp_bp_unsupported_android
+                BitPerfectState.NO_USB_DEVICE -> R.string.dsp_bp_no_usb
+                BitPerfectState.DEVICE_UNSUPPORTED -> R.string.dsp_bp_device_unsupported
+                BitPerfectState.ACTIVE -> R.string.dsp_bp_active
+            },
+        ),
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (output.bitPerfect == BitPerfectState.ACTIVE) {
+            Color(0xFFE11D2E)
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    )
+}
+
+@Composable
+private fun SectionTitle(title: String) {
+    Text(text = title, style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.size(4.dp))
+    CrackDivider()
+    Spacer(Modifier.size(8.dp))
+}
+
+@Composable
+private fun SectionHeader(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = title, style = MaterialTheme.typography.titleMedium)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+    CrackDivider()
+    Spacer(Modifier.size(8.dp))
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.size(4.dp))
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun LabeledSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    onValueChange: (Float) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = valueText,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+        )
+    }
+    SharpSlider(
+        value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        steps = steps,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+private fun bandLabel(hz: Double): String = when {
+    hz >= 1000 -> {
+        val k = hz / 1000
+        if (k == k.toInt().toDouble()) "${k.toInt()}k" else "%.1fk".format(k)
+    }
+    hz == hz.toInt().toDouble() -> hz.toInt().toString()
+    else -> "%.1f".format(hz)
+}
+
+private fun EqQuality.labelRes(): Int = when (this) {
+    EqQuality.ECONOMY -> R.string.dsp_quality_economy
+    EqQuality.STANDARD -> R.string.dsp_quality_standard
+    EqQuality.HIGH -> R.string.dsp_quality_high
+    EqQuality.ULTRA -> R.string.dsp_quality_ultra
 }
 
 private fun EqualizerPreset.labelRes(): Int = when (this) {
@@ -217,4 +662,5 @@ private fun EqualizerPreset.labelRes(): Int = when (this) {
     EqualizerPreset.ACOUSTIC -> R.string.dsp_preset_acoustic
     EqualizerPreset.LOUDNESS -> R.string.dsp_preset_loudness
     EqualizerPreset.CUSTOM -> R.string.dsp_preset_custom
+    EqualizerPreset.USER -> R.string.dsp_preset_custom
 }

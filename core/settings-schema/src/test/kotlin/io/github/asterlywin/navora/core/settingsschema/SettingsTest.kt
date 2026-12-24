@@ -37,7 +37,7 @@ class SettingsTest {
             ),
         )
         assertEquals(ThemeMode.DARK, settings.themeMode)
-        assertEquals(10, settings.equalizer.gainsDb.size)
+        assertEquals(20, settings.equalizer.gainsDb.size)
         assertEquals(0f, settings.replayGainPreampDb, 0f)
         assertEquals(0, settings.sleepTimerMinutes)
     }

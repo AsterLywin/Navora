@@ -12,7 +12,7 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 2 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Phase 3 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
 
 - Library from MediaStore: songs / albums / artists / genres / years / folders /
   favorites, full-text search, eight sort orders with direction, folder
@@ -23,13 +23,16 @@ Phase 2 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadm
 - Playlists: create / rename / delete / reorder / duplicate, rule-based smart
   playlists with auto-update, m3u/xspf import and export, resume bookmarks
   (automatic for long tracks, manual anywhere), anti-repeat smart shuffle
-- 10-band equalizer with presets, ReplayGain (track/album, preamp, clipping
-  prevention) from file tags
+- Full DSP: 20-band equalizer (31.5 Hz–22 kHz, ±15 dB) with preamp, user
+  presets and four processing-quality levels, ReplayGain from file tags,
+  playback limiter, peak normalizer with online analysis, balance/mono,
+  separate speed and pitch, rule-based crossfade (never into a gapless
+  album continuation), level meter/waveform, bit-perfect USB-DAC output on
+  Android 14+ with a real output-path report
 - Dark/light themes with accent colors, Persian/English with correct RTL
 - Open audio files from a file manager
 
-Coming in later phases: 20-band EQ and complete
-DSP, file browser/SAF, tag editing and lyrics, widget/Tile/Android Auto, radio and
+Coming in later phases: file browser/SAF, tag editing and lyrics, widget/Tile/Android Auto, radio and
 network sources (SMB/WebDAV/FTP), online lyrics, installable themes, and a Windows
 version on the shared Kotlin core.
 
@@ -74,7 +77,7 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۲ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+فاز ۳ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
 
 - کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
   جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
@@ -84,13 +87,15 @@ GPL-3.0 — see [LICENSE](LICENSE).
 - پلی‌لیست: ساخت/تغییر نام/حذف/جابه‌جایی/کپی، پلی‌لیست هوشمند قاعده‌محور با
   به‌روزرسانی خودکار، وارد و صادر کردن m3u/xspf، بوک‌مارک ادامه پخش (خودکار برای
   آهنگ‌های بلند، دستی در هر نقطه)، شافل هوشمند ضدتکرار
-- اکولایزر ۱۰ بانده با پریست، ReplayGain (آهنگ/آلبوم، پری‌امپ، جلوگیری از کلیپ)
-  از روی تگ فایل
+- DSP کامل: اکولایزر ۲۰ بانده (۳۱٫۵ هرتز تا ۲۲ کیلوهرتز، ±۱۵dB) با پری‌امپ،
+  پریست کاربر و چهار سطح کیفیت پردازش، ReplayGain از تگ فایل، لیمیتر پخش،
+  نرمالایزر پیک با تحلیل روی‌خطی، بالانس/مونو، سرعت و پیچ جدا، کراس‌فید
+  قانون‌مند (هرگز روی ادامه‌ی گپ‌لس آلبوم)، متر سطح و موج‌نما، خروجی
+  Bit-Perfect برای DAC یواس‌بی در اندروید ۱۴+ با گزارش واقعی مسیر خروجی
 - تم تیره/روشن با رنگ تأکیدی، فارسی/انگلیسی با RTL درست
 - باز کردن فایل صوتی از فایل‌منیجر
 
-فازهای بعد: اکولایزر ۲۰ بانده و DSP کامل،
-مرورگر فایل و SAF، ویرایش تگ و متن آهنگ، ویجت و Tile و Android Auto، رادیو و
+فازهای بعد: مرورگر فایل و SAF، ویرایش تگ و متن آهنگ، ویجت و Tile و Android Auto، رادیو و
 منابع شبکه، متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
 
 مرز صادقانه: فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و DSD و WavPack و TTA

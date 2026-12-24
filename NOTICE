@@ -8,9 +8,13 @@ Adapted work
 Parts of Navora are adapted from Podium, a GPL-3.0 music player by GHOSTxASR
 (https://github.com/GHOSTxASR/podium-music-player):
 
-- The 10-band peaking equalizer design and its audio-processor structure
+- The peaking-equalizer design and its audio-processor structure
   (player/service EqualizerProcessor, core/dsp-math Biquad and EqualizerSettings),
-  adapted from Podium's EqualizerProcessor and AudioEffects.
+  adapted from Podium's EqualizerProcessor and AudioEffects. The 20-band
+  layout, preamp, quality levels and user presets are Navora's.
+- The crossfade engine (player/service Crossfader): a silent second player
+  carries the outgoing song and is levelled against the main player, adapted
+  from Podium's Crossfader (without its copy-carrying feature).
 - The persistent-queue design (queue stored in the database and restored after
   the app closes), following Podium's core/database approach.
 - The playback contract/implementation split and the music-source abstraction

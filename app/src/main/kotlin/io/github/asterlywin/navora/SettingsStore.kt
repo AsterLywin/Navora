@@ -48,10 +48,7 @@ class SettingsStore(private val context: Context) {
 
     private fun apply(settings: NavoraSettings, persist: Boolean) {
         _settings.value = settings
-        DspBus.equalizer.value = settings.equalizer
-        DspBus.replayGainMode.value = settings.replayGainMode
-        DspBus.replayGainPreampDb.value = settings.replayGainPreampDb
-        DspBus.replayGainPreventClipping.value = settings.replayGainPreventClipping
+        DspBus.settings.value = settings.dsp
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LANGUAGE, settings.language.name)

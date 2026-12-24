@@ -18,10 +18,16 @@ import java.nio.ByteOrder
 class GainProcessor : BaseAudioProcessor() {
 
     @Volatile private var targetGain: Float = 1f
+    @Volatile private var bypassed: Boolean = false
     private var currentGain: Float = 1f
     private var channels = 0
     private var encoding = C.ENCODING_INVALID
     private var rampStep: Float = 0f
+
+    /** Bit-perfect: samples pass through exactly as decoded. */
+    fun setBypassed(bypassed: Boolean) {
+        this.bypassed = bypassed
+    }
 
     fun setGain(gain: Float) {
         targetGain = if (gain.isFinite()) gain.coerceIn(0f, 4f) else 1f
@@ -50,7 +56,7 @@ class GainProcessor : BaseAudioProcessor() {
             return
         }
         val out = replaceOutputBuffer(bytes)
-        if (targetGain == 1f && currentGain == 1f) {
+        if (bypassed || (targetGain == 1f && currentGain == 1f)) {
             out.put(inputBuffer)
             out.flip()
             return

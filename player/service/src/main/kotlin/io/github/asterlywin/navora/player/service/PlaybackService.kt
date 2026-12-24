@@ -12,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -23,8 +24,10 @@ import androidx.media3.session.MediaSessionService
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.domain.PlaybackStatsPolicy
 import io.github.asterlywin.navora.core.database.NavoraDatabase
+import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMath
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.player.api.BitPerfectState
 import io.github.asterlywin.navora.player.api.DspBus
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
@@ -37,7 +40,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -52,8 +54,26 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
 
-    private val equalizer = EqualizerProcessor()
-    private val gain = GainProcessor()
+    // One DSP chain per player: crossfade's helper must sound identical.
+    private class DspChain(onLevel: (io.github.asterlywin.navora.core.dspmath.LevelReading) -> Unit) {
+        val equalizer = EqualizerProcessor()
+        val gain = GainProcessor()
+        val dynamics = DynamicsProcessor(onLevel)
+
+        fun apply(settings: DspSettings, bypassed: Boolean) {
+            equalizer.update(settings.equalizer)
+            equalizer.setBypassed(bypassed)
+            gain.setBypassed(bypassed)
+            dynamics.update(settings)
+            dynamics.setBypassed(bypassed)
+        }
+    }
+
+    private val mainChain = DspChain { reading -> DspBus.level.value = reading }
+    private val helperChain = DspChain { /* meter follows the main player */ }
+    private var crossfader: Crossfader? = null
+    private lateinit var outputMonitor: OutputMonitor
+    private var bitPerfectState: BitPerfectState = BitPerfectState.OFF
     val queueManager = QueueManager()
 
     private val _state = MutableStateFlow(PlaybackState())
@@ -75,8 +95,9 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         repository = LibraryRepository(NavoraDatabase.get(this))
+        outputMonitor = OutputMonitor(this)
 
-        val renderersFactory = object : DefaultRenderersFactory(this) {
+        fun renderersFactory(chain: DspChain) = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: android.content.Context,
                 enableFloatOutput: Boolean,
@@ -84,12 +105,14 @@ class PlaybackService : MediaSessionService() {
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
-                    .setAudioProcessors(arrayOf(equalizer, gain))
+                    .setAudioProcessors(
+                        arrayOf(chain.equalizer, chain.gain, chain.dynamics),
+                    )
                     .build()
             }
         }
 
-        player = ExoPlayer.Builder(this, renderersFactory)
+        player = ExoPlayer.Builder(this, renderersFactory(mainChain))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -115,16 +138,37 @@ class PlaybackService : MediaSessionService() {
             .apply { sessionActivity?.let { setSessionActivity(it) } }
             .build()
 
+        // Crossfade's silent second player: same DSP, no audio focus.
+        crossfader = Crossfader(
+            main = player,
+            newHelper = {
+                ExoPlayer.Builder(this, renderersFactory(helperChain))
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                            .build(),
+                        /* handleAudioFocus = */ false,
+                    )
+                    .setWakeMode(C.WAKE_MODE_LOCAL)
+                    .build()
+                    .also { applyDsp(DspBus.settings.value) }
+            },
+            trackAt = { index -> queueManager.queue.getOrNull(index) },
+            scope = scope,
+            userParameters = {
+                val dsp = DspBus.settings.value
+                if (bitPerfectState == BitPerfectState.ACTIVE) {
+                    PlaybackParameters.DEFAULT
+                } else {
+                    PlaybackParameters(dsp.speed, dsp.pitchRatio)
+                }
+            },
+        )
+
         // Live DSP settings from the UI.
         scope.launch {
-            DspBus.equalizer.collect { equalizer.update(it) }
-        }
-        scope.launch {
-            combine(
-                DspBus.replayGainMode,
-                DspBus.replayGainPreampDb,
-                DspBus.replayGainPreventClipping,
-            ) { _, _, _ -> Unit }.collect { applyReplayGain() }
+            DspBus.settings.collect { applyDsp(it) }
         }
 
         // Position ticker for the UI + periodic queue persistence.
@@ -144,6 +188,7 @@ class PlaybackService : MediaSessionService() {
                         persistQueue()
                         saveAutoBookmark()
                     }
+                    if (ticks % 20 == 0) publishOutput()
                 }
             }
         }
@@ -164,6 +209,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        crossfader?.release()
+        crossfader = null
+        if (::outputMonitor.isInitialized) outputMonitor.clearBitPerfect()
         persistQueue()
         instance.value = null
         mediaSession?.run {
@@ -464,22 +512,49 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Applies the whole DSP state live: chains, speed/pitch, crossfade, bit-perfect. */
+    private fun applyDsp(raw: DspSettings) {
+        val settings = raw.sanitized()
+        bitPerfectState = outputMonitor.applyBitPerfect(settings.bitPerfect)
+        val bypassed = bitPerfectState == BitPerfectState.ACTIVE
+        mainChain.apply(settings, bypassed)
+        helperChain.apply(settings, bypassed)
+        if (::player.isInitialized) {
+            player.playbackParameters = if (bypassed) {
+                PlaybackParameters.DEFAULT
+            } else {
+                PlaybackParameters(settings.speed, settings.pitchRatio)
+            }
+            // Bit-perfect has room for one stream: crossfade stands down.
+            crossfader?.fadeMs = if (bypassed) 0L else settings.crossfadeMs
+            publishOutput()
+        }
+        applyReplayGain()
+    }
+
+    private fun publishOutput() {
+        if (!::player.isInitialized) return
+        DspBus.output.value = outputMonitor.report(player, bitPerfectState)
+    }
+
     private fun applyReplayGain() {
         val track = queueManager.current
         val linear = if (track == null) {
             1f
         } else {
+            val dsp = DspBus.settings.value
             ReplayGainMath.linearGain(
-                mode = DspBus.replayGainMode.value,
+                mode = dsp.replayGainMode,
                 trackGainDb = track.replayGainTrackDb,
                 albumGainDb = track.replayGainAlbumDb,
                 trackPeak = track.replayGainTrackPeak,
                 albumPeak = track.replayGainAlbumPeak,
-                preampDb = DspBus.replayGainPreampDb.value,
-                preventClipping = DspBus.replayGainPreventClipping.value,
+                preampDb = dsp.replayGainPreampDb,
+                preventClipping = dsp.replayGainPreventClipping,
             )
         }
-        gain.setGain(linear)
+        mainChain.gain.setGain(linear)
+        helperChain.gain.setGain(linear)
     }
 
     private fun publishState(error: String? = _state.value.errorMessage) {
@@ -524,6 +599,12 @@ class PlaybackService : MediaSessionService() {
             )
             resetItemStats()
             applyReplayGain()
+            val seedPeak = queueManager.queue
+                .getOrNull(player.currentMediaItemIndex)
+                ?.let { it.replayGainTrackPeak ?: it.replayGainAlbumPeak }
+            mainChain.dynamics.onTrackChanged(seedPeak)
+            helperChain.dynamics.onTrackChanged(seedPeak)
+            publishOutput()
             publishState()
             persistQueue()
         }
