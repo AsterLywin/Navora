@@ -71,9 +71,10 @@ import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.ArtworkPlaceholder
 import io.github.asterlywin.navora.core.ui.RatingStars
 import io.github.asterlywin.navora.core.ui.CrackDivider
-import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.SharpSlider
@@ -112,7 +113,7 @@ fun NowPlayingScreen(
         Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             ShadowShards(Modifier.fillMaxSize())
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                MaskEmblem(Modifier.size(120.dp))
+                MaskDiscEmblem(Modifier.size(120.dp))
                 Spacer(Modifier.size(24.dp))
             Text(
                 text = stringResource(R.string.nowplaying_empty),
@@ -138,6 +139,7 @@ fun NowPlayingScreen(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .padding(horizontal = 16.dp),
+            placeholder = ArtworkPlaceholder.MaskDisc,
         )
         Spacer(Modifier.size(24.dp))
         Text(

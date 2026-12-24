@@ -71,7 +71,8 @@ import io.github.asterlywin.navora.core.media.TagEditor
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.CrackDivider
-import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.DiscEmblem
+import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.local.SafEntry
@@ -236,7 +237,7 @@ fun FilesScreen(
                         Modifier.fillMaxWidth().padding(top = 48.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        MaskEmblem(Modifier.size(96.dp))
+                        MaskDiscEmblem(Modifier.size(96.dp))
                         Spacer(Modifier.size(16.dp))
                         Text(
                             text = stringResource(R.string.files_no_roots),
@@ -740,7 +741,7 @@ private fun CoverEditor(artwork: ByteArray?, onChange: () -> Unit, onRemove: () 
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                MaskEmblem(Modifier.size(56.dp))
+                DiscEmblem(Modifier.size(56.dp))
             }
         }
         Spacer(Modifier.size(12.dp))

@@ -57,7 +57,7 @@ import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.CrackDivider
-import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.RatingStars
 import io.github.asterlywin.navora.core.ui.TrackRow
@@ -546,7 +546,7 @@ private fun EmptyLibrary(searching: Boolean, favorites: Boolean = false) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
         ShadowShards(Modifier.fillMaxSize())
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            MaskEmblem(Modifier.size(110.dp))
+            MaskDiscEmblem(Modifier.size(110.dp))
             Spacer(Modifier.size(16.dp))
             Text(
                 text = stringResource(

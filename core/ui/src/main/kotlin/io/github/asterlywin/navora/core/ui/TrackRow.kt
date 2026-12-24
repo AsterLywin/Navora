@@ -35,15 +35,26 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.asterlywin.navora.core.model.Track
 
+/** Which emblem stands in for missing cover art. */
+enum class ArtworkPlaceholder {
+    /** Cracked disc — lists, albums, mini-player. */
+    Disc,
+
+    /** Combined mask+disc — the large now-playing cover. */
+    MaskDisc,
+}
+
 /**
- * Album artwork; a track without cover art shows the shadow-mask emblem on a
- * flat card with a 1dp silver border (identity), never a generic music note.
+ * Album artwork; without cover art it shows an identity emblem (disc by
+ * default, combined mask+disc on now-playing) on a flat card with a 1dp
+ * silver border, never a generic music note.
  */
 @Composable
 fun Artwork(
     artworkUri: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
+    placeholder: ArtworkPlaceholder = ArtworkPlaceholder.Disc,
 ) {
     Box(
         modifier = modifier
@@ -60,11 +71,20 @@ fun Artwork(
                 modifier = Modifier.matchParentSize(),
             )
         } else {
-            MaskEmblem(
-                modifier = Modifier.matchParentSize().padding(6.dp),
-                color = MaterialTheme.colorScheme.onSurface,
-                contentDescription = contentDescription,
-            )
+            val emblemModifier = Modifier.matchParentSize().padding(6.dp)
+            val emblemColor = MaterialTheme.colorScheme.onSurface
+            when (placeholder) {
+                ArtworkPlaceholder.Disc -> DiscEmblem(
+                    modifier = emblemModifier,
+                    color = emblemColor,
+                    contentDescription = contentDescription,
+                )
+                ArtworkPlaceholder.MaskDisc -> MaskDiscEmblem(
+                    modifier = emblemModifier,
+                    color = emblemColor,
+                    contentDescription = contentDescription,
+                )
+            }
         }
     }
 }

@@ -163,8 +163,8 @@ internal const val MASK_PATH_DATA: String =
         ".48,88.08 L54.65,89.65 L53.4,89.65 L52.16,90.32 L50.79,91.77 L49.92,93.14 L49.13,91.77 L47.76,90.32 " +
         "L46.51,89.65 L45.27,89.65 L43.44,88.08 L39.83,85.46 Z"
 
-/** Parses the M/L/Z mask data into subpaths of points in 100x100 space. */
-internal fun parseMaskSubpaths(data: String = MASK_PATH_DATA): List<List<Offset>> {
+/** Parses M/L/Z emblem data into subpaths of points in 100x100 space. */
+internal fun parseEmblemSubpaths(data: String): List<List<Offset>> {
     val subpaths = mutableListOf<List<Offset>>()
     var current = mutableListOf<Offset>()
     val token = Regex("""([MLZ])\s*(-?\d+\.?\d*)?\s*,?\s*(-?\d+\.?\d*)?""")
@@ -186,25 +186,34 @@ internal fun parseMaskSubpaths(data: String = MASK_PATH_DATA): List<List<Offset>
     return subpaths
 }
 
-/** Parsed once, reused every frame; never re-parsed during composition/draw. */
-private val maskPath: Path by lazy {
-    Path().apply {
-        fillType = PathFillType.EvenOdd
-        for (subpath in parseMaskSubpaths()) {
-            if (subpath.isEmpty()) continue
-            moveTo(subpath.first().x, subpath.first().y)
-            for (point in subpath.drop(1)) lineTo(point.x, point.y)
-            close()
-        }
+internal fun parseMaskSubpaths(data: String = MASK_PATH_DATA): List<List<Offset>> =
+    parseEmblemSubpaths(data)
+
+private fun emblemPath(data: String): Path = Path().apply {
+    fillType = PathFillType.EvenOdd
+    for (subpath in parseEmblemSubpaths(data)) {
+        if (subpath.isEmpty()) continue
+        moveTo(subpath.first().x, subpath.first().y)
+        for (point in subpath.drop(1)) lineTo(point.x, point.y)
+        close()
     }
 }
 
-/** The shadow-mask emblem. [color] defaults to the theme's on-surface colour. */
+// Parsed once, reused every frame; never re-parsed during composition/draw.
+// The disc/combined data is 13k/19k chars, so this caching is load-bearing.
+private val maskPath: Path by lazy { emblemPath(MASK_PATH_DATA) }
+private val discPath: Path by lazy { emblemPath(DISC_PATH_DATA) }
+private val discAccentPath: Path by lazy { emblemPath(DISC_ACCENT_PATH_DATA) }
+private val maskDiscPath: Path by lazy { emblemPath(MASK_DISC_PATH_DATA) }
+private val maskDiscAccentPath: Path by lazy { emblemPath(MASK_DISC_ACCENT_PATH_DATA) }
+
 @Composable
-fun MaskEmblem(
-    modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onSurface,
-    contentDescription: String? = null,
+private fun EmblemCanvas(
+    path: Path,
+    accentPath: Path?,
+    modifier: Modifier,
+    color: Color,
+    contentDescription: String?,
 ) {
     Canvas(
         modifier = if (contentDescription != null) {
@@ -218,11 +227,44 @@ fun MaskEmblem(
         val dy = (size.height - 100f * scaleFactor) / 2f
         translate(dx, dy) {
             scale(scaleFactor, scaleFactor, pivot = Offset.Zero) {
-                drawPath(path = maskPath, color = color)
+                drawPath(path = path, color = color)
+                if (accentPath != null) {
+                    drawPath(path = accentPath, color = NavoraIdentity.LiveRed)
+                }
             }
         }
     }
 }
+
+/**
+ * The shadow-mask emblem alone: app icon, permission screen, About.
+ * [color] defaults to the theme's on-surface colour.
+ */
+@Composable
+fun MaskEmblem(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    contentDescription: String? = null,
+) = EmblemCanvas(maskPath, null, modifier, color, contentDescription)
+
+/** Cracked-disc emblem with its red rim dot: default cover without art. */
+@Composable
+fun DiscEmblem(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    contentDescription: String? = null,
+) = EmblemCanvas(discPath, discAccentPath, modifier, color, contentDescription)
+
+/**
+ * Combined mask+disc emblem with its red rim dot: now-playing without a
+ * cover and the empty-library state.
+ */
+@Composable
+fun MaskDiscEmblem(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    contentDescription: String? = null,
+) = EmblemCanvas(maskDiscPath, maskDiscAccentPath, modifier, color, contentDescription)
 
 /**
  * Thin divider with an angular break in the middle — a crack across the mask.
