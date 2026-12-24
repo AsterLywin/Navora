@@ -1,0 +1,146 @@
+package io.github.asterlywin.navora.core.database
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TrackDao {
+
+    @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE")
+    fun observeAll(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks")
+    suspend fun allOnce(): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE id IN (:ids)")
+    suspend fun byIds(ids: List<Long>): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE id = :id")
+    suspend fun byId(id: Long): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE")
+    fun observeFavorites(): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT tracks.* FROM tracks
+        JOIN tracks_fts ON tracks.id = tracks_fts.rowid
+        WHERE tracks_fts MATCH :query
+        ORDER BY tracks.title COLLATE NOCASE
+        """,
+    )
+    fun search(query: String): Flow<List<TrackEntity>>
+
+    @Query("SELECT DISTINCT folderPath FROM tracks WHERE source = 'MEDIASTORE' ORDER BY folderPath")
+    fun observeFolders(): Flow<List<String>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(tracks: List<TrackEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(track: TrackEntity)
+
+    @Query("DELETE FROM tracks WHERE source = 'MEDIASTORE' AND id NOT IN (:keepIds)")
+    suspend fun deleteMissingMediaStore(keepIds: List<Long>)
+
+    @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: Long, favorite: Boolean)
+
+    @Query("SELECT COUNT(*) FROM tracks")
+    fun observeCount(): Flow<Int>
+}
+
+data class PlaylistWithCount(
+    val id: Long,
+    val name: String,
+    val createdAtMs: Long,
+    val trackCount: Int,
+)
+
+@Dao
+interface PlaylistDao {
+
+    @Query(
+        """
+        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount
+        FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId = p.id
+        GROUP BY p.id ORDER BY p.name COLLATE NOCASE
+        """,
+    )
+    fun observePlaylists(): Flow<List<PlaylistWithCount>>
+
+    @Insert
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Query("UPDATE playlists SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String)
+
+    @Query("DELETE FROM playlists WHERE id = :id")
+    suspend fun deletePlaylist(id: Long)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun clearTracks(playlistId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTracks(items: List<PlaylistTrackEntity>)
+
+    @Query(
+        """
+        SELECT tracks.* FROM playlist_tracks
+        JOIN tracks ON tracks.id = playlist_tracks.trackId
+        WHERE playlist_tracks.playlistId = :playlistId
+        ORDER BY playlist_tracks.position
+        """,
+    )
+    fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>>
+
+    @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position")
+    suspend fun playlistTrackIds(playlistId: Long): List<Long>
+
+    @Transaction
+    suspend fun replaceTracks(playlistId: Long, trackIds: List<Long>) {
+        clearTracks(playlistId)
+        insertTracks(trackIds.mapIndexed { index, trackId ->
+            PlaylistTrackEntity(playlistId = playlistId, position = index, trackId = trackId)
+        })
+    }
+}
+
+@Dao
+interface QueueDao {
+
+    @Query("SELECT * FROM queue_items ORDER BY position")
+    suspend fun items(): List<QueueItemEntity>
+
+    @Query("SELECT * FROM queue_meta WHERE id = 1")
+    suspend fun meta(): QueueMetaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertItems(items: List<QueueItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMeta(meta: QueueMetaEntity)
+
+    @Query("DELETE FROM queue_items")
+    suspend fun clearItems()
+
+    @Query("DELETE FROM queue_meta")
+    suspend fun clearMeta()
+
+    @Transaction
+    suspend fun save(items: List<QueueItemEntity>, meta: QueueMetaEntity) {
+        clearItems()
+        insertItems(items)
+        insertMeta(meta)
+    }
+
+    @Transaction
+    suspend fun clear() {
+        clearItems()
+        clearMeta()
+    }
+}

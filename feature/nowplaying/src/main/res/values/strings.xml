@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nowplaying_empty">Nothing is playing. Pick a song from the library.</string>
+    <string name="nowplaying_play">Play</string>
+    <string name="nowplaying_pause">Pause</string>
+    <string name="nowplaying_next">Next</string>
+    <string name="nowplaying_previous">Previous</string>
+    <string name="nowplaying_shuffle">Shuffle</string>
+    <string name="nowplaying_repeat">Repeat</string>
+    <string name="nowplaying_favorite">Favorite</string>
+    <string name="nowplaying_sleep_timer">Sleep timer</string>
+    <string name="nowplaying_sleep_off">Off</string>
+    <string name="nowplaying_sleep_minutes">%d minutes</string>
+    <string name="nowplaying_equalizer">Equalizer</string>
+    <string name="nowplaying_queue">Queue</string>
+    <string name="nowplaying_move_up">Move up</string>
+    <string name="nowplaying_move_down">Move down</string>
+    <string name="nowplaying_remove">Remove from queue</string>
+    <string name="nowplaying_error">This file could not be played.</string>
+</resources>

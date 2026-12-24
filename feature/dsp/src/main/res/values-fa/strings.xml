@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dsp_title">صدا</string>
+    <string name="dsp_equalizer">اکولایزر</string>
+    <string name="dsp_preset_flat">تخت</string>
+    <string name="dsp_preset_bass">باس بیشتر</string>
+    <string name="dsp_preset_bass_cut">باس کمتر</string>
+    <string name="dsp_preset_treble">زیر بیشتر</string>
+    <string name="dsp_preset_vocal">صدای خواننده</string>
+    <string name="dsp_preset_rock">راک</string>
+    <string name="dsp_preset_pop">پاپ</string>
+    <string name="dsp_preset_jazz">جاز</string>
+    <string name="dsp_preset_classical">کلاسیک</string>
+    <string name="dsp_preset_electronic">الکترونیک</string>
+    <string name="dsp_preset_acoustic">آکوستیک</string>
+    <string name="dsp_preset_loudness">بلندی</string>
+    <string name="dsp_preset_custom">سفارشی</string>
+    <string name="dsp_replaygain">ReplayGain</string>
+    <string name="dsp_replaygain_hint">بلندی صدای آهنگ‌ها را با گین ذخیره‌شده در تگ هر فایل هم‌سطح می‌کند.</string>
+    <string name="dsp_rg_off">خاموش</string>
+    <string name="dsp_rg_track">آهنگ</string>
+    <string name="dsp_rg_album">آلبوم</string>
+    <string name="dsp_rg_preamp">پری‌امپ</string>
+    <string name="dsp_rg_prevent_clipping">جلوگیری از کلیپ</string>
+</resources>

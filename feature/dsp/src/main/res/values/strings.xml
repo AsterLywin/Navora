@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dsp_title">Sound</string>
+    <string name="dsp_equalizer">Equalizer</string>
+    <string name="dsp_preset_flat">Flat</string>
+    <string name="dsp_preset_bass">Bass boost</string>
+    <string name="dsp_preset_bass_cut">Less bass</string>
+    <string name="dsp_preset_treble">Treble</string>
+    <string name="dsp_preset_vocal">Vocal</string>
+    <string name="dsp_preset_rock">Rock</string>
+    <string name="dsp_preset_pop">Pop</string>
+    <string name="dsp_preset_jazz">Jazz</string>
+    <string name="dsp_preset_classical">Classical</string>
+    <string name="dsp_preset_electronic">Electronic</string>
+    <string name="dsp_preset_acoustic">Acoustic</string>
+    <string name="dsp_preset_loudness">Loudness</string>
+    <string name="dsp_preset_custom">Custom</string>
+    <string name="dsp_replaygain">ReplayGain</string>
+    <string name="dsp_replaygain_hint">Levels loudness between songs using the gain stored in each file tag.</string>
+    <string name="dsp_rg_off">Off</string>
+    <string name="dsp_rg_track">Track</string>
+    <string name="dsp_rg_album">Album</string>
+    <string name="dsp_rg_preamp">Preamp</string>
+    <string name="dsp_rg_prevent_clipping">Prevent clipping</string>
+</resources>

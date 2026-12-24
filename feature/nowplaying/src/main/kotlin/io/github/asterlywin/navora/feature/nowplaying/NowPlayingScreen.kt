@@ -1,0 +1,327 @@
+package io.github.asterlywin.navora.feature.nowplaying
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Snooze
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.TrackRow
+import io.github.asterlywin.navora.core.ui.formatDuration
+import io.github.asterlywin.navora.player.api.PlaybackController
+import io.github.asterlywin.navora.player.api.RepeatMode
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NowPlayingScreen(
+    controller: PlaybackController,
+    onToggleFavorite: (Track) -> Unit,
+    onOpenEqualizer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by controller.state.collectAsStateWithLifecycle()
+    val track = state.currentTrack
+    var queueOpen by remember { mutableStateOf(false) }
+    var sleepMenuOpen by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+
+    if (track == null) {
+        Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = stringResource(R.string.nowplaying_empty),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+
+    Column(
+        modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Artwork(
+            artworkUri = track.artworkUri,
+            contentDescription = track.album,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.size(24.dp))
+        Text(
+            text = track.title,
+            style = MaterialTheme.typography.headlineSmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        val subtitle = listOf(track.artistDisplay, track.album)
+            .filter { it.isNotBlank() }.joinToString(" • ")
+        if (subtitle.isNotEmpty()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.size(16.dp))
+
+        val duration = state.durationMs.coerceAtLeast(1L)
+        val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
+        Slider(
+            value = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
+            onValueChange = { scrubbing = it },
+            onValueChangeFinished = {
+                scrubbing?.let { controller.seekTo((it * duration).toLong()) }
+                scrubbing = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatDuration(shownPosition), style = MaterialTheme.typography.bodyMedium)
+            Text(formatDuration(state.durationMs), style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.size(8.dp))
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { controller.setShuffle(!state.shuffle) }) {
+                Icon(
+                    Icons.Filled.Shuffle,
+                    contentDescription = stringResource(R.string.nowplaying_shuffle),
+                    tint = if (state.shuffle) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            IconButton(onClick = { controller.previous() }) {
+                Icon(
+                    Icons.Filled.SkipPrevious,
+                    contentDescription = stringResource(R.string.nowplaying_previous),
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+            FilledIconButton(
+                onClick = { controller.togglePlayPause() },
+                modifier = Modifier.size(72.dp),
+            ) {
+                Icon(
+                    if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(
+                        if (state.isPlaying) R.string.nowplaying_pause else R.string.nowplaying_play,
+                    ),
+                    modifier = Modifier.size(40.dp),
+                )
+            }
+            IconButton(onClick = { controller.next() }) {
+                Icon(
+                    Icons.Filled.SkipNext,
+                    contentDescription = stringResource(R.string.nowplaying_next),
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+            IconButton(
+                onClick = {
+                    controller.setRepeat(
+                        when (state.repeat) {
+                            RepeatMode.OFF -> RepeatMode.ALL
+                            RepeatMode.ALL -> RepeatMode.ONE
+                            RepeatMode.ONE -> RepeatMode.OFF
+                        },
+                    )
+                },
+            ) {
+                Icon(
+                    if (state.repeat == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                    contentDescription = stringResource(R.string.nowplaying_repeat),
+                    tint = if (state.repeat != RepeatMode.OFF) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.size(16.dp))
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { onToggleFavorite(track) }) {
+                Icon(
+                    if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    contentDescription = stringResource(R.string.nowplaying_favorite),
+                    tint = if (track.isFavorite) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            Box {
+                IconButton(onClick = { sleepMenuOpen = true }) {
+                    Icon(
+                        Icons.Filled.Snooze,
+                        contentDescription = stringResource(R.string.nowplaying_sleep_timer),
+                        tint = if (state.sleepTimerEndsAtMs != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                DropdownMenu(expanded = sleepMenuOpen, onDismissRequest = { sleepMenuOpen = false }) {
+                    listOf(0, 5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (minutes == 0) {
+                                        stringResource(R.string.nowplaying_sleep_off)
+                                    } else {
+                                        stringResource(R.string.nowplaying_sleep_minutes, minutes)
+                                    },
+                                )
+                            },
+                            onClick = {
+                                controller.setSleepTimer(minutes)
+                                sleepMenuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onOpenEqualizer) {
+                Icon(
+                    Icons.Filled.Equalizer,
+                    contentDescription = stringResource(R.string.nowplaying_equalizer),
+                )
+            }
+            IconButton(onClick = { queueOpen = true }) {
+                Icon(
+                    Icons.Filled.QueueMusic,
+                    contentDescription = stringResource(R.string.nowplaying_queue),
+                )
+            }
+        }
+
+        if (state.errorMessage != null) {
+            Spacer(Modifier.size(12.dp))
+            Text(
+                text = stringResource(R.string.nowplaying_error),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+
+    if (queueOpen) {
+        ModalBottomSheet(onDismissRequest = { queueOpen = false }) {
+            Text(
+                text = stringResource(R.string.nowplaying_queue),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            LazyColumn(Modifier.fillMaxWidth()) {
+                itemsIndexed(state.queue, key = { index, t -> "$index-${t.id}" }) { index, item ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            TrackRow(
+                                track = item,
+                                isCurrent = index == state.currentIndex,
+                                onClick = {
+                                    controller.seekToIndex(index)
+                                    queueOpen = false
+                                },
+                            )
+                        }
+                        IconButton(
+                            onClick = { controller.moveInQueue(index, index - 1) },
+                            enabled = index > 0,
+                        ) {
+                            Icon(
+                                Icons.Filled.KeyboardArrowUp,
+                                contentDescription = stringResource(R.string.nowplaying_move_up),
+                            )
+                        }
+                        IconButton(
+                            onClick = { controller.moveInQueue(index, index + 1) },
+                            enabled = index < state.queue.lastIndex,
+                        ) {
+                            Icon(
+                                Icons.Filled.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.nowplaying_move_down),
+                            )
+                        }
+                        IconButton(onClick = { controller.removeFromQueue(index) }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.nowplaying_remove),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.size(24.dp))
+        }
+    }
+}

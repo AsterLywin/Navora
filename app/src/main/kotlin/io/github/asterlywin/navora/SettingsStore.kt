@@ -1,0 +1,68 @@
+package io.github.asterlywin.navora
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
+import io.github.asterlywin.navora.player.api.DspBus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+private val Context.dataStore by preferencesDataStore(name = "navora_settings")
+
+/**
+ * Persists [NavoraSettings] in DataStore as the schema's flat string map, and mirrors
+ * DSP values into [DspBus] so the playback service reshapes audio live. Language is
+ * also mirrored to plain preferences so the activity can apply it before first draw.
+ */
+class SettingsStore(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val _settings = MutableStateFlow(NavoraSettings())
+    val settings: StateFlow<NavoraSettings> = _settings
+
+    init {
+        scope.launch {
+            val prefs = context.dataStore.data.first()
+            val map = prefs.asMap().entries
+                .mapNotNull { (key, value) -> (value as? String)?.let { key.name to it } }
+                .toMap()
+            apply(NavoraSettings.fromMap(map), persist = false)
+        }
+    }
+
+    fun update(transform: (NavoraSettings) -> NavoraSettings) {
+        apply(transform(_settings.value), persist = true)
+    }
+
+    private fun apply(settings: NavoraSettings, persist: Boolean) {
+        _settings.value = settings
+        DspBus.equalizer.value = settings.equalizer
+        DspBus.replayGainMode.value = settings.replayGainMode
+        DspBus.replayGainPreampDb.value = settings.replayGainPreampDb
+        DspBus.replayGainPreventClipping.value = settings.replayGainPreventClipping
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LANGUAGE, settings.language.name)
+            .apply()
+        if (persist) {
+            val map = settings.toMap()
+            scope.launch {
+                context.dataStore.edit { prefs ->
+                    map.forEach { (key, value) -> prefs[stringPreferencesKey(key)] = value }
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val PREFS_NAME = "navora_bootstrap"
+        const val KEY_LANGUAGE = "language"
+    }
+}

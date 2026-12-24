@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title">تنظیمات</string>
+    <string name="settings_section_appearance">ظاهر</string>
+    <string name="settings_theme">تم</string>
+    <string name="settings_theme_system">سیستم</string>
+    <string name="settings_theme_light">روشن</string>
+    <string name="settings_theme_dark">تیره</string>
+    <string name="settings_accent">رنگ تأکیدی</string>
+    <string name="settings_section_language">زبان</string>
+    <string name="settings_language_system">سیستم</string>
+    <string name="settings_language_persian">فارسی</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_section_playback">پخش</string>
+    <string name="settings_resume">ازسرگیری صف هنگام شروع</string>
+    <string name="settings_resume_hint">وقتی اپ باز می‌شود صف و موقعیت پخش برگردد.</string>
+    <string name="settings_section_library">کتابخانه</string>
+    <string name="settings_rescan">اسکن دوباره‌ی کتابخانه</string>
+    <string name="settings_folders">پوشه‌های موسیقی</string>
+    <string name="settings_folders_hint">پوشه‌های بدون تیک از کتابخانه پنهان می‌شوند.</string>
+    <string name="settings_folder_root">(ریشه)</string>
+    <string name="settings_section_about">درباره</string>
+    <string name="settings_about_version">Navora %s</string>
+    <string name="settings_about_license">آزاد و اوپن‌سورس با لایسنس GPL-3.0.</string>
+    <string name="settings_about_credits">ساخته‌شده با Media3. طراحی اکولایزر اقتباس از Podium ‏(GPL-3.0).</string>
+</resources>

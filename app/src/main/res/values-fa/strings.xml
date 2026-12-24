@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ناوُرا</string>
+    <string name="nav_library">کتابخانه</string>
+    <string name="nav_playlists">پلی‌لیست‌ها</string>
+    <string name="nav_now_playing">در حال پخش</string>
+    <string name="nav_sound">صدا</string>
+    <string name="nav_settings">تنظیمات</string>
+    <string name="permission_title">دسترسی به موسیقی</string>
+    <string name="permission_body">ناوُرا برای ساختن کتابخانه به موسیقی این دستگاه نیاز دارد. فایل‌هایت روی گوشی خودت می‌مانند.</string>
+    <string name="permission_grant">اجازه بده</string>
+    <string name="scanning">در حال اسکن موسیقی…</string>
+    <string name="add_to_playlist_title">افزودن به پلی‌لیست</string>
+    <string name="add_to_playlist_new">پلی‌لیست جدید</string>
+    <string name="add_to_playlist_done">به پلی‌لیست اضافه شد.</string>
+    <string name="mini_play">پخش</string>
+    <string name="mini_pause">مکث</string>
+    <string name="mini_next">بعدی</string>
+</resources>

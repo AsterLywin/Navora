@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="library_search_hint">جستجوی آهنگ، هنرمند، آلبوم</string>
+    <string name="library_clear_search">پاک کردن جستجو</string>
+    <string name="library_sort">مرتب‌سازی</string>
+    <string name="library_sort_title">نام</string>
+    <string name="library_sort_artist">هنرمند</string>
+    <string name="library_sort_album">آلبوم</string>
+    <string name="library_sort_date_added">تاریخ افزودن</string>
+    <string name="library_tab_songs">آهنگ‌ها</string>
+    <string name="library_tab_albums">آلبوم‌ها</string>
+    <string name="library_tab_artists">هنرمندان</string>
+    <string name="library_tab_favorites">علاقه‌مندی‌ها</string>
+    <string name="library_back">بازگشت</string>
+    <string name="library_play_all">پخش همه</string>
+    <string name="library_play_next">بعدی پخش کن</string>
+    <string name="library_add_to_queue">افزودن به صف</string>
+    <string name="library_add_favorite">افزودن به علاقه‌مندی‌ها</string>
+    <string name="library_remove_favorite">حذف از علاقه‌مندی‌ها</string>
+    <string name="library_add_to_playlist">افزودن به پلی‌لیست</string>
+    <string name="library_empty">هنوز موسیقی‌ای روی این دستگاه پیدا نشد.</string>
+    <string name="library_empty_search">چیزی با جستجویت جور نیست.</string>
+    <string name="library_empty_favorites">هنوز علاقه‌مندی نداری. با قلب یک آهنگ را نشان کن.</string>
+    <plurals name="library_track_count">
+        <item quantity="one">%d آهنگ</item>
+        <item quantity="other">%d آهنگ</item>
+    </plurals>
+</resources>

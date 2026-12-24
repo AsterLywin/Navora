@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playlists_title">Playlists</string>
+    <string name="playlists_create">New playlist</string>
+    <string name="playlists_import_m3u">Import m3u</string>
+    <string name="playlists_import_done">Imported %d tracks.</string>
+    <string name="playlists_import_failed">That playlist file could not be imported.</string>
+    <string name="playlists_empty">No playlists yet. Create one or import an m3u file.</string>
+    <string name="playlists_more">More options</string>
+    <string name="playlists_rename">Rename</string>
+    <string name="playlists_delete">Delete</string>
+    <string name="playlists_delete_confirm">Delete playlist "%s"?</string>
+    <string name="playlists_cancel">Cancel</string>
+    <string name="playlists_save">Save</string>
+    <string name="playlists_name_label">Playlist name</string>
+    <string name="playlists_back">Back</string>
+    <string name="playlists_play_all">Play all</string>
+    <string name="playlists_detail_empty">This playlist is empty. Add songs from the library.</string>
+    <string name="playlists_move_up">Move up</string>
+    <string name="playlists_move_down">Move down</string>
+    <string name="playlists_remove_track">Remove from playlist</string>
+    <plurals name="playlists_track_count">
+        <item quantity="one">%d track</item>
+        <item quantity="other">%d tracks</item>
+    </plurals>
+</resources>

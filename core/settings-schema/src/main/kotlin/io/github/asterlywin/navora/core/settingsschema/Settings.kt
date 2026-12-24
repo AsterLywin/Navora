@@ -1,0 +1,104 @@
+package io.github.asterlywin.navora.core.settingsschema
+
+import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
+import io.github.asterlywin.navora.core.dspmath.EqualizerSettings
+import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+enum class AppLanguage { SYSTEM, PERSIAN, ENGLISH }
+
+/** Accent choices. Default is red on black/navy (Aster's recorded taste); no turquoise. */
+enum class AccentColor(val argb: Long) {
+    RED(0xFFE53935),
+    ORANGE(0xFFFB8C00),
+    AMBER(0xFFFFB300),
+    GREEN(0xFF43A047),
+    BLUE(0xFF1E88E5),
+    INDIGO(0xFF3949AB),
+    PURPLE(0xFF8E24AA),
+    PINK(0xFFD81B60),
+}
+
+/**
+ * Every user setting in one typed value. The schema is the single definition that backup
+ * (phase 5) and the Windows version will read; persistence (DataStore on Android) is an
+ * adapter over [toMap]/[fromMap], never a second definition.
+ */
+data class NavoraSettings(
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val accent: AccentColor = AccentColor.RED,
+    val language: AppLanguage = AppLanguage.SYSTEM,
+    val equalizer: EqualizerSettings = EqualizerSettings(),
+    val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
+    val replayGainPreampDb: Float = 0f,
+    val replayGainPreventClipping: Boolean = true,
+    /** Folder paths (MediaStore relative paths) excluded from the library. */
+    val excludedFolders: Set<String> = emptySet(),
+    val resumeOnStart: Boolean = true,
+    val sleepTimerMinutes: Int = 0,
+) {
+    fun toMap(): Map<String, String> = buildMap {
+        put(KEY_THEME_MODE, themeMode.name)
+        put(KEY_ACCENT, accent.name)
+        put(KEY_LANGUAGE, language.name)
+        put(KEY_EQ_ENABLED, equalizer.enabled.toString())
+        put(KEY_EQ_PRESET, equalizer.preset.name)
+        put(KEY_EQ_GAINS, equalizer.gainsDb.joinToString(","))
+        put(KEY_RG_MODE, replayGainMode.name)
+        put(KEY_RG_PREAMP, replayGainPreampDb.toString())
+        put(KEY_RG_CLIP, replayGainPreventClipping.toString())
+        put(KEY_EXCLUDED_FOLDERS, excludedFolders.joinToString("\n"))
+        put(KEY_RESUME, resumeOnStart.toString())
+        put(KEY_SLEEP_MINUTES, sleepTimerMinutes.toString())
+    }
+
+    companion object {
+        const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_ACCENT = "accent"
+        const val KEY_LANGUAGE = "language"
+        const val KEY_EQ_ENABLED = "eq_enabled"
+        const val KEY_EQ_PRESET = "eq_preset"
+        const val KEY_EQ_GAINS = "eq_gains"
+        const val KEY_RG_MODE = "replaygain_mode"
+        const val KEY_RG_PREAMP = "replaygain_preamp_db"
+        const val KEY_RG_CLIP = "replaygain_prevent_clipping"
+        const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
+        const val KEY_RESUME = "resume_on_start"
+        const val KEY_SLEEP_MINUTES = "sleep_timer_minutes"
+
+        /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
+        fun fromMap(map: Map<String, String>): NavoraSettings {
+            val defaults = NavoraSettings()
+            val gains = map[KEY_EQ_GAINS]
+                ?.split(",")
+                ?.mapNotNull { it.trim().toFloatOrNull() }
+                ?.takeIf { it.size == EqualizerSettings.BANDS_HZ.size }
+                ?: defaults.equalizer.gainsDb
+            return NavoraSettings(
+                themeMode = enumOrDefault(map[KEY_THEME_MODE], defaults.themeMode),
+                accent = enumOrDefault(map[KEY_ACCENT], defaults.accent),
+                language = enumOrDefault(map[KEY_LANGUAGE], defaults.language),
+                equalizer = EqualizerSettings(
+                    enabled = map[KEY_EQ_ENABLED]?.toBooleanStrictOrNull() ?: defaults.equalizer.enabled,
+                    preset = enumOrDefault(map[KEY_EQ_PRESET], defaults.equalizer.preset),
+                    gainsDb = gains.map { it.coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB) },
+                ),
+                replayGainMode = enumOrDefault(map[KEY_RG_MODE], defaults.replayGainMode),
+                replayGainPreampDb = map[KEY_RG_PREAMP]?.toFloatOrNull()
+                    ?.coerceIn(-15f, 15f) ?: defaults.replayGainPreampDb,
+                replayGainPreventClipping = map[KEY_RG_CLIP]?.toBooleanStrictOrNull()
+                    ?: defaults.replayGainPreventClipping,
+                excludedFolders = map[KEY_EXCLUDED_FOLDERS]
+                    ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                    ?: defaults.excludedFolders,
+                resumeOnStart = map[KEY_RESUME]?.toBooleanStrictOrNull() ?: defaults.resumeOnStart,
+                sleepTimerMinutes = map[KEY_SLEEP_MINUTES]?.toIntOrNull()
+                    ?.coerceIn(0, 24 * 60) ?: defaults.sleepTimerMinutes,
+            )
+        }
+
+        private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =
+            raw?.let { value -> enumValues<T>().firstOrNull { it.name == value } } ?: default
+    }
+}

@@ -1,0 +1,27 @@
+Navora
+Copyright (C) 2026 AsterLywin
+
+Navora is free software under the GNU General Public License v3.0 (see LICENSE).
+
+Adapted work
+------------
+Parts of Navora are adapted from Podium, a GPL-3.0 music player by GHOSTxASR
+(https://github.com/GHOSTxASR/podium-music-player):
+
+- The 10-band peaking equalizer design and its audio-processor structure
+  (player/service EqualizerProcessor, core/dsp-math Biquad and EqualizerSettings),
+  adapted from Podium's EqualizerProcessor and AudioEffects.
+- The persistent-queue design (queue stored in the database and restored after
+  the app closes), following Podium's core/database approach.
+- The playback contract/implementation split and the music-source abstraction
+  follow Podium's player/api and sources/api architecture.
+- M3U EXTINF conventions follow Podium's core/transfer module.
+
+Adapted files carry a credit in their header comments.
+
+Libraries
+---------
+- AndroidX Media3, Room, Compose, DataStore, Lifecycle — Apache-2.0 (Google)
+- Kotlin and kotlinx.coroutines — Apache-2.0 (JetBrains)
+- Coil — Apache-2.0
+- Material Symbols / Material Icons — Apache-2.0 (Google)

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playlists_title">پلی‌لیست‌ها</string>
+    <string name="playlists_create">پلی‌لیست جدید</string>
+    <string name="playlists_import_m3u">وارد کردن m3u</string>
+    <string name="playlists_import_done">%d آهنگ وارد شد.</string>
+    <string name="playlists_import_failed">آن فایل پلی‌لیست وارد نشد.</string>
+    <string name="playlists_empty">هنوز پلی‌لیستی نیست. یکی بساز یا فایل m3u وارد کن.</string>
+    <string name="playlists_more">گزینه‌های بیشتر</string>
+    <string name="playlists_rename">تغییر نام</string>
+    <string name="playlists_delete">حذف</string>
+    <string name="playlists_delete_confirm">پلی‌لیست «%s» حذف شود؟</string>
+    <string name="playlists_cancel">انصراف</string>
+    <string name="playlists_save">ذخیره</string>
+    <string name="playlists_name_label">نام پلی‌لیست</string>
+    <string name="playlists_back">بازگشت</string>
+    <string name="playlists_play_all">پخش همه</string>
+    <string name="playlists_detail_empty">این پلی‌لیست خالی است. از کتابخانه آهنگ اضافه کن.</string>
+    <string name="playlists_move_up">بالا ببر</string>
+    <string name="playlists_move_down">پایین ببر</string>
+    <string name="playlists_remove_track">حذف از پلی‌لیست</string>
+    <plurals name="playlists_track_count">
+        <item quantity="one">%d آهنگ</item>
+        <item quantity="other">%d آهنگ</item>
+    </plurals>
+</resources>

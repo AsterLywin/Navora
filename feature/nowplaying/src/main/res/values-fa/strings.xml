@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nowplaying_empty">چیزی در حال پخش نیست. از کتابخانه یک آهنگ انتخاب کن.</string>
+    <string name="nowplaying_play">پخش</string>
+    <string name="nowplaying_pause">مکث</string>
+    <string name="nowplaying_next">بعدی</string>
+    <string name="nowplaying_previous">قبلی</string>
+    <string name="nowplaying_shuffle">شافل</string>
+    <string name="nowplaying_repeat">تکرار</string>
+    <string name="nowplaying_favorite">علاقه‌مندی</string>
+    <string name="nowplaying_sleep_timer">تایمر خواب</string>
+    <string name="nowplaying_sleep_off">خاموش</string>
+    <string name="nowplaying_sleep_minutes">%d دقیقه</string>
+    <string name="nowplaying_equalizer">اکولایزر</string>
+    <string name="nowplaying_queue">صف پخش</string>
+    <string name="nowplaying_move_up">بالا ببر</string>
+    <string name="nowplaying_move_down">پایین ببر</string>
+    <string name="nowplaying_remove">حذف از صف</string>
+    <string name="nowplaying_error">این فایل پخش نشد.</string>
+</resources>
