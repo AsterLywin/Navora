@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +68,9 @@ import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.CrackDivider
+import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.feature.dsp.DspScreen
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryViewModel
@@ -267,12 +270,7 @@ private fun NavoraApp(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                Icons.Filled.LibraryMusic,
-                contentDescription = null,
-                modifier = Modifier.size(64.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
+            MaskEmblem(Modifier.size(110.dp))
             Spacer(Modifier.size(16.dp))
             Text(
                 text = stringResource(R.string.permission_title),
@@ -302,7 +300,7 @@ private fun NavoraApp(
                         container = container,
                         onOpen = { destination = Destination.NOW_PLAYING },
                     )
-                    HorizontalDivider()
+                    CrackDivider()
                 }
                 NavigationBar {
                     NavigationBarItem(
@@ -428,6 +426,15 @@ private fun NavoraApp(
 private fun MiniPlayer(container: AppContainer, onOpen: () -> Unit) {
     val playback by container.controller.state.collectAsStateWithLifecycle()
     val track = playback.currentTrack ?: return
+    Column {
+        if (playback.isPlaying) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .size(height = 2.dp, width = 0.dp)
+                    .background(NavoraIdentity.LiveRed),
+            )
+        }
     Row(
         Modifier
             .fillMaxWidth()
@@ -468,6 +475,7 @@ private fun MiniPlayer(container: AppContainer, onOpen: () -> Unit) {
                 contentDescription = stringResource(R.string.mini_next),
             )
         }
+    }
     }
 }
 

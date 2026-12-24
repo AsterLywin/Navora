@@ -50,6 +50,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.domain.TrackSort
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.CrackDivider
+import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.TrackRow
 import io.github.asterlywin.navora.player.api.PlaybackController
 
@@ -347,13 +350,9 @@ private fun TrackList(
 @Composable
 private fun EmptyLibrary(searching: Boolean, favorites: Boolean = false) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        ShadowShards(Modifier.fillMaxSize())
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                Icons.Filled.LibraryMusic,
-                contentDescription = null,
-                modifier = Modifier.size(56.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            MaskEmblem(Modifier.size(110.dp))
             Spacer(Modifier.size(16.dp))
             Text(
                 text = stringResource(

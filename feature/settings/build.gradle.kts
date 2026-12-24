@@ -41,6 +41,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core:settings-schema"))
+    implementation(project(":core:ui"))
     implementation(project(":core:database"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

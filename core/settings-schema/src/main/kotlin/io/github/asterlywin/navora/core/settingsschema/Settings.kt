@@ -8,9 +8,10 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class AppLanguage { SYSTEM, PERSIAN, ENGLISH }
 
-/** Accent choices. Default is red on black/navy (Aster's recorded taste); no turquoise. */
+/** Accent choices. Default is cold silver, the shadow-mask identity; no turquoise. */
 enum class AccentColor(val argb: Long) {
-    RED(0xFFE53935),
+    SILVER(0xFFC7CDD6),
+    RED(0xFFE11D2E),
     ORANGE(0xFFFB8C00),
     AMBER(0xFFFFB300),
     GREEN(0xFF43A047),
@@ -27,7 +28,7 @@ enum class AccentColor(val argb: Long) {
  */
 data class NavoraSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val accent: AccentColor = AccentColor.RED,
+    val accent: AccentColor = AccentColor.SILVER,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val equalizer: EqualizerSettings = EqualizerSettings(),
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,

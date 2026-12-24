@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +24,9 @@ import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
 import io.github.asterlywin.navora.core.dspmath.EqualizerSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
+import io.github.asterlywin.navora.core.ui.CrackDivider
+import io.github.asterlywin.navora.core.ui.SharpSlider
+import androidx.compose.ui.text.font.FontFamily
 import kotlin.math.roundToInt
 
 /**
@@ -49,7 +51,9 @@ fun DspScreen(
             text = stringResource(R.string.dsp_title),
             style = MaterialTheme.typography.titleLarge,
         )
-        Spacer(Modifier.size(16.dp))
+        Spacer(Modifier.size(8.dp))
+        CrackDivider()
+        Spacer(Modifier.size(8.dp))
 
         Row(
             Modifier.fillMaxWidth(),
@@ -104,10 +108,10 @@ fun DspScreen(
             ) {
                 Text(
                     text = if (hz >= 1000) "${hz / 1000}k" else "$hz",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.size(width = 44.dp, height = 24.dp),
                 )
-                Slider(
+                SharpSlider(
                     value = eq.gainsDb[band],
                     onValueChange = { value ->
                         val stepped = value.roundToInt().toFloat()
@@ -121,7 +125,7 @@ fun DspScreen(
                 )
                 Text(
                     text = "%+d".format(eq.gainsDb[band].roundToInt()),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.size(width = 36.dp, height = 24.dp),
                 )
             }
@@ -165,9 +169,12 @@ fun DspScreen(
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f),
             )
-            Text("%+d dB".format(settings.replayGainPreampDb.roundToInt()))
+            Text(
+                "%+d dB".format(settings.replayGainPreampDb.roundToInt()),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            )
         }
-        Slider(
+        SharpSlider(
             value = settings.replayGainPreampDb,
             onValueChange = { value ->
                 onSettingsChange(settings.copy(replayGainPreampDb = value.roundToInt().toFloat()))

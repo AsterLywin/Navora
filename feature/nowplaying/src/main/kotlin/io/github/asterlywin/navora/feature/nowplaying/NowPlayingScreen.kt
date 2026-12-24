@@ -31,12 +31,10 @@ import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,13 +44,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.CrackDivider
+import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.NavoraIdentity
+import io.github.asterlywin.navora.core.ui.ShadowShards
+import io.github.asterlywin.navora.core.ui.SharpSlider
 import io.github.asterlywin.navora.core.ui.TrackRow
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
@@ -74,18 +83,25 @@ fun NowPlayingScreen(
 
     if (track == null) {
         Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            ShadowShards(Modifier.fillMaxSize())
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                MaskEmblem(Modifier.size(120.dp))
+                Spacer(Modifier.size(24.dp))
             Text(
                 text = stringResource(R.string.nowplaying_empty),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+            }
         }
         return
     }
 
+    Box(modifier.fillMaxSize()) {
+        ShadowShards(Modifier.fillMaxSize())
     Column(
-        modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Artwork(
@@ -116,11 +132,13 @@ fun NowPlayingScreen(
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(Modifier.size(16.dp))
+        Spacer(Modifier.size(12.dp))
+        CrackDivider(Modifier.fillMaxWidth(0.7f))
+        Spacer(Modifier.size(8.dp))
 
         val duration = state.durationMs.coerceAtLeast(1L)
         val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
-        Slider(
+        SharpSlider(
             value = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
             onValueChange = { scrubbing = it },
             onValueChangeFinished = {
@@ -130,8 +148,14 @@ fun NowPlayingScreen(
             modifier = Modifier.fillMaxWidth(),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatDuration(shownPosition), style = MaterialTheme.typography.bodyMedium)
-            Text(formatDuration(state.durationMs), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                formatDuration(shownPosition),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            )
+            Text(
+                formatDuration(state.durationMs),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            )
         }
         Spacer(Modifier.size(8.dp))
 
@@ -158,15 +182,29 @@ fun NowPlayingScreen(
                     modifier = Modifier.size(36.dp),
                 )
             }
-            FilledIconButton(
-                onClick = { controller.togglePlayPause() },
-                modifier = Modifier.size(72.dp),
+            Box(
+                Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(NavoraIdentity.Background)
+                    .border(
+                        width = 2.dp,
+                        color = if (state.isPlaying) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        shape = CircleShape,
+                    )
+                    .clickable { controller.togglePlayPause() },
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = stringResource(
                         if (state.isPlaying) R.string.nowplaying_pause else R.string.nowplaying_play,
                     ),
+                    tint = NavoraIdentity.TextPrimary,
                     modifier = Modifier.size(40.dp),
                 )
             }
@@ -211,7 +249,7 @@ fun NowPlayingScreen(
                     if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     contentDescription = stringResource(R.string.nowplaying_favorite),
                     tint = if (track.isFavorite) {
-                        MaterialTheme.colorScheme.primary
+                        NavoraIdentity.LiveRed
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -272,6 +310,7 @@ fun NowPlayingScreen(
                 textAlign = TextAlign.Center,
             )
         }
+    }
     }
 
     if (queueOpen) {

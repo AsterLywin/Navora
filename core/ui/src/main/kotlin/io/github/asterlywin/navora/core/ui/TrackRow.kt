@@ -1,12 +1,15 @@
 package io.github.asterlywin.navora.core.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -14,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -25,12 +27,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.asterlywin.navora.core.model.Track
 
-/** Album artwork with a music-note placeholder. */
+/**
+ * Album artwork; a track without cover art shows the shadow-mask emblem on a
+ * flat card with a 1dp silver border (identity), never a generic music note.
+ */
 @Composable
 fun Artwork(
     artworkUri: String?,
@@ -40,7 +46,8 @@ fun Artwork(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)),
         contentAlignment = Alignment.Center,
     ) {
         if (artworkUri != null) {
@@ -51,16 +58,19 @@ fun Artwork(
                 modifier = Modifier.matchParentSize(),
             )
         } else {
-            Icon(
-                imageVector = Icons.Filled.MusicNote,
+            MaskEmblem(
+                modifier = Modifier.matchParentSize().padding(6.dp),
+                color = MaterialTheme.colorScheme.onSurface,
                 contentDescription = contentDescription,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
 }
 
-/** One track in a list: artwork, title, artist — album, duration, favorite, overflow. */
+/**
+ * One track in a list. The now-playing track is marked in mask-eye red with a
+ * red edge bar on a flat bordered card, as in the approved identity preview.
+ */
 @Composable
 fun TrackRow(
     track: Track,
@@ -72,10 +82,30 @@ fun TrackRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .then(
+                if (isCurrent) {
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (isCurrent) {
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .height(48.dp)
+                    .background(NavoraIdentity.LiveRed),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         Artwork(
             artworkUri = track.artworkUri,
             contentDescription = null,
@@ -87,7 +117,7 @@ fun TrackRow(
                 text = track.title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isCurrent) {
-                    MaterialTheme.colorScheme.primary
+                    NavoraIdentity.LiveRed
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
@@ -111,7 +141,7 @@ fun TrackRow(
             Icon(
                 imageVector = Icons.Filled.Favorite,
                 contentDescription = stringResource(R.string.core_ui_favorite),
-                tint = MaterialTheme.colorScheme.primary,
+                tint = NavoraIdentity.LiveRed,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))
@@ -119,7 +149,7 @@ fun TrackRow(
         if (track.durationMs > 0) {
             Text(
                 text = formatDuration(track.durationMs),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

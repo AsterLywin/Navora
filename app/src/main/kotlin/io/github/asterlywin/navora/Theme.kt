@@ -1,17 +1,28 @@
 package io.github.asterlywin.navora
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
+import io.github.asterlywin.navora.core.ui.NavoraIdentity
 
 /**
- * Classic professional theme: black/navy surfaces in the dark, accent colour chosen by
- * the user (red by default). No turquoise, per Aster's recorded taste.
+ * Shadow-mask identity (docs/IDENTITY-fa.md): deep black, cold silver, sharp
+ * low-radius corners, flat cards. The user's accent choice still drives
+ * `primary` (silver by default); mask-eye red is reserved for play and the
+ * now-playing track and never becomes the general accent.
  */
 @Composable
 fun NavoraTheme(
@@ -28,27 +39,83 @@ fun NavoraTheme(
     val scheme = if (dark) {
         darkColorScheme(
             primary = primary,
-            onPrimary = Color.White,
-            background = Color(0xFF0A0E17),
-            onBackground = Color(0xFFE6E9F0),
-            surface = Color(0xFF101625),
-            onSurface = Color(0xFFE6E9F0),
-            surfaceVariant = Color(0xFF1B2338),
-            onSurfaceVariant = Color(0xFF9AA5B8),
-            outline = Color(0xFF2A3550),
+            onPrimary = NavoraIdentity.Background,
+            primaryContainer = NavoraIdentity.Card,
+            onPrimaryContainer = NavoraIdentity.TextPrimary,
+            secondary = NavoraIdentity.Silver,
+            onSecondary = NavoraIdentity.Background,
+            background = NavoraIdentity.Background,
+            onBackground = NavoraIdentity.TextPrimary,
+            surface = NavoraIdentity.Card,
+            onSurface = NavoraIdentity.TextPrimary,
+            surfaceVariant = NavoraIdentity.Card,
+            onSurfaceVariant = NavoraIdentity.TextSecondary,
+            surfaceContainer = NavoraIdentity.Card,
+            surfaceContainerLow = NavoraIdentity.Background,
+            surfaceContainerHigh = NavoraIdentity.Card,
+            outline = NavoraIdentity.Border,
+            outlineVariant = NavoraIdentity.Border,
+            error = NavoraIdentity.LiveRed,
         )
     } else {
         lightColorScheme(
-            primary = primary,
+            primary = if (accent == AccentColor.SILVER) {
+                NavoraIdentity.LightSilver
+            } else {
+                primary
+            },
             onPrimary = Color.White,
-            background = Color(0xFFF7F8FA),
-            onBackground = Color(0xFF14181F),
-            surface = Color.White,
-            onSurface = Color(0xFF14181F),
-            surfaceVariant = Color(0xFFE3E7EE),
-            onSurfaceVariant = Color(0xFF4A5468),
-            outline = Color(0xFFC3CAD6),
+            primaryContainer = NavoraIdentity.LightCard,
+            onPrimaryContainer = NavoraIdentity.LightTextPrimary,
+            secondary = NavoraIdentity.LightSilver,
+            onSecondary = Color.White,
+            background = NavoraIdentity.LightBackground,
+            onBackground = NavoraIdentity.LightTextPrimary,
+            surface = NavoraIdentity.LightCard,
+            onSurface = NavoraIdentity.LightTextPrimary,
+            surfaceVariant = NavoraIdentity.LightCard,
+            onSurfaceVariant = NavoraIdentity.LightTextSecondary,
+            surfaceContainer = NavoraIdentity.LightCard,
+            surfaceContainerLow = NavoraIdentity.LightBackground,
+            surfaceContainerHigh = NavoraIdentity.LightCard,
+            outline = NavoraIdentity.LightBorder,
+            outlineVariant = NavoraIdentity.LightBorder,
+            error = NavoraIdentity.LiveRed,
         )
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    // Sharp, low-radius corners everywhere — nothing soft or round.
+    val shapes = Shapes(
+        extraSmall = RoundedCornerShape(4.dp),
+        small = RoundedCornerShape(6.dp),
+        medium = RoundedCornerShape(8.dp),
+        large = RoundedCornerShape(8.dp),
+        extraLarge = RoundedCornerShape(8.dp),
+    )
+    // Bold, tight headings; numbers/times use monospace at their call sites.
+    val typography = Typography(
+        headlineSmall = TextStyle(
+            fontWeight = FontWeight.Bold,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
+            letterSpacing = (-0.5).sp,
+        ),
+        titleLarge = TextStyle(
+            fontWeight = FontWeight.Bold,
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
+            letterSpacing = (-0.5).sp,
+        ),
+        titleMedium = TextStyle(
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp,
+            lineHeight = 22.sp,
+            letterSpacing = (-0.25).sp,
+        ),
+        labelMedium = TextStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+        ),
+    )
+    MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typography, content = content)
 }

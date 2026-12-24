@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -30,6 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
+import io.github.asterlywin.navora.core.ui.CrackDivider
+import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
@@ -93,12 +93,12 @@ fun SettingsScreen(
                 Box(
                     Modifier
                         .size(36.dp)
-                        .clip(CircleShape)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
                         .background(Color(accent.argb))
                         .border(
                             width = if (selected) 3.dp else 0.dp,
                             color = MaterialTheme.colorScheme.onSurface,
-                            shape = CircleShape,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
                         )
                         .clickable { onSettingsChange(settings.copy(accent = accent)) },
                 )
@@ -190,6 +190,8 @@ fun SettingsScreen(
         }
 
         SectionTitle(R.string.settings_section_about)
+        MaskEmblem(Modifier.size(72.dp))
+        Spacer(Modifier.size(12.dp))
         Text(
             text = stringResource(R.string.settings_about_version, versionName),
             style = MaterialTheme.typography.bodyLarge,
@@ -217,6 +219,6 @@ private fun SectionTitle(labelRes: Int) {
         color = MaterialTheme.colorScheme.primary,
     )
     Spacer(Modifier.size(8.dp))
-    HorizontalDivider()
+    CrackDivider()
     Spacer(Modifier.size(12.dp))
 }
