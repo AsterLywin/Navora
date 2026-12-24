@@ -134,4 +134,30 @@ class DspMathTest {
         val (out, into) = CrossfadeRules.equalPowerGains(0.5f)
         assertTrue(abs(out * out + into * into - 1f) < 0.01f)
     }
+
+
+    @Test
+    fun `hostile dsp inputs never produce nan`() {
+        // NaN/Infinity from a corrupt tag or settings file.
+        assertEquals(1f, ReplayGainMath.linearGain(ReplayGainMode.TRACK, Float.NaN, null, null, null), 0f)
+        assertTrue(
+            ReplayGainMath.linearGain(
+                ReplayGainMode.TRACK, -6f, null, Float.NaN, null, preampDb = Float.NaN,
+            ).isFinite(),
+        )
+        val eq = EqualizerSettings()
+        assertEquals(eq, eq.withGain(99, 6f))
+        assertEquals(eq, eq.withGain(-1, 6f))
+        assertTrue(eq.withGain(0, Float.NaN).gainsDb.all { it.isFinite() })
+        assertTrue(Biquad.peaking(1000.0, Double.NaN, 44100.0).all { it.isFinite() })
+        assertTrue(Biquad.peaking(1000.0, 6.0, 0.0).all { it.isFinite() })
+        assertEquals(1f, Biquad.headroomGain(emptyList(), 0.0), 0f)
+        assertEquals(
+            0L,
+            CrossfadeRules.fadeDurationMs(Long.MAX_VALUE, 200_000, 200_000, false, true),
+        )
+        val (out, into) = CrossfadeRules.equalPowerGains(Float.NaN)
+        assertTrue(out.isFinite() && into.isFinite())
+    }
+
 }

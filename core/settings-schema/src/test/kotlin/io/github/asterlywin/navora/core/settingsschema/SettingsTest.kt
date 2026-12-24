@@ -3,6 +3,7 @@ package io.github.asterlywin.navora.core.settingsschema
 import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
@@ -40,4 +41,18 @@ class SettingsTest {
         assertEquals(0f, settings.replayGainPreampDb, 0f)
         assertEquals(0, settings.sleepTimerMinutes)
     }
+
+
+    @Test
+    fun `nan and infinity settings fall back instead of crashing sliders`() {
+        val settings = NavoraSettings.fromMap(
+            mapOf(
+                NavoraSettings.KEY_RG_PREAMP to "NaN",
+                NavoraSettings.KEY_EQ_GAINS to "NaN,Infinity,1,1,1,1,1,1,1,1",
+            ),
+        )
+        assertEquals(0f, settings.replayGainPreampDb, 0f)
+        assertTrue(settings.equalizer.gainsDb.all { it.isFinite() })
+    }
+
 }

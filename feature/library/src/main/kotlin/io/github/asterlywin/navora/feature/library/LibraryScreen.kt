@@ -207,7 +207,8 @@ fun LibraryScreen(
             }
             LibraryTab.ALBUMS -> {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(state.albums, key = { it.title + "|" + it.artist }) { album ->
+                    // Pair key: "a|b"+"c" must not collide with "a"+"b|c" (duplicate-key crash).
+                    items(state.albums, key = { it.title to it.artist }) { album ->
                         ListItem(
                             headlineContent = {
                                 Text(album.title, maxLines = 1, overflow = TextOverflow.Ellipsis)

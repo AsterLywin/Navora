@@ -58,7 +58,7 @@ object ReplayGainTagsReader {
             val id = String(body, pos, 4, Charsets.US_ASCII)
             if (!id.all { it.isLetterOrDigit() }) break
             val frameSize = if (major == 4) syncSafe(body, pos + 4) else beInt(body, pos + 4)
-            if (frameSize < 0 || pos + 10 + frameSize > got) break
+            if (frameSize < 0 || frameSize > got - pos - 10) break // overflow-safe
             if (id == "TXXX" && frameSize >= 2) {
                 val encoding = body[pos + 10].toInt() and 0xFF
                 val payload = body.copyOfRange(pos + 11, pos + 10 + frameSize)
@@ -187,7 +187,7 @@ object ReplayGainTagsReader {
         var total = 0
         while (offset + total < buffer.size) {
             val n = input.read(buffer, offset + total, buffer.size - offset - total)
-            if (n < 0) break
+            if (n <= 0) break // a stream returning 0 forever must not spin the scan
             total += n
         }
         return total

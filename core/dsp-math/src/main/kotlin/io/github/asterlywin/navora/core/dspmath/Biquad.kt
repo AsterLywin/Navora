@@ -19,7 +19,12 @@ object Biquad {
 
     /** Normalised coefficients: b0, b1, b2, a1, a2 (a0 folded in). */
     fun peaking(f0Hz: Double, gainDb: Double, sampleRateHz: Double): DoubleArray {
-        val a = 10.0.pow(gainDb / 40)
+        if (!f0Hz.isFinite() || !gainDb.isFinite() || !sampleRateHz.isFinite() ||
+            f0Hz <= 0.0 || sampleRateHz <= 0.0 || f0Hz >= sampleRateHz / 2
+        ) {
+            return doubleArrayOf(1.0, 0.0, 0.0, 0.0, 0.0) // identity, never NaN coefficients
+        }
+        val a = 10.0.pow(gainDb.coerceIn(-24.0, 24.0) / 40)
         val w0 = 2 * PI * f0Hz / sampleRateHz
         val alpha = sin(w0) / (2 * Q)
         val a0 = 1 + alpha / a
@@ -34,6 +39,9 @@ object Biquad {
 
     /** One biquad's gain at [freqHz], in dB. */
     fun responseDb(c: DoubleArray, freqHz: Double, sampleRateHz: Double): Double {
+        if (c.size < 5 || !freqHz.isFinite() || !sampleRateHz.isFinite() || sampleRateHz <= 0.0) {
+            return 0.0
+        }
         val w = 2 * PI * freqHz / sampleRateHz
         val cw = cos(w)
         val sw = sin(w)
@@ -50,9 +58,10 @@ object Biquad {
 
     /** The cascade's highest gain, in dB, over the audible range (log-spaced points). */
     fun peakResponseDb(coefficients: List<DoubleArray>, sampleRateHz: Double): Double {
-        if (coefficients.isEmpty()) return 0.0
+        if (coefficients.isEmpty() || !sampleRateHz.isFinite() || sampleRateHz <= 100.0) return 0.0
         var peak = Double.NEGATIVE_INFINITY
         val top = minOf(20_000.0, sampleRateHz * 0.49)
+        if (top <= 20.0) return 0.0
         for (i in 0..96) {
             val f = 20.0 * (top / 20.0).pow(i / 96.0)
             val db = coefficients.sumOf { responseDb(it, f, sampleRateHz) }
@@ -67,6 +76,7 @@ object Biquad {
      */
     fun headroomGain(coefficients: List<DoubleArray>, sampleRateHz: Double): Float {
         val peakDb = peakResponseDb(coefficients, sampleRateHz)
+        if (!peakDb.isFinite()) return 1f
         return 10.0.pow(-peakDb.coerceAtLeast(0.0) / 20).toFloat()
     }
 }

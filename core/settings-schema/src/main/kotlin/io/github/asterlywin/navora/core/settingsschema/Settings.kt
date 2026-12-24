@@ -72,7 +72,7 @@ data class NavoraSettings(
             val defaults = NavoraSettings()
             val gains = map[KEY_EQ_GAINS]
                 ?.split(",")
-                ?.mapNotNull { it.trim().toFloatOrNull() }
+                ?.mapNotNull { it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() } }
                 ?.takeIf { it.size == EqualizerSettings.BANDS_HZ.size }
                 ?: defaults.equalizer.gainsDb
             return NavoraSettings(
@@ -85,8 +85,11 @@ data class NavoraSettings(
                     gainsDb = gains.map { it.coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB) },
                 ),
                 replayGainMode = enumOrDefault(map[KEY_RG_MODE], defaults.replayGainMode),
+                // "NaN"/"Infinity" parse as floats and coerceIn keeps NaN;
+                // a NaN slider value crashes Compose, so reject non-finite.
                 replayGainPreampDb = map[KEY_RG_PREAMP]?.toFloatOrNull()
-                    ?.coerceIn(-15f, 15f) ?: defaults.replayGainPreampDb,
+                    ?.takeIf { it.isFinite() }?.coerceIn(-15f, 15f)
+                    ?: defaults.replayGainPreampDb,
                 replayGainPreventClipping = map[KEY_RG_CLIP]?.toBooleanStrictOrNull()
                     ?: defaults.replayGainPreventClipping,
                 excludedFolders = map[KEY_EXCLUDED_FOLDERS]

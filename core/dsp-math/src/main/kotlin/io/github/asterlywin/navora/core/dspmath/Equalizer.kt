@@ -22,9 +22,9 @@ data class EqualizerSettings(
 
     /** One band moved by hand: the result is a custom curve unless it matches a preset. */
     fun withGain(band: Int, gainDb: Float): EqualizerSettings {
-        val gains = gainsDb.toMutableList().also {
-            it[band] = gainDb.coerceIn(-MAX_GAIN_DB, MAX_GAIN_DB)
-        }
+        if (band !in gainsDb.indices) return this
+        val safe = if (gainDb.isFinite()) gainDb.coerceIn(-MAX_GAIN_DB, MAX_GAIN_DB) else 0f
+        val gains = gainsDb.toMutableList().also { it[band] = safe }
         return copy(gainsDb = gains, preset = EqualizerPreset.matching(gains) ?: EqualizerPreset.CUSTOM)
     }
 

@@ -16,4 +16,5 @@
     <string name="mini_play">Play</string>
     <string name="mini_pause">Pause</string>
     <string name="mini_next">Next</string>
+    <string name="scan_failed">Could not scan your music. Check the permission and try again from Settings.</string>
 </resources>

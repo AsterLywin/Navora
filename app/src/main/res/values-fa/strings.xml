@@ -16,4 +16,5 @@
     <string name="mini_play">پخش</string>
     <string name="mini_pause">مکث</string>
     <string name="mini_next">بعدی</string>
+    <string name="scan_failed">اسکن موسیقی انجام نشد. دسترسی را بررسی کن و از تنظیمات دوباره تلاش کن.</string>
 </resources>

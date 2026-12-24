@@ -1,5 +1,6 @@
 package io.github.asterlywin.navora.feature.library
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -13,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -68,6 +70,10 @@ class LibraryViewModel(
             totalCount = tracks.size,
             isLoading = false,
         )
+    }.catch { e ->
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        Log.e(TAG, "Library state failed", e)
+        emit(LibraryUiState(isLoading = false))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
     fun setTab(value: LibraryTab) {
@@ -83,10 +89,15 @@ class LibraryViewModel(
     }
 
     fun toggleFavorite(track: Track) {
-        viewModelScope.launch { repository.setFavorite(track.id, !track.isFavorite) }
+        viewModelScope.launch {
+            runCatching { repository.setFavorite(track.id, !track.isFavorite) }
+                .onFailure { Log.e(TAG, "Favorite toggle failed", it) }
+        }
     }
 
     companion object {
+        private const val TAG = "LibraryViewModel"
+
         fun factory(
             repository: LibraryRepository,
             excludedFolders: StateFlow<Set<String>>,

@@ -35,6 +35,7 @@ object ReplayGainMath {
         preventClipping: Boolean = true,
     ): Float {
         if (mode == ReplayGainMode.OFF) return 1f
+        val safePreamp = if (preampDb.isFinite()) preampDb else 0f
         val gainDb = when (mode) {
             ReplayGainMode.TRACK -> trackGainDb ?: albumGainDb
             ReplayGainMode.ALBUM -> albumGainDb ?: trackGainDb
@@ -45,8 +46,9 @@ object ReplayGainMath {
             ReplayGainMode.ALBUM -> albumPeak ?: trackPeak
             ReplayGainMode.OFF -> null
         }
-        var totalDb = (gainDb + preampDb).coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
-        if (preventClipping && peak != null && peak > 0f) {
+        if (!gainDb.isFinite()) return 1f
+        var totalDb = (gainDb + safePreamp).coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+        if (preventClipping && peak != null && peak.isFinite() && peak > 0f) {
             val maxDbWithoutClip = -20f * kotlin.math.log10(peak)
             if (totalDb > maxDbWithoutClip) totalDb = maxDbWithoutClip
         }

@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -29,7 +30,11 @@ class SettingsStore(private val context: Context) {
 
     init {
         scope.launch {
-            val prefs = context.dataStore.data.first()
+            // A corrupted DataStore file throws IOException here; defaults
+            // beat a crash loop on every launch.
+            val prefs = runCatching { context.dataStore.data.first() }
+                .onFailure { Log.e(TAG, "Reading settings failed, using defaults", it) }
+                .getOrNull() ?: return@launch
             val map = prefs.asMap().entries
                 .mapNotNull { (key, value) -> (value as? String)?.let { key.name to it } }
                 .toMap()
@@ -54,14 +59,17 @@ class SettingsStore(private val context: Context) {
         if (persist) {
             val map = settings.toMap()
             scope.launch {
-                context.dataStore.edit { prefs ->
-                    map.forEach { (key, value) -> prefs[stringPreferencesKey(key)] = value }
-                }
+                runCatching {
+                    context.dataStore.edit { prefs ->
+                        map.forEach { (key, value) -> prefs[stringPreferencesKey(key)] = value }
+                    }
+                }.onFailure { Log.e(TAG, "Saving settings failed", it) }
             }
         }
     }
 
     companion object {
+        private const val TAG = "SettingsStore"
         const val PREFS_NAME = "navora_bootstrap"
         const val KEY_LANGUAGE = "language"
     }

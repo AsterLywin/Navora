@@ -111,7 +111,7 @@ class QueueManager(private val random: Random = Random.Default) {
             val rest = order.filterIndexed { index, _ -> index != currentIndex }.shuffled(random)
             if (currentTrack != null) listOf(currentTrack) + rest else rest
         } else {
-            original
+            original.ifEmpty { order }
         }
         currentIndex = if (currentTrack == null) {
             if (order.isEmpty()) -1 else 0

@@ -44,8 +44,8 @@ interface TrackDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(track: TrackEntity)
 
-    @Query("DELETE FROM tracks WHERE source = 'MEDIASTORE' AND id NOT IN (:keepIds)")
-    suspend fun deleteMissingMediaStore(keepIds: List<Long>)
+    @Query("DELETE FROM tracks WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
 
     @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)

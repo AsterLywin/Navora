@@ -2,7 +2,11 @@ package io.github.asterlywin.navora.core.database
 
 import io.github.asterlywin.navora.core.model.Playlist
 import io.github.asterlywin.navora.core.model.Track
+import android.util.Log
+import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 /** Persisted queue snapshot, restored on the next launch. */
@@ -27,17 +31,17 @@ class LibraryRepository(private val db: NavoraDatabase) {
     private val queueDao get() = db.queueDao()
 
     fun observeTracks(): Flow<List<Track>> =
-        trackDao.observeAll().map { list -> list.map { it.toTrack() } }
+        trackDao.observeAll().map { list -> list.map { it.toTrack() } }.safeList("tracks")
 
     fun observeFavorites(): Flow<List<Track>> =
-        trackDao.observeFavorites().map { list -> list.map { it.toTrack() } }
+        trackDao.observeFavorites().map { list -> list.map { it.toTrack() } }.safeList("favorites")
 
-    fun observeFolders(): Flow<List<String>> = trackDao.observeFolders()
+    fun observeFolders(): Flow<List<String>> = trackDao.observeFolders().safeList("folders")
 
     fun search(query: String): Flow<List<Track>> {
         val ftsQuery = toFtsQuery(query)
         return if (ftsQuery.isEmpty()) observeTracks()
-        else trackDao.search(ftsQuery).map { list -> list.map { it.toTrack() } }
+        else trackDao.search(ftsQuery).map { list -> list.map { it.toTrack() } }.safeList("search")
     }
 
     suspend fun trackById(id: Long): Track? = trackDao.byId(id)?.toTrack()
@@ -49,8 +53,10 @@ class LibraryRepository(private val db: NavoraDatabase) {
      * ReplayGain values already known survive; external tracks are untouched.
      */
     suspend fun applyScan(scanned: List<Track>) {
+        // Duplicate ids in one scan would fight over the same primary key.
+        val unique = scanned.distinctBy { it.id }
         val existing = trackDao.allOnce().associateBy { it.id }
-        val merged = scanned.map { track ->
+        val merged = unique.map { track ->
             val old = existing[track.id]
             if (old == null) {
                 track
@@ -64,20 +70,31 @@ class LibraryRepository(private val db: NavoraDatabase) {
                 )
             }
         }
-        trackDao.upsertAll(merged.map { TrackEntity.from(it) })
-        if (merged.isNotEmpty()) {
-            trackDao.deleteMissingMediaStore(merged.map { it.id })
+        db.withTransaction {
+            // Room chunks inserts itself; deletes are chunked here because a
+            // NOT IN (:ids) with a large library exceeds SQLite's variable
+            // limit (999 on Android 12) and throws.
+            merged.chunked(CHUNK).forEach { chunk ->
+                trackDao.upsertAll(chunk.map { TrackEntity.from(it.sanitized()) })
+            }
+            if (merged.isNotEmpty()) {
+                val keep = merged.mapTo(HashSet()) { it.id }
+                val missing = existing.values
+                    .filter { it.source == "MEDIASTORE" && it.id !in keep }
+                    .map { it.id }
+                missing.chunked(CHUNK).forEach { trackDao.deleteByIds(it) }
+            }
         }
     }
 
-    suspend fun upsertExternal(track: Track) = trackDao.upsert(TrackEntity.from(track))
+    suspend fun upsertExternal(track: Track) = trackDao.upsert(TrackEntity.from(track.sanitized()))
 
     // Playlists -------------------------------------------------------------
 
     fun observePlaylists(): Flow<List<Playlist>> =
         playlistDao.observePlaylists().map { list ->
             list.map { Playlist(it.id, it.name, it.createdAtMs, it.trackCount) }
-        }
+        }.safeList("playlists")
 
     suspend fun createPlaylist(name: String): Long =
         playlistDao.insertPlaylist(PlaylistEntity(name = name, createdAtMs = System.currentTimeMillis()))
@@ -90,7 +107,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
     }
 
     fun observePlaylistTracks(playlistId: Long): Flow<List<Track>> =
-        playlistDao.observePlaylistTracks(playlistId).map { list -> list.map { it.toTrack() } }
+        playlistDao.observePlaylistTracks(playlistId)
+            .map { list -> list.map { it.toTrack() } }.safeList("playlist tracks")
 
     suspend fun setPlaylistTracks(playlistId: Long, trackIds: List<Long>) =
         playlistDao.replaceTracks(playlistId, trackIds)
@@ -137,7 +155,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
         val meta = queueDao.meta() ?: return null
         val items = queueDao.items()
         if (items.isEmpty()) return null
-        val byId = trackDao.byIds(items.map { it.trackId }).associateBy { it.id }
+        val byId = items.map { it.trackId }.distinct().chunked(CHUNK)
+            .flatMap { trackDao.byIds(it) }.associateBy { it.id }
         val tracks = items.mapNotNull { byId[it.trackId]?.toTrack() }
         if (tracks.isEmpty()) return null
         val original = items.sortedBy { it.originalPosition }
@@ -154,13 +173,38 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     suspend fun clearQueue() = queueDao.clear()
 
+    /** A database flow error must surface as an empty list + log, never a crash. */
+    private fun <T> Flow<List<T>>.safeList(what: String): Flow<List<T>> =
+        catch { e ->
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Library flow failed: $what", e)
+            emit(emptyList())
+        }
+
     companion object {
+        private const val TAG = "LibraryRepository"
+
+        /** Safely under SQLite's 999-variable limit on Android 12. */
+        private const val CHUNK = 400
+
         /** Turns free text into a prefix FTS query: `love song` -> `love* song*`. */
         fun toFtsQuery(raw: String): String =
             raw.trim()
                 .split(Regex("\\s+"))
-                .map { it.replace("\"", "") }
+                // Keep only letters/digits: a token of pure punctuation inside
+                // quotes ("!!!") is a malformed FTS MATCH and SQLite throws,
+                // which used to crash the app from the search box.
+                .map { token -> token.filter { it.isLetterOrDigit() } }
                 .filter { it.isNotEmpty() }
                 .joinToString(" ") { "\"$it\"*" }
     }
 }
+
+/** Drops non-finite ReplayGain values a hostile tag/scan could carry (NaN breaks DSP/UI). */
+private fun Track.sanitized(): Track = copy(
+    durationMs = durationMs.coerceAtLeast(0L),
+    replayGainTrackDb = replayGainTrackDb?.takeIf { it.isFinite() },
+    replayGainAlbumDb = replayGainAlbumDb?.takeIf { it.isFinite() },
+    replayGainTrackPeak = replayGainTrackPeak?.takeIf { it.isFinite() && it > 0f },
+    replayGainAlbumPeak = replayGainAlbumPeak?.takeIf { it.isFinite() && it > 0f },
+)

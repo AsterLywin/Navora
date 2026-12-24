@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
-import androidx.core.content.ContextCompat
+import android.util.Log
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.PlaybackState
@@ -36,7 +36,7 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
                 if (service != null) {
                     val queued = pending.toList()
                     pending.clear()
-                    queued.forEach { it(service) }
+                    queued.forEach { runCatching { it(service) }.onFailure { e -> Log.e(TAG, "Queued command failed", e) } }
                     launch {
                         service.state.collect { _state.value = it }
                     }
@@ -45,19 +45,34 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
         }
     }
 
-    /** Start the service (restores the persisted queue) without playing anything. */
+    /**
+     * Start the service (restores the persisted queue) without playing anything.
+     *
+     * Deliberately NOT startForegroundService: that contract requires the
+     * service to call startForeground() within seconds, and with nothing
+     * playing MediaSessionService posts no notification — on Android 12 the
+     * system then kills the app with ForegroundServiceDidNotStartInTimeException
+     * (the crash right after granting the music permission). Media3 promotes
+     * the service to foreground itself once playback actually starts.
+     */
     fun ensureStarted() {
-        ContextCompat.startForegroundService(
-            context,
-            Intent(context, PlaybackService::class.java),
-        )
+        if (PlaybackService.instance.value != null) return
+        try {
+            context.startService(Intent(context, PlaybackService::class.java))
+        } catch (e: IllegalStateException) {
+            // Started from the background: the service will start on the next
+            // foreground command instead of crashing the app.
+            Log.w(TAG, "Playback service start deferred (background)", e)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Playback service start denied", e)
+        }
     }
 
     private fun command(block: (PlaybackService) -> Unit) {
         ensureStarted()
         val service = PlaybackService.instance.value
         if (service != null) {
-            mainHandler.post { block(service) }
+            mainHandler.post { runCatching { block(service) }.onFailure { e -> Log.e(TAG, "Playback command failed", e) } }
         } else {
             pending.addLast(block)
         }
@@ -84,4 +99,8 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
     override fun setRepeat(mode: RepeatMode) = command { it.setRepeat(mode) }
     override fun setSleepTimer(minutes: Int) = command { it.setSleepTimer(minutes) }
     override fun stop() = command { it.stopPlayback() }
+
+    private companion object {
+        const val TAG = "ServicePlaybackController"
+    }
 }

@@ -5,6 +5,7 @@ package io.github.asterlywin.navora.player.service
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -138,7 +139,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep playing in the background; stop only when paused with an empty queue.
-        if (!player.isPlaying && queueManager.isEmpty) stopSelf()
+        if (::player.isInitialized && !player.isPlaying && queueManager.isEmpty) stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -172,7 +173,10 @@ class PlaybackService : MediaSessionService() {
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = true)
         } else {
-            player.addMediaItem(queueManager.currentIndex + 1, track.toMediaItem())
+            player.addMediaItem(
+                (queueManager.currentIndex + 1).coerceIn(0, player.mediaItemCount),
+                track.toMediaItem(),
+            )
             publishState()
             persistQueue()
         }
@@ -194,7 +198,7 @@ class PlaybackService : MediaSessionService() {
         if (index !in queueManager.queue.indices) return
         val removingCurrent = index == queueManager.currentIndex
         queueManager.removeAt(index)
-        player.removeMediaItem(index)
+        if (index in 0 until player.mediaItemCount) player.removeMediaItem(index)
         if (queueManager.isEmpty) {
             player.stop()
             player.clearMediaItems()
@@ -206,6 +210,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun moveInQueue(fromIndex: Int, toIndex: Int) {
+        // A stale UI index must not reach the player: Media3 throws on
+        // out-of-range moves.
+        if (fromIndex !in queueManager.queue.indices ||
+            toIndex !in queueManager.queue.indices ||
+            fromIndex !in 0 until player.mediaItemCount ||
+            toIndex !in 0 until player.mediaItemCount
+        ) return
         queueManager.move(fromIndex, toIndex)
         player.moveMediaItem(fromIndex, toIndex)
         publishState()
@@ -217,7 +228,10 @@ class PlaybackService : MediaSessionService() {
         player.stop()
         player.clearMediaItems()
         publishState()
-        scope.launch { repository.clearQueue() }
+        scope.launch {
+            runCatching { repository.clearQueue() }
+                .onFailure { Log.e(TAG, "Clearing persisted queue failed", it) }
+        }
     }
 
     fun play() = player.play()
@@ -251,7 +265,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun seekTo(positionMs: Long) {
-        player.seekTo(positionMs)
+        player.seekTo(positionMs.coerceAtLeast(0L))
         publishState()
         persistQueue()
     }
@@ -283,14 +297,15 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun setSleepTimer(minutes: Int) {
+        val safeMinutes = minutes.coerceIn(0, 24 * 60)
         sleepJob?.cancel()
         sleepJob = null
         sleepEndsAtMs = null
-        if (minutes > 0) {
-            val endsAt = System.currentTimeMillis() + minutes * 60_000L
+        if (safeMinutes > 0) {
+            val endsAt = System.currentTimeMillis() + safeMinutes * 60_000L
             sleepEndsAtMs = endsAt
             sleepJob = scope.launch {
-                delay(minutes * 60_000L)
+                delay(safeMinutes * 60_000L)
                 pause()
                 sleepEndsAtMs = null
                 publishState()
@@ -323,7 +338,9 @@ class PlaybackService : MediaSessionService() {
 
     private fun restoreQueue() {
         scope.launch {
-            val persisted = repository.loadQueue() ?: return@launch
+            val persisted = runCatching { repository.loadQueue() }
+                .onFailure { Log.e(TAG, "Restoring persisted queue failed", it) }
+                .getOrNull() ?: return@launch
             if (restored || queueManager.queue.isNotEmpty()) return@launch
             restored = true
             queueManager.restore(
@@ -351,7 +368,9 @@ class PlaybackService : MediaSessionService() {
         val shuffle = queueManager.shuffle
         val repeat = queueManager.repeat.name
         scope.launch {
-            repository.saveQueue(tracks, original, index, position, shuffle, repeat)
+            runCatching {
+                repository.saveQueue(tracks, original, index, position, shuffle, repeat)
+            }.onFailure { Log.e(TAG, "Persisting queue failed", it) }
         }
     }
 
@@ -434,6 +453,8 @@ class PlaybackService : MediaSessionService() {
             .build()
 
     companion object {
+        private const val TAG = "PlaybackService"
+
         /** The running service in this process, for the UI controller. */
         val instance = MutableStateFlow<PlaybackService?>(null)
     }

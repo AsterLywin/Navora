@@ -56,6 +56,12 @@ class EqualizerProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
+        if (channels <= 0 || sampleRate <= 0) {
+            val out = replaceOutputBuffer(bytes)
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
         val out = replaceOutputBuffer(bytes)
         val shape = filters?.takeIf { settings.isAudible }
         if (shape == null) {

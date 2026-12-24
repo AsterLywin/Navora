@@ -26,13 +26,13 @@ object CrossfadeRules {
         val shortest = minOf(currentDurationMs, nextDurationMs)
         if (shortest <= 0) return 0L
         // A track shorter than twice the fade would be mostly fade; skip it.
-        if (shortest < requestedMs * 2) return 0L
+        if (requestedMs > shortest / 2) return 0L // overflow-safe form of shortest < requested*2
         return requestedMs.coerceAtMost(MAX_CROSSFADE_MS)
     }
 
     /** Equal-power fade gains at [fraction] (0 = start, 1 = end): (outgoing, incoming). */
     fun equalPowerGains(fraction: Float): Pair<Float, Float> {
-        val f = fraction.coerceIn(0f, 1f)
+        val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
         val angle = f * (Math.PI / 2).toFloat()
         return kotlin.math.cos(angle) to kotlin.math.sin(angle)
     }

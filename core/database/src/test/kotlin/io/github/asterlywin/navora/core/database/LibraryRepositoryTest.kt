@@ -130,4 +130,49 @@ class LibraryRepositoryTest {
         assertEquals("\"love\"* \"song\"*", LibraryRepository.toFtsQuery("love song"))
         assertEquals("", LibraryRepository.toFtsQuery("   "))
     }
+
+
+    @Test
+    fun `large library rescan and queue restore stay under sqlite variable limit`() = runBlocking {
+        // >999 tracks: the old NOT IN (:ids) delete threw "too many SQL
+        // variables" on Android 12 and the scan silently failed.
+        val many = (1L..2_500L).map { track(it, "Song $it") }
+        repository.applyScan(many)
+        assertEquals(2_500, repository.observeTracks().first().size)
+        // Rescan with half missing: chunked delete removes exactly those.
+        repository.applyScan(many.take(1_200))
+        assertEquals(1_200, repository.observeTracks().first().size)
+        // A queue larger than the variable limit restores too.
+        val queue = many.take(1_500)
+        repository.applyScan(many)
+        repository.saveQueue(queue, queue, 10, 0L, false, "OFF")
+        assertEquals(1_500, repository.loadQueue()?.tracks?.size)
+    }
+
+    @Test
+    fun `duplicate ids and nan replaygain in one scan do not crash`() = runBlocking {
+        val bad = track(1, "Song").copy(
+            replayGainTrackDb = Float.NaN,
+            replayGainTrackPeak = Float.POSITIVE_INFINITY,
+            durationMs = -100,
+        )
+        repository.applyScan(listOf(bad, bad.copy(title = "Copy"), track(2, "Other")))
+        val tracks = repository.observeTracks().first()
+        assertEquals(2, tracks.size)
+        val first = tracks.first { it.id == 1L }
+        assertEquals(null, first.replayGainTrackDb)
+        assertEquals(null, first.replayGainTrackPeak)
+        assertEquals(0L, first.durationMs)
+    }
+
+    @Test
+    fun `punctuation-only search does not throw malformed fts`() = runBlocking {
+        repository.applyScan(listOf(track(1, "Love Song")))
+        for (q in listOf("!!!", "*", "\"", "(", "love !!!", "- - -", "\\", "NEAR(")) {
+            repository.search(q).first() // must not throw
+        }
+        assertEquals("", LibraryRepository.toFtsQuery("!!! ***"))
+        assertEquals(1, repository.search("love !!!").first().size)
+    }
+
 }

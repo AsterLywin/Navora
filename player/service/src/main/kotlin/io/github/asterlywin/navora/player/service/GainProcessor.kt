@@ -24,7 +24,7 @@ class GainProcessor : BaseAudioProcessor() {
     private var rampStep: Float = 0f
 
     fun setGain(gain: Float) {
-        targetGain = gain.coerceIn(0f, 4f)
+        targetGain = if (gain.isFinite()) gain.coerceIn(0f, 4f) else 1f
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -43,6 +43,12 @@ class GainProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
+        if (channels <= 0) { // unconfigured/invalid format: pass through, never loop
+            val out = replaceOutputBuffer(bytes)
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
         val out = replaceOutputBuffer(bytes)
         if (targetGain == 1f && currentGain == 1f) {
             out.put(inputBuffer)

@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.feature.playlists
 
 import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -92,9 +93,12 @@ fun PlaylistsScreen(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val text = context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                        ?: error("unreadable")
+                    // Cap the read: a huge/hostile file must not OOM the app.
+                    val text = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val bytes = input.readNBytesCompat(MAX_M3U_BYTES + 1)
+                        if (bytes.size > MAX_M3U_BYTES) error("too large")
+                        String(bytes, Charsets.UTF_8)
+                    } ?: error("unreadable")
                     val parsed = M3u.read(text)
                     val library = repository.observeTracks().first()
                     val matched = matchEntries(parsed.entries.map { it.location to it }, library)
@@ -227,7 +231,7 @@ fun PlaylistsScreen(
             initial = "",
             onDismiss = { createOpen = false },
             onConfirm = { name ->
-                scope.launch { repository.createPlaylist(name) }
+                scope.launch { runCatching { repository.createPlaylist(name) }.onFailure { Log.e(TAG, "Create playlist failed", it) } }
                 createOpen = false
             },
         )
@@ -238,7 +242,7 @@ fun PlaylistsScreen(
             initial = target.name,
             onDismiss = { renameTarget = null },
             onConfirm = { name ->
-                scope.launch { repository.renamePlaylist(target.id, name) }
+                scope.launch { runCatching { repository.renamePlaylist(target.id, name) }.onFailure { Log.e(TAG, "Rename playlist failed", it) } }
                 renameTarget = null
             },
         )
@@ -250,7 +254,7 @@ fun PlaylistsScreen(
             text = { Text(stringResource(R.string.playlists_delete_confirm, target.name)) },
             confirmButton = {
                 TextButton(onClick = {
-                    scope.launch { repository.deletePlaylist(target.id) }
+                    scope.launch { runCatching { repository.deletePlaylist(target.id) }.onFailure { Log.e(TAG, "Delete playlist failed", it) } }
                     deleteTarget = null
                 }) { Text(stringResource(R.string.playlists_delete)) }
             },
@@ -326,10 +330,14 @@ private fun PlaylistDetail(
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    val ids = tracks.map { it.id }.toMutableList()
-                                    val item = ids.removeAt(index)
-                                    ids.add(index - 1, item)
-                                    repository.setPlaylistTracks(playlist.id, ids)
+                                    runCatching {
+                                        val ids = tracks.map { it.id }.toMutableList()
+                                        if (index in 1..ids.lastIndex) {
+                                            val item = ids.removeAt(index)
+                                            ids.add(index - 1, item)
+                                            repository.setPlaylistTracks(playlist.id, ids)
+                                        }
+                                    }.onFailure { Log.e(TAG, "Move playlist track failed", it) }
                                 }
                             },
                             enabled = index > 0,
@@ -342,10 +350,14 @@ private fun PlaylistDetail(
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    val ids = tracks.map { it.id }.toMutableList()
-                                    val item = ids.removeAt(index)
-                                    ids.add(index + 1, item)
-                                    repository.setPlaylistTracks(playlist.id, ids)
+                                    runCatching {
+                                        val ids = tracks.map { it.id }.toMutableList()
+                                        if (index in 0 until ids.lastIndex) {
+                                            val item = ids.removeAt(index)
+                                            ids.add(index + 1, item)
+                                            repository.setPlaylistTracks(playlist.id, ids)
+                                        }
+                                    }.onFailure { Log.e(TAG, "Move playlist track failed", it) }
                                 }
                             },
                             enabled = index < tracks.lastIndex,
@@ -358,9 +370,13 @@ private fun PlaylistDetail(
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    val ids = tracks.map { it.id }.toMutableList()
-                                    ids.removeAt(index)
-                                    repository.setPlaylistTracks(playlist.id, ids)
+                                    runCatching {
+                                        val ids = tracks.map { it.id }.toMutableList()
+                                        if (index in ids.indices) {
+                                            ids.removeAt(index)
+                                            repository.setPlaylistTracks(playlist.id, ids)
+                                        }
+                                    }.onFailure { Log.e(TAG, "Remove playlist track failed", it) }
                                 }
                             },
                         ) {
@@ -446,3 +462,21 @@ internal fun matchEntries(
 private val AUDIO_EXTENSIONS = setOf(
     "mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "flac", "wav", "aiff", "alac",
 )
+
+private const val TAG = "PlaylistsScreen"
+
+/** 10 MB is far beyond any real playlist; beyond it the file is not an m3u. */
+private const val MAX_M3U_BYTES = 10 * 1024 * 1024
+
+private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var remaining = limit
+    while (remaining > 0) {
+        val n = read(buffer, 0, minOf(buffer.size, remaining))
+        if (n <= 0) break
+        out.write(buffer, 0, n)
+        remaining -= n
+    }
+    return out.toByteArray()
+}

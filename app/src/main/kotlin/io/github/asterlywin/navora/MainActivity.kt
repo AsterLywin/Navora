@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -87,9 +88,10 @@ class MainActivity : ComponentActivity() {
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
 
     override fun attachBaseContext(newBase: Context) {
-        val language = newBase
-            .getSharedPreferences(SettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(SettingsStore.KEY_LANGUAGE, AppLanguage.SYSTEM.name)
+        val language = runCatching {
+            newBase.getSharedPreferences(SettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(SettingsStore.KEY_LANGUAGE, AppLanguage.SYSTEM.name)
+        }.getOrNull()
         val locale = when (language) {
             AppLanguage.PERSIAN.name -> Locale("fa")
             AppLanguage.ENGLISH.name -> Locale("en")
@@ -132,12 +134,16 @@ class MainActivity : ComponentActivity() {
 
     private fun extractAudioUri(intent: Intent?): Uri? = when (intent?.action) {
         Intent.ACTION_VIEW -> intent.data
-        Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        }
+        // A hostile/buggy sender can put any type in EXTRA_STREAM; the typed
+        // getter throws ClassCastException on a mismatch, so cast safely.
+        Intent.ACTION_SEND -> runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+        }.getOrNull()
         else -> null
     }
 }
@@ -166,6 +172,7 @@ private fun NavoraApp(
     val settings by container.settingsStore.settings.collectAsStateWithLifecycle()
     var destination by remember { mutableStateOf(Destination.LIBRARY) }
     var scanning by remember { mutableStateOf(false) }
+    var scanFailed by remember { mutableStateOf(false) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
 
     val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
@@ -199,8 +206,18 @@ private fun NavoraApp(
     fun rescan() {
         scope.launch {
             scanning = true
-            container.localSource.refresh()
-            scanning = false
+            try {
+                // Scan failure is shown to the user, never a crash and never
+                // a silently empty library.
+                scanFailed = container.localSource.refresh().isFailure
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("NavoraApp", "Rescan failed", e)
+                scanFailed = true
+            } finally {
+                scanning = false
+            }
         }
     }
 
@@ -213,7 +230,16 @@ private fun NavoraApp(
     // Rescan when the media store changes under us.
     LaunchedEffect(hasPermission) {
         if (hasPermission) {
-            container.scanner.observeChanges().collect { rescan() }
+            // Debounce: MediaStore can fire bursts of changes; one rescan
+            // after the burst, and an observer failure must not crash the UI.
+            try {
+                container.scanner.observeChanges()
+                    .collect { kotlinx.coroutines.delay(1_500); rescan() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("NavoraApp", "MediaStore observer failed", e)
+            }
         }
     }
 
@@ -223,9 +249,15 @@ private fun NavoraApp(
         onExternalConsumed()
         val track = withContext(Dispatchers.IO) { externalTrack(context, uri, container) }
         if (track != null) {
-            container.repository.upsertExternal(track)
-            container.controller.playQueue(listOf(track), 0)
-            destination = Destination.NOW_PLAYING
+            try {
+                container.repository.upsertExternal(track)
+                container.controller.playQueue(listOf(track), 0)
+                destination = Destination.NOW_PLAYING
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("NavoraApp", "Opening external file failed", e)
+            }
         }
     }
 
@@ -330,7 +362,9 @@ private fun NavoraApp(
                     controller = container.controller,
                     onToggleFavorite = { track ->
                         scope.launch {
-                            container.repository.setFavorite(track.id, !track.isFavorite)
+                            runCatching {
+                                container.repository.setFavorite(track.id, !track.isFavorite)
+                            }.onFailure { Log.e("NavoraApp", "Favorite toggle failed", it) }
                         }
                     },
                     onOpenEqualizer = { destination = Destination.SOUND },
@@ -354,6 +388,14 @@ private fun NavoraApp(
                         versionName = BuildConfig.VERSION_NAME,
                     )
                 }
+            }
+            if (scanFailed && !scanning) {
+                Text(
+                    text = stringResource(R.string.scan_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                )
             }
             if (scanning) {
                 Row(
@@ -447,7 +489,9 @@ private fun AddToPlaylistDialog(
                     TextButton(
                         onClick = {
                             scope.launch {
-                                container.repository.addToPlaylist(playlist.id, listOf(track.id))
+                                runCatching {
+                                    container.repository.addToPlaylist(playlist.id, listOf(track.id))
+                                }.onFailure { Log.e("NavoraApp", "Add to playlist failed", it) }
                             }
                             onDismiss()
                         },
@@ -459,8 +503,10 @@ private fun AddToPlaylistDialog(
                 TextButton(
                     onClick = {
                         scope.launch {
-                            val id = container.repository.createPlaylist(track.title)
-                            container.repository.addToPlaylist(id, listOf(track.id))
+                            runCatching {
+                                val id = container.repository.createPlaylist(track.title)
+                                container.repository.addToPlaylist(id, listOf(track.id))
+                            }.onFailure { Log.e("NavoraApp", "Create playlist failed", it) }
                         }
                         onDismiss()
                     },
@@ -500,7 +546,7 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
             artist = artist,
             album = album,
             albumArtist = artist,
-            durationMs = duration,
+            durationMs = duration.coerceAtLeast(0L),
             uri = uri.toString(),
             source = TrackSource.EXTERNAL,
             replayGainTrackDb = tags.trackGainDb,
