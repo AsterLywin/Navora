@@ -211,6 +211,34 @@ fun SettingsScreen(
             }
         }
 
+        SectionTitle(R.string.settings_section_files)
+        SwitchRow(
+            titleRes = R.string.settings_auto_scan_saf,
+            hintRes = R.string.settings_auto_scan_saf_desc,
+            checked = settings.autoScanSaf,
+            onCheckedChange = { onSettingsChange(settings.copy(autoScanSaf = it)) },
+        )
+        SwitchRow(
+            titleRes = R.string.settings_scan_subfolders,
+            hintRes = R.string.settings_scan_subfolders_desc,
+            checked = settings.scanSubfolders,
+            onCheckedChange = { onSettingsChange(settings.copy(scanSubfolders = it)) },
+        )
+        SwitchRow(
+            titleRes = R.string.settings_prefer_sidecar,
+            hintRes = R.string.settings_prefer_sidecar_desc,
+            checked = settings.preferSidecarLyrics,
+            onCheckedChange = {
+                onSettingsChange(settings.copy(preferSidecarLyrics = it))
+            },
+        )
+        SwitchRow(
+            titleRes = R.string.settings_show_lyrics,
+            hintRes = R.string.settings_show_lyrics_desc,
+            checked = settings.showLyrics,
+            onCheckedChange = { onSettingsChange(settings.copy(showLyrics = it)) },
+        )
+
         SectionTitle(R.string.settings_section_about)
         MaskEmblem(Modifier.size(72.dp))
         Spacer(Modifier.size(12.dp))

@@ -40,6 +40,10 @@ data class TrackEntity(
     val replayGainAlbumDb: Float?,
     val replayGainTrackPeak: Float?,
     val replayGainAlbumPeak: Float?,
+    val cueStartMs: Long = 0L,
+    val cueEndMs: Long = 0L,
+    val sourceRoot: String = "",
+    val lyricsUri: String? = null,
 ) {
     fun toTrack(): Track = Track(
         id = id,
@@ -68,6 +72,10 @@ data class TrackEntity(
         replayGainAlbumDb = replayGainAlbumDb,
         replayGainTrackPeak = replayGainTrackPeak,
         replayGainAlbumPeak = replayGainAlbumPeak,
+        cueStartMs = cueStartMs.coerceAtLeast(0L),
+        cueEndMs = cueEndMs.coerceAtLeast(0L),
+        sourceRoot = sourceRoot,
+        lyricsUri = lyricsUri,
     )
 
     companion object {
@@ -98,6 +106,10 @@ data class TrackEntity(
             replayGainAlbumDb = track.replayGainAlbumDb,
             replayGainTrackPeak = track.replayGainTrackPeak,
             replayGainAlbumPeak = track.replayGainAlbumPeak,
+            cueStartMs = track.cueStartMs.coerceAtLeast(0L),
+            cueEndMs = track.cueEndMs.coerceAtLeast(0L),
+            sourceRoot = track.sourceRoot,
+            lyricsUri = track.lyricsUri,
         )
     }
 }

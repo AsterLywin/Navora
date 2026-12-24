@@ -69,6 +69,17 @@ data class NavoraSettings(
     val pitchSemitones: Float = 0f,
     val crossfadeMs: Long = 0L,
     val bitPerfect: Boolean = false,
+    // Phase 4: files, tags, lyrics.
+    /** Persisted SAF tree URIs the user added as music folders. */
+    val safRoots: List<String> = emptyList(),
+    /** Rescan SAF roots when the app starts. */
+    val autoScanSaf: Boolean = true,
+    /** Scan SAF subfolders recursively. */
+    val scanSubfolders: Boolean = true,
+    /** Prefer the sidecar .lrc/.txt over embedded lyrics. */
+    val preferSidecarLyrics: Boolean = true,
+    /** Show synced lyrics on the now-playing screen. */
+    val showLyrics: Boolean = true,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -149,6 +160,11 @@ data class NavoraSettings(
         put(KEY_PITCH, pitchSemitones.toString())
         put(KEY_CROSSFADE_MS, crossfadeMs.toString())
         put(KEY_BIT_PERFECT, bitPerfect.toString())
+        put(KEY_SAF_ROOTS, safRoots.joinToString("\n"))
+        put(KEY_AUTO_SCAN_SAF, autoScanSaf.toString())
+        put(KEY_SCAN_SUBFOLDERS, scanSubfolders.toString())
+        put(KEY_PREFER_SIDECAR, preferSidecarLyrics.toString())
+        put(KEY_SHOW_LYRICS, showLyrics.toString())
     }
 
     companion object {
@@ -183,6 +199,11 @@ data class NavoraSettings(
         const val KEY_PITCH = "pitch_semitones"
         const val KEY_CROSSFADE_MS = "crossfade_ms"
         const val KEY_BIT_PERFECT = "bit_perfect"
+        const val KEY_SAF_ROOTS = "saf_roots"
+        const val KEY_AUTO_SCAN_SAF = "auto_scan_saf"
+        const val KEY_SCAN_SUBFOLDERS = "scan_subfolders"
+        const val KEY_PREFER_SIDECAR = "prefer_sidecar_lyrics"
+        const val KEY_SHOW_LYRICS = "show_lyrics"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -267,6 +288,19 @@ data class NavoraSettings(
                     .coerceIn(0L, 12_000L),
                 bitPerfect = map[KEY_BIT_PERFECT]?.toBooleanStrictOrNull()
                     ?: defaults.bitPerfect,
+                safRoots = map[KEY_SAF_ROOTS]
+                    ?.split("\n")?.map { it.trim() }
+                    ?.filter { it.startsWith("content://") }
+                    ?.distinct()?.take(32)
+                    ?: defaults.safRoots,
+                autoScanSaf = map[KEY_AUTO_SCAN_SAF]?.toBooleanStrictOrNull()
+                    ?: defaults.autoScanSaf,
+                scanSubfolders = map[KEY_SCAN_SUBFOLDERS]?.toBooleanStrictOrNull()
+                    ?: defaults.scanSubfolders,
+                preferSidecarLyrics = map[KEY_PREFER_SIDECAR]?.toBooleanStrictOrNull()
+                    ?: defaults.preferSidecarLyrics,
+                showLyrics = map[KEY_SHOW_LYRICS]?.toBooleanStrictOrNull()
+                    ?: defaults.showLyrics,
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

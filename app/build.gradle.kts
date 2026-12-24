@@ -69,6 +69,7 @@ dependencies {
     implementation(project(":feature:playlists"))
     implementation(project(":feature:dsp"))
     implementation(project(":feature:settings"))
+    implementation(project(":feature:files"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

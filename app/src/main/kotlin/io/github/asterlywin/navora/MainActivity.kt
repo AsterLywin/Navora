@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -63,7 +64,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.database.NavoraDatabase
+import io.github.asterlywin.navora.core.media.LyricsLoader
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
+import io.github.asterlywin.navora.core.media.TagEditor
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
@@ -76,9 +79,12 @@ import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryViewModel
 import io.github.asterlywin.navora.feature.nowplaying.NowPlayingScreen
 import io.github.asterlywin.navora.feature.playlists.PlaylistsScreen
+import io.github.asterlywin.navora.feature.files.FileInfoDialog
+import io.github.asterlywin.navora.feature.files.FilesScreen
 import io.github.asterlywin.navora.feature.settings.SettingsScreen
 import io.github.asterlywin.navora.player.service.ServicePlaybackController
 import io.github.asterlywin.navora.sources.local.LocalMusicSource
+import io.github.asterlywin.navora.sources.local.SafLibrary
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -156,12 +162,15 @@ class AppContainer(context: Context) {
     val repository = LibraryRepository(NavoraDatabase.get(context))
     val scanner = MediaStoreScanner(context.contentResolver)
     val localSource = LocalMusicSource(scanner, repository)
+    val safLibrary = SafLibrary(context.applicationContext)
+    val tagEditor = TagEditor(context.contentResolver, context.cacheDir)
+    val lyricsLoader = LyricsLoader(context.contentResolver, tagEditor)
     val controller = ServicePlaybackController(context)
     val settingsStore = SettingsStore(context)
     val excludedFolders = MutableStateFlow<Set<String>>(emptySet())
 }
 
-private enum class Destination { LIBRARY, PLAYLISTS, NOW_PLAYING, SOUND, SETTINGS }
+private enum class Destination { LIBRARY, PLAYLISTS, FILES, NOW_PLAYING, SOUND, SETTINGS }
 
 @Composable
 private fun NavoraApp(
@@ -177,6 +186,7 @@ private fun NavoraApp(
     var scanning by remember { mutableStateOf(false) }
     var scanFailed by remember { mutableStateOf(false) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
+    var infoTrack by remember { mutableStateOf<Track?>(null) }
 
     val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -224,8 +234,30 @@ private fun NavoraApp(
         }
     }
 
+    suspend fun scanSafRoot(root: String): Result<Int> {
+        val result = container.safLibrary.scan(
+            root,
+            includeSubfolders = settings.scanSubfolders,
+        )
+        return result.mapCatching { scan ->
+            container.repository.applySafScan(root, scan.tracks)
+            scan.tracks.size
+        }
+    }
+
     LaunchedEffect(hasPermission) {
         if (hasPermission) rescan()
+    }
+    // Persisted SAF folders refresh on start (permission survives restart).
+    LaunchedEffect(settings.autoScanSaf, settings.safRoots) {
+        if (settings.autoScanSaf) {
+            settings.safRoots.forEach { root ->
+                if (container.safLibrary.hasPersistedPermission(root)) {
+                    runCatching { scanSafRoot(root) }
+                        .onFailure { Log.e("NavoraApp", "SAF auto-scan failed", it) }
+                }
+            }
+        }
     }
     LaunchedEffect(settings.excludedFolders) {
         container.excludedFolders.value = settings.excludedFolders
@@ -323,6 +355,12 @@ private fun NavoraApp(
                         label = { Text(stringResource(R.string.nav_playlists)) },
                     )
                     NavigationBarItem(
+                        selected = destination == Destination.FILES,
+                        onClick = { destination = Destination.FILES },
+                        icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                        label = { Text(stringResource(R.string.nav_files)) },
+                    )
+                    NavigationBarItem(
                         selected = destination == Destination.NOW_PLAYING,
                         onClick = { destination = Destination.NOW_PLAYING },
                         icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
@@ -374,6 +412,55 @@ private fun NavoraApp(
                     controller = container.controller,
                     smartAutoUpdateDefault = settings.smartPlaylistAutoUpdate,
                 )
+                Destination.FILES -> FilesScreen(
+                    roots = settings.safRoots,
+                    safLibrary = container.safLibrary,
+                    repository = container.repository,
+                    controller = container.controller,
+                    tagEditor = container.tagEditor,
+                    onAddRoot = { root ->
+                        // Persisted grant: access survives restart and reboot.
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(
+                                Uri.parse(root),
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                            )
+                        }.onFailure {
+                            runCatching {
+                                context.contentResolver.takePersistableUriPermission(
+                                    Uri.parse(root),
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                )
+                            }
+                        }
+                        if (root !in settings.safRoots) {
+                            container.settingsStore.update {
+                                it.copy(safRoots = it.safRoots + root)
+                            }
+                        }
+                        scope.launch {
+                            runCatching { scanSafRoot(root) }
+                                .onFailure { Log.e("NavoraApp", "SAF scan failed", it) }
+                        }
+                    },
+                    onRemoveRoot = { root ->
+                        container.settingsStore.update {
+                            it.copy(safRoots = it.safRoots - root)
+                        }
+                        scope.launch {
+                            runCatching {
+                                container.repository.removeSafRoot(root)
+                                context.contentResolver.releasePersistableUriPermission(
+                                    Uri.parse(root),
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                                )
+                            }.onFailure { Log.e("NavoraApp", "SAF root removal failed", it) }
+                        }
+                    },
+                    onScanRoot = { root -> scanSafRoot(root) },
+                )
                 Destination.NOW_PLAYING -> NowPlayingScreen(
                     controller = container.controller,
                     onToggleFavorite = { track ->
@@ -388,6 +475,11 @@ private fun NavoraApp(
                     onSmartShuffleChanged = { enabled ->
                         container.settingsStore.update { it.copy(smartShuffle = enabled) }
                     },
+                    lyricsLoader = { track ->
+                        container.lyricsLoader.load(track, settings.preferSidecarLyrics)
+                    },
+                    showLyrics = settings.showLyrics,
+                    onOpenFileInfo = { infoTrack = it },
                 )
                 Destination.SOUND -> DspScreen(
                     settings = settings,
@@ -433,6 +525,32 @@ private fun NavoraApp(
                 }
             }
         }
+    }
+
+    infoTrack?.let { track ->
+        FileInfoDialog(
+            track = track,
+            tagEditor = container.tagEditor,
+            onDismiss = { infoTrack = null },
+            onEdited = { tags ->
+                scope.launch {
+                    runCatching {
+                        container.repository.updateTrackMetadata(
+                            track.copy(
+                                title = tags.title.ifBlank { track.title },
+                                artist = tags.artist,
+                                album = tags.album,
+                                albumArtist = tags.albumArtist.ifBlank { tags.artist },
+                                genre = tags.genre.takeIf { it.isNotBlank() },
+                                year = tags.year,
+                                trackNumber = tags.trackNumber,
+                                discNumber = tags.discNumber,
+                            ),
+                        )
+                    }.onFailure { Log.e("NavoraApp", "Tag edit library update failed", it) }
+                }
+            },
+        )
     }
 
     addToPlaylistTrack?.let { track ->
@@ -570,13 +688,21 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
         val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
             ?.toLongOrNull() ?: 0L
         val tags = container.scanner.readReplayGainTags(uri)
+        val fileTags = kotlinx.coroutines.runBlocking {
+            container.tagEditor.readTags(uri)
+        }
         Track(
             // Negative id: never collides with MediaStore ids, stable per URI.
             id = -(uri.toString().hashCode().toLong() and 0x7FFF_FFFFL) - 1,
-            title = title,
-            artist = artist,
-            album = album,
-            albumArtist = artist,
+            title = fileTags?.title?.takeIf { it.isNotBlank() } ?: title,
+            artist = fileTags?.artist?.takeIf { it.isNotBlank() } ?: artist,
+            album = fileTags?.album?.takeIf { it.isNotBlank() } ?: album,
+            albumArtist = fileTags?.albumArtist?.takeIf { it.isNotBlank() }
+                ?: fileTags?.artist?.takeIf { it.isNotBlank() } ?: artist,
+            genre = fileTags?.genre?.takeIf { it.isNotBlank() },
+            year = fileTags?.year ?: 0,
+            trackNumber = fileTags?.trackNumber ?: 0,
+            discNumber = fileTags?.discNumber ?: 0,
             durationMs = duration.coerceAtLeast(0L),
             uri = uri.toString(),
             source = TrackSource.EXTERNAL,

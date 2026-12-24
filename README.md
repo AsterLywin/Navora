@@ -12,7 +12,7 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 3 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Phase 4 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
 
 - Library from MediaStore: songs / albums / artists / genres / years / folders /
   favorites, full-text search, eight sort orders with direction, folder
@@ -29,10 +29,19 @@ Phase 3 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadm
   separate speed and pitch, rule-based crossfade (never into a gapless
   album continuation), level meter/waveform, bit-perfect USB-DAC output on
   Android 14+ with a real output-path report
+- Files: SAF folder browser (internal storage / SD) with persisted permission,
+  recursive scan into the library, scan settings
+- Tags: independent tag reading (ID3, FLAC/Vorbis, Ogg, MP4, WAV), file-info
+  page with tag/lyrics/file tabs, atomic tag/cover/lyrics editing for MP3,
+  FLAC and WAV with backup-and-restore on failure; other formats are refused
+  explicitly, never corrupted
+- Lyrics: embedded LRC/USLT and sidecar .lrc/.txt, synced highlighting with
+  tap-to-seek on the now-playing screen
+- CUE sheets: one-file albums split into tracks with segment playback
 - Dark/light themes with accent colors, Persian/English with correct RTL
 - Open audio files from a file manager
 
-Coming in later phases: file browser/SAF, tag editing and lyrics, widget/Tile/Android Auto, radio and
+Coming in later phases: widget/Tile/Android Auto, radio and
 network sources (SMB/WebDAV/FTP), online lyrics, installable themes, and a Windows
 version on the shared Kotlin core.
 
@@ -42,7 +51,7 @@ MPC, tracker formats) are not played yet; that decision is scheduled in phase 8.
 ## Architecture
 
 Kotlin + Jetpack Compose + Media3 + Room. A pure-Kotlin shared core
-(`core:model`, `core:domain`, `core:dsp-math`, `core:playlist-format`,
+(`core:model`, `core:domain`, `core:dsp-math`, `core:playlist-format`, `core:lyrics`,
 `core:settings-schema`, `player:api`, `sources:api`) has no Android dependency, so
 the future Windows version reuses it. Android lives in `core:database`,
 `core:media`, `player:service`, `sources:local` and the `feature:*` UI modules.
@@ -77,7 +86,7 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۳ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+فاز ۴ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
 
 - کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
   جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
@@ -92,10 +101,18 @@ GPL-3.0 — see [LICENSE](LICENSE).
   نرمالایزر پیک با تحلیل روی‌خطی، بالانس/مونو، سرعت و پیچ جدا، کراس‌فید
   قانون‌مند (هرگز روی ادامه‌ی گپ‌لس آلبوم)، متر سطح و موج‌نما، خروجی
   Bit-Perfect برای DAC یواس‌بی در اندروید ۱۴+ با گزارش واقعی مسیر خروجی
+- فایل‌ها: مرورگر پوشه SAF (حافظه داخلی/کارت حافظه) با مجوز ماندگار، اسکن
+  بازگشتی به کتابخانه و تنظیمات اسکن
+- تگ‌ها: خواندن مستقل تگ (ID3 و FLAC/Vorbis و Ogg و MP4 و WAV)، صفحه اطلاعات
+  فایل با تب تگ/متن/فایل، ویرایش اتمیک تگ/کاور/متن برای MP3 و FLAC و WAV با
+  بکاپ و برگشت در خطا؛ فرمت‌های دیگر صریح رد می‌شوند و خراب نمی‌شوند
+- متن آهنگ: LRC/USLT داخلی و فایل جدا .lrc/.txt، برجسته‌سازی هم‌زمان و
+  لمس برای پرش در صفحه پخش
+- CUE: آلبوم یک‌تکه به ترک‌ها تقسیم و هر قطعه جدا پخش می‌شود
 - تم تیره/روشن با رنگ تأکیدی، فارسی/انگلیسی با RTL درست
 - باز کردن فایل صوتی از فایل‌منیجر
 
-فازهای بعد: مرورگر فایل و SAF، ویرایش تگ و متن آهنگ، ویجت و Tile و Android Auto، رادیو و
+فازهای بعد: ویجت و Tile و Android Auto، رادیو و
 منابع شبکه، متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
 
 مرز صادقانه: فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و DSD و WavPack و TTA

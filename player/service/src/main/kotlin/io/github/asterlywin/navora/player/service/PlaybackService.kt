@@ -626,6 +626,19 @@ class PlaybackService : MediaSessionService() {
         MediaItem.Builder()
             .setMediaId(id.toString())
             .setUri(Uri.parse(uri))
+            .apply {
+                // CUE track: play only its segment of the album file.
+                if (cueStartMs > 0 || cueEndMs > cueStartMs) {
+                    setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(cueStartMs.coerceAtLeast(0L))
+                            .apply {
+                                if (cueEndMs > cueStartMs) setEndPositionMs(cueEndMs)
+                            }
+                            .build(),
+                    )
+                }
+            }
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)

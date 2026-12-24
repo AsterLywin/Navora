@@ -1,0 +1,705 @@
+package io.github.asterlywin.navora.core.media
+
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class AudioTagsTest {
+
+    // ------------------------------------------------------------ builders
+
+    private fun ByteArrayOutputStream.be32(value: Long) {
+        write(((value ushr 24) and 0xFF).toInt())
+        write(((value ushr 16) and 0xFF).toInt())
+        write(((value ushr 8) and 0xFF).toInt())
+        write((value and 0xFF).toInt())
+    }
+
+    private fun ByteArrayOutputStream.le32(value: Long) {
+        write((value and 0xFF).toInt())
+        write(((value ushr 8) and 0xFF).toInt())
+        write(((value ushr 16) and 0xFF).toInt())
+        write(((value ushr 24) and 0xFF).toInt())
+    }
+
+    private fun ByteArrayOutputStream.synchsafe(value: Int) {
+        write((value ushr 21) and 0x7F)
+        write((value ushr 14) and 0x7F)
+        write((value ushr 7) and 0x7F)
+        write(value and 0x7F)
+    }
+
+    private val fakeMp3Audio: ByteArray =
+        byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x00) +
+            ByteArray(512) { (it * 37 % 251).toByte() }
+
+    private val fakeJpeg: ByteArray =
+        byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) +
+            ByteArray(64) { it.toByte() }
+
+    private fun id3Frame(id: String, payload: ByteArray, version: Int = 4): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(id.toByteArray(Charsets.US_ASCII))
+        if (version == 4) out.synchsafe(payload.size) else out.be32(payload.size.toLong())
+        out.write(0)
+        out.write(0)
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    private fun textFrame(id: String, value: String, version: Int = 4): ByteArray =
+        if (version == 4) {
+            id3Frame(id, byteArrayOf(3) + value.toByteArray(Charsets.UTF_8), version)
+        } else {
+            id3Frame(
+                id,
+                byteArrayOf(1, 0xFF.toByte(), 0xFE.toByte()) +
+                    value.toByteArray(charset("UTF-16LE")),
+                version,
+            )
+        }
+
+    private fun apicFrame(image: ByteArray): ByteArray = id3Frame(
+        "APIC",
+        byteArrayOf(0) + "image/jpeg".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(0, 3, 0) + image,
+    )
+
+    private fun usltFrame(lyrics: String): ByteArray = id3Frame(
+        "USLT",
+        byteArrayOf(3) + "eng".toByteArray(Charsets.US_ASCII) + byteArrayOf(0) +
+            lyrics.toByteArray(Charsets.UTF_8),
+    )
+
+    private fun id3Tag(frames: ByteArray, version: Int = 4): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write("ID3".toByteArray(Charsets.US_ASCII))
+        out.write(version)
+        out.write(0)
+        out.write(0)
+        out.synchsafe(frames.size)
+        out.write(frames)
+        return out.toByteArray()
+    }
+
+    private fun sampleMp3(version: Int = 4): ByteArray {
+        val frames =
+            textFrame("TIT2", "عنوان قدیمی", version) +
+                textFrame("TPE1", "خواننده اصلی", version) +
+                textFrame("TALB", "آلبوم", version) +
+                textFrame("TPE2", "Album Artist", version) +
+                textFrame("TCON", "(17)", version) +
+                textFrame("TCOM", "آهنگساز", version) +
+                textFrame(if (version == 4) "TDRC" else "TYER", "2024-05-01", version) +
+                textFrame("TRCK", "3/12", version) +
+                textFrame("TPOS", "1/2", version) +
+                textFrame("TLEN", "213000", version) +
+                id3Frame("XABC", "unknown-keep-me".toByteArray(Charsets.US_ASCII), version) +
+                usltFrame("متن ترانه\nخط دوم") +
+                apicFrame(fakeJpeg)
+        return id3Tag(frames, version) + fakeMp3Audio
+    }
+
+    private fun flacBlock(type: Int, data: ByteArray, last: Boolean): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write((if (last) 0x80 else 0) or type)
+        out.write((data.size ushr 16) and 0xFF)
+        out.write((data.size ushr 8) and 0xFF)
+        out.write(data.size and 0xFF)
+        out.write(data)
+        return out.toByteArray()
+    }
+
+    private fun flacPicture(image: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.be32(3)
+        val mime = "image/jpeg".toByteArray(Charsets.US_ASCII)
+        out.be32(mime.size.toLong())
+        out.write(mime)
+        out.be32(0)
+        repeat(4) { out.be32(0) }
+        out.be32(image.size.toLong())
+        out.write(image)
+        return out.toByteArray()
+    }
+
+    private val fakeFlacAudio: ByteArray =
+        byteArrayOf(0xFF.toByte(), 0xF8.toByte()) + ByteArray(256) { (it * 13 % 241).toByte() }
+
+    private fun sampleFlac(): ByteArray {
+        val streamInfo = ByteArray(34)
+        val sampleRate = 44100
+        streamInfo[10] = (sampleRate ushr 12).toByte()
+        streamInfo[11] = (sampleRate ushr 4).toByte()
+        streamInfo[12] = ((sampleRate and 0xF) shl 4).toByte()
+        val totalSamples = 44100L * 180
+        for (i in 0 until 4) {
+            streamInfo[14 + i] = (totalSamples ushr (24 - 8 * i)).toByte()
+        }
+        val entries = listOf(
+            "TITLE=آهنگ فلک",
+            "ARTIST=خواننده فلک",
+            "ALBUM=Album",
+            "ALBUMARTIST=Album Artist",
+            "GENRE=Rock",
+            "COMPOSER=Composer",
+            "DATE=2023",
+            "TRACKNUMBER=5/10",
+            "DISCNUMBER=2",
+            "LYRICS=متن فلک",
+            "CUSTOM=keep-me",
+        )
+        val comment = ByteArrayOutputStream()
+        val vendor = "test-vendor".toByteArray(Charsets.UTF_8)
+        comment.le32(vendor.size.toLong())
+        comment.write(vendor)
+        comment.le32(entries.size.toLong())
+        for (entry in entries) {
+            val bytes = entry.toByteArray(Charsets.UTF_8)
+            comment.le32(bytes.size.toLong())
+            comment.write(bytes)
+        }
+        return "fLaC".toByteArray(Charsets.US_ASCII) +
+            flacBlock(0, streamInfo, last = false) +
+            flacBlock(4, comment.toByteArray(), last = false) +
+            flacBlock(6, flacPicture(fakeJpeg), last = false) +
+            flacBlock(1, ByteArray(32), last = true) +
+            fakeFlacAudio
+    }
+
+    private fun oggPage(packet: ByteArray, granule: Long, sequence: Int): ByteArray {
+        val segments = ArrayList<Int>()
+        var remaining = packet.size
+        while (remaining >= 255) {
+            segments.add(255)
+            remaining -= 255
+        }
+        segments.add(remaining)
+        val out = ByteArrayOutputStream()
+        out.write("OggS".toByteArray(Charsets.US_ASCII))
+        out.write(0)
+        out.write(0)
+        for (i in 0 until 8) out.write(((granule ushr (8 * i)) and 0xFF).toInt())
+        out.le32(42)
+        out.le32(sequence.toLong())
+        out.le32(0) // CRC (parser must not depend on it here)
+        out.write(segments.size)
+        segments.forEach { out.write(it) }
+        out.write(packet)
+        return out.toByteArray()
+    }
+
+    private fun vorbisCommentPacket(entries: List<String>): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(3)
+        out.write("vorbis".toByteArray(Charsets.US_ASCII))
+        val vendor = "vendor".toByteArray(Charsets.UTF_8)
+        out.le32(vendor.size.toLong())
+        out.write(vendor)
+        out.le32(entries.size.toLong())
+        for (entry in entries) {
+            val bytes = entry.toByteArray(Charsets.UTF_8)
+            out.le32(bytes.size.toLong())
+            out.write(bytes)
+        }
+        out.write(1)
+        return out.toByteArray()
+    }
+
+    private fun sampleOggVorbis(): ByteArray {
+        val id = ByteArrayOutputStream()
+        id.write(1)
+        id.write("vorbis".toByteArray(Charsets.US_ASCII))
+        id.le32(0)
+        id.write(2)
+        id.le32(44100)
+        id.le32(0); id.le32(0); id.le32(0)
+        id.write(0)
+        id.write(1)
+        val comment = vorbisCommentPacket(
+            listOf("TITLE=آهنگ آگ", "ARTIST=Artist", "DATE=2022", "TRACKNUMBER=7"),
+        )
+        return oggPage(id.toByteArray(), 0, 0) +
+            oggPage(comment, 0, 1) +
+            oggPage(ByteArray(0), 44100L * 60, 2)
+    }
+
+    private fun sampleOggOpus(): ByteArray {
+        val head = ByteArrayOutputStream()
+        head.write("OpusHead".toByteArray(Charsets.US_ASCII))
+        head.write(1)
+        head.write(2)
+        head.write(312 and 0xFF); head.write(312 ushr 8)
+        head.le32(48000)
+        head.write(0); head.write(0)
+        head.write(0)
+        val tags = ByteArrayOutputStream()
+        tags.write("OpusTags".toByteArray(Charsets.US_ASCII))
+        val vendor = "vendor".toByteArray(Charsets.UTF_8)
+        tags.le32(vendor.size.toLong())
+        tags.write(vendor)
+        val entries = listOf("TITLE=Opus Song", "ARTIST=Opus Artist")
+        tags.le32(entries.size.toLong())
+        for (entry in entries) {
+            val bytes = entry.toByteArray(Charsets.UTF_8)
+            tags.le32(bytes.size.toLong())
+            tags.write(bytes)
+        }
+        return oggPage(head.toByteArray(), 0, 0) +
+            oggPage(tags.toByteArray(), 0, 1) +
+            oggPage(ByteArray(0), 48000L * 30 + 312, 2)
+    }
+
+    private fun mp4Box(type: ByteArray, content: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.be32((content.size + 8).toLong())
+        out.write(type)
+        out.write(content)
+        return out.toByteArray()
+    }
+
+    private fun mp4Box(type: String, content: ByteArray): ByteArray =
+        mp4Box(type.toByteArray(Charsets.ISO_8859_1), content)
+
+    private fun mp4TextItem(type: ByteArray, value: String): ByteArray {
+        val data = ByteArrayOutputStream()
+        data.be32(1)
+        data.be32(0)
+        data.write(value.toByteArray(Charsets.UTF_8))
+        return mp4Box(type, mp4Box("data", data.toByteArray()))
+    }
+
+    private fun sampleMp4(): ByteArray {
+        val ftyp = mp4Box("ftyp", "M4A ".toByteArray(Charsets.US_ASCII) + ByteArray(8))
+        val mvhdContent = ByteArrayOutputStream()
+        mvhdContent.be32(0)
+        mvhdContent.be32(0)
+        mvhdContent.be32(0)
+        mvhdContent.be32(1000)
+        mvhdContent.be32(123000)
+        mvhdContent.write(ByteArray(80))
+        val trknData = ByteArrayOutputStream()
+        trknData.be32(0)
+        trknData.be32(0)
+        trknData.write(byteArrayOf(0, 0, 0, 9, 0, 12, 0, 0))
+        val covrData = ByteArrayOutputStream()
+        covrData.be32(13)
+        covrData.be32(0)
+        covrData.write(fakeJpeg)
+        val ilst = mp4Box(
+            "ilst",
+            mp4TextItem(byteArrayOf(0xA9.toByte()) + "nam".toByteArray(Charsets.US_ASCII), "آهنگ ام‌پی‌فور") +
+                mp4TextItem(byteArrayOf(0xA9.toByte()) + "ART".toByteArray(Charsets.US_ASCII), "Artist") +
+                mp4TextItem("aART".toByteArray(Charsets.US_ASCII), "Album Artist") +
+                mp4TextItem(byteArrayOf(0xA9.toByte()) + "alb".toByteArray(Charsets.US_ASCII), "Album") +
+                mp4TextItem(byteArrayOf(0xA9.toByte()) + "day".toByteArray(Charsets.US_ASCII), "2021-01-01") +
+                mp4TextItem(byteArrayOf(0xA9.toByte()) + "lyr".toByteArray(Charsets.US_ASCII), "متن") +
+                mp4Box("trkn", mp4Box("data", trknData.toByteArray())) +
+                mp4Box("covr", mp4Box("data", covrData.toByteArray())),
+        )
+        val meta = mp4Box("meta", ByteArray(4) + ilst)
+        val moov = mp4Box("moov", mp4Box("mvhd", mvhdContent.toByteArray()) +
+            mp4Box("udta", meta))
+        return ftyp + moov + mp4Box("mdat", ByteArray(128))
+    }
+
+    private fun wavChunk(id: String, data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(id.toByteArray(Charsets.US_ASCII))
+        out.le32(data.size.toLong())
+        out.write(data)
+        if (data.size and 1 == 1) out.write(0)
+        return out.toByteArray()
+    }
+
+    private val fakeWavData: ByteArray = ByteArray(176400) { (it % 127).toByte() }
+
+    private fun sampleWav(): ByteArray {
+        val fmt = ByteArrayOutputStream()
+        fmt.write(1); fmt.write(0)
+        fmt.write(2); fmt.write(0)
+        fmt.le32(44100)
+        fmt.le32(176400)
+        fmt.write(4); fmt.write(0)
+        fmt.write(16); fmt.write(0)
+        val info = ByteArrayOutputStream()
+        info.write("INFO".toByteArray(Charsets.US_ASCII))
+        fun sub(id: String, value: String) {
+            info.write(wavChunk(id, value.toByteArray(Charsets.UTF_8) + byteArrayOf(0)))
+        }
+        sub("INAM", "آهنگ ویو")
+        sub("IART", "خواننده ویو")
+        sub("IPRD", "Album")
+        sub("IGNR", "Rock")
+        sub("ICRD", "2020")
+        sub("ITRK", "4")
+        sub("ICMT", "keep-comment")
+        val body = "WAVE".toByteArray(Charsets.US_ASCII) +
+            wavChunk("fmt ", fmt.toByteArray()) +
+            wavChunk("JUNK", "unknown-chunk".toByteArray(Charsets.US_ASCII)) +
+            wavChunk("LIST", info.toByteArray()) +
+            wavChunk("data", fakeWavData)
+        val out = ByteArrayOutputStream()
+        out.write("RIFF".toByteArray(Charsets.US_ASCII))
+        out.le32(body.size.toLong())
+        out.write(body)
+        return out.toByteArray()
+    }
+
+    private fun successBytes(result: TagWriteResult): ByteArray {
+        assertTrue("expected Success, got $result", result is TagWriteResult.Success)
+        return (result as TagWriteResult.Success).bytes
+    }
+
+    private fun ByteArray.containsSubsequence(needle: ByteArray): Boolean {
+        if (needle.isEmpty()) return true
+        outer@ for (i in 0..size - needle.size) {
+            for (j in needle.indices) if (this[i + j] != needle[j]) continue@outer
+            return true
+        }
+        return false
+    }
+
+    // ------------------------------------------------------------------ MP3
+
+    @Test
+    fun `reads mp3 id3v24 persian fields`() {
+        val tags = AudioTagCodec.read(sampleMp3())
+        assertEquals(AudioTagFormat.MP3_ID3, tags.format)
+        assertTrue(tags.editable)
+        assertEquals("عنوان قدیمی", tags.title)
+        assertEquals("خواننده اصلی", tags.artist)
+        assertEquals("آلبوم", tags.album)
+        assertEquals("Album Artist", tags.albumArtist)
+        assertEquals("Rock", tags.genre)
+        assertEquals("آهنگساز", tags.composer)
+        assertEquals(2024, tags.year)
+        assertEquals(3, tags.trackNumber)
+        assertEquals(1, tags.discNumber)
+        assertEquals("متن ترانه\nخط دوم", tags.lyrics)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertEquals("image/jpeg", tags.artworkMimeType)
+        assertEquals(213000L, tags.durationMs)
+    }
+
+    @Test
+    fun `mp3 write only title preserves artist unknown frame and audio`() {
+        val original = sampleMp3()
+        val output = successBytes(
+            AudioTagCodec.write(original, TagChanges(title = "عنوان جدید")),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("عنوان جدید", tags.title)
+        assertEquals("خواننده اصلی", tags.artist)
+        assertEquals("آلبوم", tags.album)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertTrue(output.containsSubsequence("unknown-keep-me".toByteArray(Charsets.US_ASCII)))
+        assertTrue(output.copyOfRange(output.size - fakeMp3Audio.size, output.size)
+            .contentEquals(fakeMp3Audio))
+    }
+
+    @Test
+    fun `mp3 id3v23 write persian title`() {
+        val original = sampleMp3(version = 3)
+        assertEquals("عنوان قدیمی", AudioTagCodec.read(original).title)
+        val output = successBytes(
+            AudioTagCodec.write(original, TagChanges(title = "تیتر تازه", year = 2025)),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("تیتر تازه", tags.title)
+        assertEquals("خواننده اصلی", tags.artist)
+        assertEquals(2025, tags.year)
+    }
+
+    @Test
+    fun `mp3 delete field add lyrics and artwork remove artwork`() {
+        val original = sampleMp3()
+        val newCover = byteArrayOf(0x89.toByte()) + "PNG".toByteArray(Charsets.US_ASCII) +
+            ByteArray(20)
+        val output = successBytes(
+            AudioTagCodec.write(
+                original,
+                TagChanges(
+                    genre = "",
+                    lyrics = "متن تازه",
+                    artwork = newCover,
+                    artworkMimeType = "image/png",
+                ),
+            ),
+        )
+        var tags = AudioTagCodec.read(output)
+        assertEquals("", tags.genre)
+        assertEquals("متن تازه", tags.lyrics)
+        assertArrayEquals(newCover, tags.artwork)
+        assertEquals("image/png", tags.artworkMimeType)
+        assertEquals("خواننده اصلی", tags.artist)
+
+        val removed = successBytes(
+            AudioTagCodec.write(output, TagChanges(removeArtwork = true, lyrics = "")),
+        )
+        tags = AudioTagCodec.read(removed)
+        assertNull(tags.artwork)
+        assertEquals("", tags.lyrics)
+        assertEquals("عنوان قدیمی", tags.title)
+    }
+
+    @Test
+    fun `mp3 no change and same value return original bytes`() {
+        val original = sampleMp3()
+        assertArrayEquals(original, successBytes(AudioTagCodec.write(original, TagChanges())))
+        assertArrayEquals(
+            original,
+            successBytes(AudioTagCodec.write(original, TagChanges(title = "عنوان قدیمی"))),
+        )
+    }
+
+    @Test
+    fun `headerless mp3 gets a tag and keeps audio`() {
+        val output = successBytes(
+            AudioTagCodec.write(fakeMp3Audio, TagChanges(title = "بدون تگ", artist = "خواننده")),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("بدون تگ", tags.title)
+        assertEquals("خواننده", tags.artist)
+        assertTrue(output.copyOfRange(output.size - fakeMp3Audio.size, output.size)
+            .contentEquals(fakeMp3Audio))
+    }
+
+    // ----------------------------------------------------------------- FLAC
+
+    @Test
+    fun `reads flac persian fields and duration`() {
+        val tags = AudioTagCodec.read(sampleFlac())
+        assertEquals(AudioTagFormat.FLAC, tags.format)
+        assertTrue(tags.editable)
+        assertEquals("آهنگ فلک", tags.title)
+        assertEquals("خواننده فلک", tags.artist)
+        assertEquals("Album Artist", tags.albumArtist)
+        assertEquals(2023, tags.year)
+        assertEquals(5, tags.trackNumber)
+        assertEquals(2, tags.discNumber)
+        assertEquals("متن فلک", tags.lyrics)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertEquals(180000L, tags.durationMs)
+    }
+
+    @Test
+    fun `flac write only title preserves artist custom entry picture and audio`() {
+        val output = successBytes(
+            AudioTagCodec.write(sampleFlac(), TagChanges(title = "عنوان تازه فلک")),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("عنوان تازه فلک", tags.title)
+        assertEquals("خواننده فلک", tags.artist)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertTrue(output.containsSubsequence("CUSTOM=keep-me".toByteArray(Charsets.UTF_8)))
+        assertTrue(output.containsSubsequence("test-vendor".toByteArray(Charsets.UTF_8)))
+        assertTrue(output.copyOfRange(output.size - fakeFlacAudio.size, output.size)
+            .contentEquals(fakeFlacAudio))
+    }
+
+    @Test
+    fun `flac remove and add artwork delete genre`() {
+        val removed = successBytes(
+            AudioTagCodec.write(sampleFlac(), TagChanges(removeArtwork = true, genre = "")),
+        )
+        var tags = AudioTagCodec.read(removed)
+        assertNull(tags.artwork)
+        assertEquals("", tags.genre)
+        assertEquals("آهنگ فلک", tags.title)
+
+        val added = successBytes(
+            AudioTagCodec.write(removed, TagChanges(artwork = fakeJpeg, lyrics = "متن جدید")),
+        )
+        tags = AudioTagCodec.read(added)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertEquals("image/jpeg", tags.artworkMimeType)
+        assertEquals("متن جدید", tags.lyrics)
+    }
+
+    // ------------------------------------------------------------- Ogg / MP4
+
+    @Test
+    fun `reads ogg vorbis and opus write unsupported`() {
+        val vorbis = AudioTagCodec.read(sampleOggVorbis())
+        assertEquals(AudioTagFormat.OGG_VORBIS, vorbis.format)
+        assertFalse(vorbis.editable)
+        assertEquals("آهنگ آگ", vorbis.title)
+        assertEquals(2022, vorbis.year)
+        assertEquals(7, vorbis.trackNumber)
+        assertEquals(60000L, vorbis.durationMs)
+
+        val opus = AudioTagCodec.read(sampleOggOpus())
+        assertEquals(AudioTagFormat.OGG_OPUS, opus.format)
+        assertEquals("Opus Song", opus.title)
+        assertEquals(30000L, opus.durationMs)
+
+        assertEquals(
+            TagWriteResult.Unsupported(AudioTagFormat.OGG_VORBIS),
+            AudioTagCodec.write(sampleOggVorbis(), TagChanges(title = "x")),
+        )
+        assertEquals(
+            TagWriteResult.Unsupported(AudioTagFormat.OGG_OPUS),
+            AudioTagCodec.write(sampleOggOpus(), TagChanges(title = "x")),
+        )
+    }
+
+    @Test
+    fun `reads mp4 atoms write unsupported`() {
+        val tags = AudioTagCodec.read(sampleMp4())
+        assertEquals(AudioTagFormat.MP4, tags.format)
+        assertFalse(tags.editable)
+        assertEquals("آهنگ ام‌پی‌فور", tags.title)
+        assertEquals("Artist", tags.artist)
+        assertEquals("Album Artist", tags.albumArtist)
+        assertEquals("Album", tags.album)
+        assertEquals(2021, tags.year)
+        assertEquals(9, tags.trackNumber)
+        assertEquals("متن", tags.lyrics)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertEquals(123000L, tags.durationMs)
+
+        assertEquals(
+            TagWriteResult.Unsupported(AudioTagFormat.MP4),
+            AudioTagCodec.write(sampleMp4(), TagChanges(title = "x")),
+        )
+    }
+
+    // ------------------------------------------------------------------ WAV
+
+    @Test
+    fun `reads wav info persian and duration`() {
+        val tags = AudioTagCodec.read(sampleWav())
+        assertEquals(AudioTagFormat.WAV, tags.format)
+        assertTrue(tags.editable)
+        assertEquals("آهنگ ویو", tags.title)
+        assertEquals("خواننده ویو", tags.artist)
+        assertEquals(2020, tags.year)
+        assertEquals(4, tags.trackNumber)
+        assertEquals(1000L, tags.durationMs)
+    }
+
+    @Test
+    fun `wav write title preserves data and unknown chunks`() {
+        val output = successBytes(
+            AudioTagCodec.write(sampleWav(), TagChanges(title = "عنوان تازه ویو")),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("عنوان تازه ویو", tags.title)
+        assertEquals("خواننده ویو", tags.artist)
+        assertTrue(output.containsSubsequence(fakeWavData))
+        assertTrue(output.containsSubsequence("unknown-chunk".toByteArray(Charsets.US_ASCII)))
+        assertTrue(output.containsSubsequence("keep-comment".toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun `wav add lyrics and artwork via embedded id3 keeps info title`() {
+        val output = successBytes(
+            AudioTagCodec.write(
+                sampleWav(),
+                TagChanges(lyrics = "متن ویو", artwork = fakeJpeg, albumArtist = "Album Artist"),
+            ),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("آهنگ ویو", tags.title)
+        assertEquals("خواننده ویو", tags.artist)
+        assertEquals("Album Artist", tags.albumArtist)
+        assertEquals("متن ویو", tags.lyrics)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertTrue(output.containsSubsequence(fakeWavData))
+
+        // A later title edit must update both INFO and the ID3 chunk.
+        val renamed = successBytes(
+            AudioTagCodec.write(output, TagChanges(title = "نام دوم")),
+        )
+        val renamedTags = AudioTagCodec.read(renamed)
+        assertEquals("نام دوم", renamedTags.title)
+        assertEquals("متن ویو", renamedTags.lyrics)
+    }
+
+    // --------------------------------------------------------------- hostile
+
+    @Test
+    fun `corrupt empty and hostile input never throws`() {
+        assertEquals(AudioTagFormat.UNKNOWN, AudioTagCodec.read(ByteArray(0)).format)
+        assertEquals(
+            AudioTagFormat.UNKNOWN,
+            AudioTagCodec.read("not audio at all".toByteArray()).format,
+        )
+        // Truncated ID3 header / hostile frame size.
+        val hostileId3 = id3Tag(
+            "TIT2".toByteArray(Charsets.US_ASCII) +
+                byteArrayOf(0x7F, 0x7F, 0x7F, 0x7F, 0, 0) + byteArrayOf(3) +
+                "x".toByteArray(),
+        ) + fakeMp3Audio
+        AudioTagCodec.read(hostileId3)
+        // Truncated FLAC block.
+        val truncatedFlac = "fLaC".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(0x80.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()) +
+            ByteArray(10)
+        val flacTags = AudioTagCodec.read(truncatedFlac)
+        assertEquals(AudioTagFormat.FLAC, flacTags.format)
+        assertFalse(flacTags.editable)
+        assertTrue(
+            AudioTagCodec.write(truncatedFlac, TagChanges(title = "x"))
+                is TagWriteResult.Invalid,
+        )
+        // Random large-ish garbage.
+        val garbage = ByteArray(1_000_000) { (it * 31 % 256).toByte() }
+        AudioTagCodec.read(garbage)
+        assertTrue(
+            AudioTagCodec.write(garbage, TagChanges(title = "x"))
+                is TagWriteResult.Unsupported,
+        )
+        // MP3 extension but garbage content: invalid, not silently tagged.
+        assertTrue(
+            AudioTagCodec.write(garbage, TagChanges(title = "x"), fileName = "song.mp3")
+                is TagWriteResult.Invalid,
+        )
+    }
+
+    @Test
+    fun `invalid changes are rejected`() {
+        val mp3 = sampleMp3()
+        assertTrue(
+            AudioTagCodec.write(mp3, TagChanges(year = -1)) is TagWriteResult.Invalid,
+        )
+        assertTrue(
+            AudioTagCodec.write(mp3, TagChanges(artwork = ByteArray(0)))
+                is TagWriteResult.Invalid,
+        )
+        assertTrue(
+            AudioTagCodec.write(mp3, TagChanges(trackNumber = -3))
+                is TagWriteResult.Invalid,
+        )
+        assertTrue(
+            AudioTagCodec.write(mp3, TagChanges(artworkMimeType = "not a mime"))
+                is TagWriteResult.Invalid,
+        )
+    }
+
+    @Test
+    fun `equals and hashcode compare artwork bytes`() {
+        val a = AudioTags(title = "x", artwork = byteArrayOf(1, 2, 3))
+        val b = AudioTags(title = "x", artwork = byteArrayOf(1, 2, 3))
+        val c = AudioTags(title = "x", artwork = byteArrayOf(1, 2, 4))
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertFalse(a == c)
+        assertEquals(
+            TagChanges(artwork = byteArrayOf(9)),
+            TagChanges(artwork = byteArrayOf(9)),
+        )
+        assertEquals(
+            TagWriteResult.Success(byteArrayOf(1)),
+            TagWriteResult.Success(byteArrayOf(1)),
+        )
+    }
+}

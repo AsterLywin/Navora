@@ -122,6 +122,69 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     suspend fun upsertExternal(track: Track) = trackDao.upsert(TrackEntity.from(track.sanitized()))
 
+    /**
+     * Replace one SAF root's tracks with a fresh scan of that root. Favorites,
+     * rating and statistics survive by track id; other roots and MediaStore
+     * tracks are untouched. An empty scan of a root whose permission was lost
+     * must NOT wipe the library, so callers only call this on success.
+     */
+    suspend fun applySafScan(rootUri: String, scanned: List<Track>) {
+        val unique = scanned.distinctBy { it.id }
+        val existing = trackDao.allOnce().associateBy { it.id }
+        val merged = unique.map { track ->
+            val old = existing[track.id]
+            if (old == null) track else track.copy(
+                isFavorite = old.isFavorite,
+                rating = old.rating,
+                playCount = old.playCount,
+                lastPlayedAtMs = old.lastPlayedAtMs,
+                totalListenedMs = old.totalListenedMs,
+            )
+        }
+        db.withTransaction {
+            val keep = merged.mapTo(HashSet()) { it.id }
+            val missing = existing.values
+                .filter { it.source == "SAF" && it.sourceRoot == rootUri && it.id !in keep }
+                .map { it.id }
+            merged.chunked(CHUNK).forEach { chunk ->
+                trackDao.upsertAll(chunk.map { TrackEntity.from(it.sanitized()) })
+            }
+            missing.chunked(CHUNK).forEach { trackDao.deleteByIds(it) }
+            playlistDao.pruneOrphanTracks()
+            bookmarkDao.pruneOrphans()
+        }
+        refreshSmartPlaylists()
+    }
+
+    /** Removing a SAF root removes its tracks (playlists/bookmarks pruned). */
+    suspend fun removeSafRoot(rootUri: String) {
+        db.withTransaction {
+            trackDao.deleteBySourceRoot(rootUri)
+            playlistDao.pruneOrphanTracks()
+            bookmarkDao.pruneOrphans()
+        }
+        refreshSmartPlaylists()
+    }
+
+    /** After a tag edit: update the library row, keeping user data. */
+    suspend fun updateTrackMetadata(track: Track) {
+        val old = trackDao.byId(track.id) ?: run {
+            trackDao.upsert(TrackEntity.from(track.sanitized())); return
+        }
+        trackDao.upsert(
+            TrackEntity.from(
+                track.copy(
+                    isFavorite = old.isFavorite,
+                    rating = old.rating,
+                    playCount = old.playCount,
+                    lastPlayedAtMs = old.lastPlayedAtMs,
+                    totalListenedMs = old.totalListenedMs,
+                ).sanitized(),
+            ),
+        )
+        refreshSmartPlaylists()
+    }
+
     // Playlists -------------------------------------------------------------
 
     fun observePlaylists(): Flow<List<Playlist>> =

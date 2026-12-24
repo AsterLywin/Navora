@@ -47,6 +47,9 @@ interface TrackDao {
     @Query("DELETE FROM tracks WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
 
+    @Query("DELETE FROM tracks WHERE source = 'SAF' AND sourceRoot = :root")
+    suspend fun deleteBySourceRoot(root: String)
+
     @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
 

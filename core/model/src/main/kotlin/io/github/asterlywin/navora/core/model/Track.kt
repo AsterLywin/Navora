@@ -4,7 +4,8 @@ package io.github.asterlywin.navora.core.model
 enum class TrackSource {
     MEDIASTORE,
     EXTERNAL,
-    // Later phases: SAF, NETWORK, RADIO.
+    SAF,
+    // Later phases: NETWORK, RADIO.
 }
 
 /** Every library sort order in the phase 2 (AIMP-breadth) set. */
@@ -54,6 +55,13 @@ data class Track(
     val replayGainAlbumDb: Float? = null,
     val replayGainTrackPeak: Float? = null,
     val replayGainAlbumPeak: Float? = null,
+    /** CUE segment inside [uri]; end 0 means to the end of the file. */
+    val cueStartMs: Long = 0L,
+    val cueEndMs: Long = 0L,
+    /** SAF tree URI this track was scanned from (empty for other sources). */
+    val sourceRoot: String = "",
+    /** Sidecar .lrc/.txt next to the audio file, when one was found. */
+    val lyricsUri: String? = null,
 ) {
     val artistDisplay: String get() = artist.ifBlank { albumArtist }
 }

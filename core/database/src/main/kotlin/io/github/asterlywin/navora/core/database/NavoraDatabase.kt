@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QueueMetaEntity::class,
         BookmarkEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class NavoraDatabase : RoomDatabase() {
@@ -75,6 +75,16 @@ abstract class NavoraDatabase : RoomDatabase() {
             }
         }
 
+        /** Phase 2 -> 3: CUE segment, SAF root and sidecar lyrics on tracks. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN cueStartMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN cueEndMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN sourceRoot TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lyricsUri TEXT")
+            }
+        }
+
         @Volatile
         private var instance: NavoraDatabase? = null
 
@@ -84,7 +94,7 @@ abstract class NavoraDatabase : RoomDatabase() {
                     context.applicationContext,
                     NavoraDatabase::class.java,
                     "navora.db",
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -62,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Track
@@ -76,6 +81,7 @@ import io.github.asterlywin.navora.core.ui.TrackRow
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
+import io.github.asterlywin.navora.core.lyrics.LyricsDocument
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,10 +92,15 @@ fun NowPlayingScreen(
     modifier: Modifier = Modifier,
     repository: LibraryRepository? = null,
     onSmartShuffleChanged: (Boolean) -> Unit = {},
+    /** Local lyrics loader (sidecar/embedded); null hides the lyrics button. */
+    lyricsLoader: (suspend (Track) -> LyricsDocument?)? = null,
+    showLyrics: Boolean = true,
+    onOpenFileInfo: ((Track) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
     var queueOpen by remember { mutableStateOf(false) }
+    var lyricsOpen by remember { mutableStateOf(false) }
     var bookmarksOpen by remember { mutableStateOf(false) }
     var sleepMenuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -347,6 +358,22 @@ fun NowPlayingScreen(
                     contentDescription = stringResource(R.string.bookmarks_title),
                 )
             }
+            if (showLyrics && lyricsLoader != null) {
+                IconButton(onClick = { lyricsOpen = true }) {
+                    Icon(
+                        Icons.Filled.Lyrics,
+                        contentDescription = stringResource(R.string.nowplaying_lyrics),
+                    )
+                }
+            }
+            if (onOpenFileInfo != null) {
+                IconButton(onClick = { onOpenFileInfo(track) }) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = stringResource(R.string.nowplaying_file_info),
+                    )
+                }
+            }
             IconButton(onClick = onOpenEqualizer) {
                 Icon(
                     Icons.Filled.Equalizer,
@@ -465,6 +492,16 @@ fun NowPlayingScreen(
         }
     }
 
+    if (lyricsOpen && lyricsLoader != null) {
+        LyricsSheet(
+            track = track,
+            positionMs = state.positionMs,
+            loader = lyricsLoader,
+            onSeek = { controller.seekTo(it) },
+            onDismiss = { lyricsOpen = false },
+        )
+    }
+
     if (queueOpen) {
         ModalBottomSheet(onDismissRequest = { queueOpen = false }) {
             Text(
@@ -514,5 +551,95 @@ fun NowPlayingScreen(
             }
             Spacer(Modifier.size(24.dp))
         }
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LyricsSheet(
+    track: Track,
+    positionMs: Long,
+    loader: suspend (Track) -> LyricsDocument?,
+    onSeek: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var document by remember(track.id, track.uri) { mutableStateOf<LyricsDocument?>(null) }
+    var loaded by remember(track.id, track.uri) { mutableStateOf(false) }
+    LaunchedEffect(track.id, track.uri) {
+        document = runCatching { loader(track) }.getOrNull()
+        loaded = true
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Text(
+            text = stringResource(R.string.nowplaying_lyrics),
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        val doc = document
+        when {
+            !loaded -> Box(
+                Modifier.fillMaxWidth().padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(stringResource(R.string.nowplaying_lyrics)) }
+            doc == null || doc.lines.isEmpty() -> Text(
+                text = stringResource(R.string.lyrics_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            )
+            else -> {
+                val active = if (doc.isSynced) doc.activeIndex(positionMs) else -1
+                val listState = rememberLazyListState()
+                LaunchedEffect(active) {
+                    if (active >= 0) {
+                        listState.animateScrollToItem(
+                            (active - 2).coerceAtLeast(0),
+                        )
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                ) {
+                    itemsIndexed(doc.lines, key = { index, line -> "$index-${line.timeMs}" }) {
+                        index, line ->
+                        val isActive = index == active
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = line.timeMs != null) {
+                                    line.timeMs?.let(onSeek)
+                                }
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isActive) {
+                                Box(
+                                    Modifier
+                                        .size(width = 3.dp, height = 22.dp)
+                                        .background(NavoraIdentity.LiveRed),
+                                )
+                                Spacer(Modifier.size(10.dp))
+                            }
+                            Text(
+                                text = line.text,
+                                style = if (isActive) {
+                                    MaterialTheme.typography.titleMedium
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
+                                color = if (isActive) {
+                                    NavoraIdentity.LiveRed
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.size(24.dp))
     }
 }

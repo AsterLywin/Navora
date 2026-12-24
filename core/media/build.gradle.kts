@@ -36,6 +36,7 @@ kotlin {
 
 dependencies {
     api(project(":core:model"))
+    api(project(":core:lyrics"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
