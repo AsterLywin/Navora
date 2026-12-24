@@ -50,6 +50,18 @@ interface TrackDao {
     @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
 
+    @Query("UPDATE tracks SET rating = :rating WHERE id = :id")
+    suspend fun setRating(id: Long, rating: Int)
+
+    @Query(
+        """UPDATE tracks SET playCount = playCount + 1, lastPlayedAtMs = :atMs,
+           totalListenedMs = totalListenedMs + :listenedMs WHERE id = :id""",
+    )
+    suspend fun recordPlay(id: Long, atMs: Long, listenedMs: Long)
+
+    @Query("UPDATE tracks SET totalListenedMs = totalListenedMs + :listenedMs WHERE id = :id")
+    suspend fun addListened(id: Long, listenedMs: Long)
+
     @Query("SELECT COUNT(*) FROM tracks")
     fun observeCount(): Flow<Int>
 }
@@ -59,6 +71,9 @@ data class PlaylistWithCount(
     val name: String,
     val createdAtMs: Long,
     val trackCount: Int,
+    val kind: String,
+    val autoUpdate: Boolean,
+    val rules: String?,
 )
 
 @Dao
@@ -66,7 +81,7 @@ interface PlaylistDao {
 
     @Query(
         """
-        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount
+        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount, p.kind, p.autoUpdate, p.rules
         FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId = p.id
         GROUP BY p.id ORDER BY p.name COLLATE NOCASE
         """,
@@ -78,6 +93,27 @@ interface PlaylistDao {
 
     @Query("UPDATE playlists SET name = :name WHERE id = :id")
     suspend fun rename(id: Long, name: String)
+
+    @Query("SELECT * FROM playlists WHERE id = :id")
+    suspend fun playlistById(id: Long): PlaylistEntity?
+
+    @Query("SELECT * FROM playlists WHERE kind = 'SMART'")
+    suspend fun smartPlaylists(): List<PlaylistEntity>
+
+    @Query(
+        """UPDATE playlists SET name = :name, kind = :kind, autoUpdate = :autoUpdate,
+           rules = :rules WHERE id = :id""",
+    )
+    suspend fun updatePlaylist(
+        id: Long,
+        name: String,
+        kind: String,
+        autoUpdate: Boolean,
+        rules: String?,
+    )
+
+    @Query("DELETE FROM playlist_tracks WHERE trackId NOT IN (SELECT id FROM tracks)")
+    suspend fun pruneOrphanTracks()
 
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deletePlaylist(id: Long)
@@ -143,4 +179,29 @@ interface QueueDao {
         clearItems()
         clearMeta()
     }
+}
+
+@Dao
+interface BookmarkDao {
+
+    @Query("SELECT * FROM bookmarks ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE trackId = :trackId ORDER BY isAuto DESC, positionMs")
+    fun observeForTrack(trackId: Long): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE trackId = :trackId AND isAuto = 1 LIMIT 1")
+    suspend fun autoForTrack(trackId: Long): BookmarkEntity?
+
+    @Insert
+    suspend fun insert(bookmark: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM bookmarks WHERE trackId = :trackId AND isAuto = 1")
+    suspend fun deleteAuto(trackId: Long)
+
+    @Query("DELETE FROM bookmarks WHERE trackId NOT IN (SELECT id FROM tracks)")
+    suspend fun pruneOrphans()
 }

@@ -23,4 +23,12 @@
     <string name="settings_about_version">Navora %s</string>
     <string name="settings_about_license">Free and open source under GPL-3.0.</string>
     <string name="settings_about_credits">Built with Media3. Equalizer design adapted from Podium (GPL-3.0).</string>
+    <string name="section_playlists">Playlists &amp; queue</string>
+    <string name="auto_bookmark">Automatic resume bookmark</string>
+    <string name="auto_bookmark_desc">Remember where long tracks stopped</string>
+    <string name="smart_auto_update">Smart playlists auto-update</string>
+    <string name="smart_auto_update_desc">Default for new smart playlists</string>
+    <string name="smart_shuffle">Smart shuffle</string>
+    <string name="smart_shuffle_desc">Avoid the same artist back to back</string>
+    <string name="library_default_sort">Default sort</string>
 </resources>

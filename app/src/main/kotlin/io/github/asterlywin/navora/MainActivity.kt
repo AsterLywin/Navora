@@ -230,6 +230,13 @@ private fun NavoraApp(
     LaunchedEffect(settings.excludedFolders) {
         container.excludedFolders.value = settings.excludedFolders
     }
+    // Phase 2 behaviour settings reach the playback service live.
+    LaunchedEffect(settings.autoBookmark) {
+        container.controller.setAutoBookmarkEnabled(settings.autoBookmark)
+    }
+    LaunchedEffect(settings.smartShuffle) {
+        container.controller.setSmartShuffle(settings.smartShuffle)
+    }
     // Rescan when the media store changes under us.
     LaunchedEffect(hasPermission) {
         if (hasPermission) {
@@ -344,6 +351,16 @@ private fun NavoraApp(
                         factory = LibraryViewModel.factory(
                             container.repository,
                             container.excludedFolders,
+                            initialSort = settings.librarySort,
+                            initialAscending = settings.librarySortAscending,
+                            onSortChanged = { sort, ascending ->
+                                container.settingsStore.update {
+                                    it.copy(
+                                        librarySort = sort,
+                                        librarySortAscending = ascending,
+                                    )
+                                }
+                            },
                         ),
                     )
                     LibraryScreen(
@@ -355,6 +372,7 @@ private fun NavoraApp(
                 Destination.PLAYLISTS -> PlaylistsScreen(
                     repository = container.repository,
                     controller = container.controller,
+                    smartAutoUpdateDefault = settings.smartPlaylistAutoUpdate,
                 )
                 Destination.NOW_PLAYING -> NowPlayingScreen(
                     controller = container.controller,
@@ -366,6 +384,10 @@ private fun NavoraApp(
                         }
                     },
                     onOpenEqualizer = { destination = Destination.SOUND },
+                    repository = container.repository,
+                    onSmartShuffleChanged = { enabled ->
+                        container.settingsStore.update { it.copy(smartShuffle = enabled) }
+                    },
                 )
                 Destination.SOUND -> DspScreen(
                     settings = settings,
@@ -493,7 +515,8 @@ private fun AddToPlaylistDialog(
         title = { Text(stringResource(R.string.add_to_playlist_title)) },
         text = {
             Column {
-                playlists.forEach { playlist ->
+                // Smart playlists own their contents; only manual ones accept tracks.
+                playlists.filter { !it.isSmart }.forEach { playlist ->
                     TextButton(
                         onClick = {
                             scope.launch {

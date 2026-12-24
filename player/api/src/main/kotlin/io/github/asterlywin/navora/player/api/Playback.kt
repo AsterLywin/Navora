@@ -17,6 +17,8 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeat: RepeatMode = RepeatMode.OFF,
+    /** Anti-repeat shuffle preference (applies when shuffle is on). */
+    val smartShuffle: Boolean = true,
     val sleepTimerEndsAtMs: Long? = null,
     val errorMessage: String? = null,
 ) {
@@ -56,6 +58,7 @@ interface PlaybackController {
     fun seekTo(positionMs: Long)
     fun seekToIndex(index: Int)
     fun setShuffle(enabled: Boolean)
+    fun setSmartShuffle(enabled: Boolean)
     fun setRepeat(mode: RepeatMode)
 
     /** Sleep timer: pause after [minutes]; 0 cancels. */

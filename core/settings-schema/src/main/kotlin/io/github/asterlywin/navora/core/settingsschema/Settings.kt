@@ -3,6 +3,7 @@ package io.github.asterlywin.navora.core.settingsschema
 import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
 import io.github.asterlywin.navora.core.dspmath.EqualizerSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.model.TrackSort
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
@@ -38,6 +39,15 @@ data class NavoraSettings(
     val excludedFolders: Set<String> = emptySet(),
     val resumeOnStart: Boolean = true,
     val sleepTimerMinutes: Int = 0,
+    // Phase 2: library / playlist / queue behaviour.
+    val librarySort: TrackSort = TrackSort.TITLE,
+    val librarySortAscending: Boolean = true,
+    /** Automatic resume bookmark per track (long audiobooks). */
+    val autoBookmark: Boolean = true,
+    /** Default for new smart playlists: refresh when the library changes. */
+    val smartPlaylistAutoUpdate: Boolean = true,
+    /** Anti-repeat shuffle: avoid the same artist/album back to back. */
+    val smartShuffle: Boolean = true,
 ) {
     fun toMap(): Map<String, String> = buildMap {
         put(KEY_THEME_MODE, themeMode.name)
@@ -52,6 +62,11 @@ data class NavoraSettings(
         put(KEY_EXCLUDED_FOLDERS, excludedFolders.joinToString("\n"))
         put(KEY_RESUME, resumeOnStart.toString())
         put(KEY_SLEEP_MINUTES, sleepTimerMinutes.toString())
+        put(KEY_LIBRARY_SORT, librarySort.name)
+        put(KEY_LIBRARY_SORT_ASC, librarySortAscending.toString())
+        put(KEY_AUTO_BOOKMARK, autoBookmark.toString())
+        put(KEY_SMART_AUTO_UPDATE, smartPlaylistAutoUpdate.toString())
+        put(KEY_SMART_SHUFFLE, smartShuffle.toString())
     }
 
     companion object {
@@ -67,6 +82,11 @@ data class NavoraSettings(
         const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
         const val KEY_RESUME = "resume_on_start"
         const val KEY_SLEEP_MINUTES = "sleep_timer_minutes"
+        const val KEY_LIBRARY_SORT = "library_sort"
+        const val KEY_LIBRARY_SORT_ASC = "library_sort_ascending"
+        const val KEY_AUTO_BOOKMARK = "auto_bookmark"
+        const val KEY_SMART_AUTO_UPDATE = "smart_playlist_auto_update"
+        const val KEY_SMART_SHUFFLE = "smart_shuffle"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -99,6 +119,15 @@ data class NavoraSettings(
                 resumeOnStart = map[KEY_RESUME]?.toBooleanStrictOrNull() ?: defaults.resumeOnStart,
                 sleepTimerMinutes = map[KEY_SLEEP_MINUTES]?.toIntOrNull()
                     ?.coerceIn(0, 24 * 60) ?: defaults.sleepTimerMinutes,
+                librarySort = enumOrDefault(map[KEY_LIBRARY_SORT], defaults.librarySort),
+                librarySortAscending = map[KEY_LIBRARY_SORT_ASC]?.toBooleanStrictOrNull()
+                    ?: defaults.librarySortAscending,
+                autoBookmark = map[KEY_AUTO_BOOKMARK]?.toBooleanStrictOrNull()
+                    ?: defaults.autoBookmark,
+                smartPlaylistAutoUpdate = map[KEY_SMART_AUTO_UPDATE]?.toBooleanStrictOrNull()
+                    ?: defaults.smartPlaylistAutoUpdate,
+                smartShuffle = map[KEY_SMART_SHUFFLE]?.toBooleanStrictOrNull()
+                    ?: defaults.smartShuffle,
             )
         }
 

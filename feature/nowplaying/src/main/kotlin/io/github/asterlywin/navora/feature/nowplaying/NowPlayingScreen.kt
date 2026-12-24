@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
@@ -35,6 +38,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,8 +61,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.RatingStars
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
@@ -74,11 +84,17 @@ fun NowPlayingScreen(
     onToggleFavorite: (Track) -> Unit,
     onOpenEqualizer: () -> Unit,
     modifier: Modifier = Modifier,
+    repository: LibraryRepository? = null,
+    onSmartShuffleChanged: (Boolean) -> Unit = {},
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
     var queueOpen by remember { mutableStateOf(false) }
+    var bookmarksOpen by remember { mutableStateOf(false) }
     var sleepMenuOpen by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val bookmarkAddedMessage = stringResource(R.string.bookmark_added)
     var scrubbing by remember { mutableStateOf<Float?>(null) }
 
     if (track == null) {
@@ -132,7 +148,29 @@ fun NowPlayingScreen(
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(Modifier.size(12.dp))
+        Spacer(Modifier.size(8.dp))
+        RatingStars(
+            rating = track.rating,
+            onRate = { stars ->
+                scope.launch {
+                    runCatching { repository?.setRating(track.id, stars) }
+                }
+            },
+        )
+        if (track.playCount > 0 || track.totalListenedMs > 0) {
+            Text(
+                text = stringResource(
+                    R.string.track_stats,
+                    track.playCount,
+                    formatDuration(track.totalListenedMs),
+                ),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.size(8.dp))
         CrackDivider(Modifier.fillMaxWidth(0.7f))
         Spacer(Modifier.size(8.dp))
 
@@ -287,6 +325,28 @@ fun NowPlayingScreen(
                     }
                 }
             }
+            IconButton(onClick = {
+                val position = state.positionMs
+                scope.launch {
+                    runCatching { repository?.addBookmark(track.id, position) }
+                        .onSuccess {
+                            snackbar.showSnackbar(
+                                bookmarkAddedMessage.format(formatDuration(position)),
+                            )
+                        }
+                }
+            }) {
+                Icon(
+                    Icons.Filled.BookmarkAdd,
+                    contentDescription = stringResource(R.string.action_add_bookmark),
+                )
+            }
+            IconButton(onClick = { bookmarksOpen = true }) {
+                Icon(
+                    Icons.Filled.Bookmark,
+                    contentDescription = stringResource(R.string.bookmarks_title),
+                )
+            }
             IconButton(onClick = onOpenEqualizer) {
                 Icon(
                     Icons.Filled.Equalizer,
@@ -301,6 +361,31 @@ fun NowPlayingScreen(
             }
         }
 
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.smart_shuffle),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = stringResource(R.string.smart_shuffle_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = state.smartShuffle,
+                onCheckedChange = { enabled ->
+                    controller.setSmartShuffle(enabled)
+                    onSmartShuffleChanged(enabled)
+                },
+            )
+        }
+        SnackbarHost(snackbar)
+
         if (state.errorMessage != null) {
             Spacer(Modifier.size(12.dp))
             Text(
@@ -311,6 +396,73 @@ fun NowPlayingScreen(
             )
         }
     }
+    }
+
+    if (bookmarksOpen && repository != null) {
+        val bookmarks by repository.observeBookmarksForTrack(track.id)
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+        ModalBottomSheet(onDismissRequest = { bookmarksOpen = false }) {
+            Text(
+                text = stringResource(R.string.bookmarks_title),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            if (bookmarks.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.bookmarks_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            LazyColumn(Modifier.fillMaxWidth()) {
+                itemsIndexed(bookmarks, key = { _, b -> b.id }) { _, bookmark ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                controller.seekTo(bookmark.positionMs)
+                                controller.play()
+                                bookmarksOpen = false
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.Bookmark, contentDescription = null)
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (bookmark.isAuto) {
+                                    stringResource(R.string.bookmark_auto)
+                                } else {
+                                    bookmark.label.ifBlank { track.title }
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = formatDuration(bookmark.positionMs),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = {
+                            scope.launch {
+                                runCatching { repository.deleteBookmark(bookmark.id) }
+                            }
+                        }) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = stringResource(R.string.bookmark_delete),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.size(24.dp))
+        }
     }
 
     if (queueOpen) {

@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.core.domain
 
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackSort
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

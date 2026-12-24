@@ -96,9 +96,14 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
     override fun seekTo(positionMs: Long) = command { it.seekTo(positionMs) }
     override fun seekToIndex(index: Int) = command { it.seekToIndex(index) }
     override fun setShuffle(enabled: Boolean) = command { it.setShuffle(enabled) }
+    override fun setSmartShuffle(enabled: Boolean) = command { it.setSmartShuffle(enabled) }
     override fun setRepeat(mode: RepeatMode) = command { it.setRepeat(mode) }
     override fun setSleepTimer(minutes: Int) = command { it.setSleepTimer(minutes) }
     override fun stop() = command { it.stopPlayback() }
+
+    /** Settings -> service: automatic resume bookmarks on/off. */
+    fun setAutoBookmarkEnabled(enabled: Boolean) =
+        command { it.autoBookmarkEnabled = enabled }
 
     private companion object {
         const val TAG = "ServicePlaybackController"

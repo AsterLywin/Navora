@@ -101,7 +101,7 @@ object M3u {
                     .filter { it.isNotEmpty() }
                     .joinToString(" - ")
                 append("#EXTINF:").append(seconds).append(',').append(words).append('\n')
-                append(location).append('\n')
+                append(oneLine(location)).append('\n')
             }
         }
 

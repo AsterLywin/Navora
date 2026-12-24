@@ -37,6 +37,7 @@ kotlin {
 dependencies {
     api(project(":player:api"))
     implementation(project(":core:database"))
+    implementation(project(":core:domain"))
     implementation(libs.media3.common)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)

@@ -14,6 +14,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Album
@@ -32,7 +36,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,12 +53,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.asterlywin.navora.core.domain.TrackSort
+import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.ui.ShadowShards
+import io.github.asterlywin.navora.core.ui.RatingStars
 import io.github.asterlywin.navora.core.ui.TrackRow
 import io.github.asterlywin.navora.player.api.PlaybackController
 
@@ -68,7 +75,11 @@ fun LibraryScreen(
     val playback by controller.state.collectAsStateWithLifecycle()
     var sortMenuOpen by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
-    var detailTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var detailIds by remember { mutableStateOf<List<Long>>(emptyList()) }
+    val detailTracks = remember(detailIds, state.tracks) {
+        val byId = state.tracks.associateBy { it.id }
+        detailIds.mapNotNull { byId[it] }
+    }
 
     Column(modifier.fillMaxSize()) {
         if (detailTitle != null) {
@@ -147,14 +158,43 @@ fun LibraryScreen(
                     SortItem(R.string.library_sort_album, TrackSort.ALBUM, state.sort) {
                         viewModel.setSort(it); sortMenuOpen = false
                     }
+                    SortItem(R.string.sort_year, TrackSort.YEAR, state.sort) {
+                        viewModel.setSort(it); sortMenuOpen = false
+                    }
+                    SortItem(R.string.sort_duration, TrackSort.DURATION, state.sort) {
+                        viewModel.setSort(it); sortMenuOpen = false
+                    }
                     SortItem(R.string.library_sort_date_added, TrackSort.DATE_ADDED, state.sort) {
                         viewModel.setSort(it); sortMenuOpen = false
                     }
+                    SortItem(R.string.sort_rating, TrackSort.RATING, state.sort) {
+                        viewModel.setSort(it); sortMenuOpen = false
+                    }
+                    SortItem(R.string.sort_play_count, TrackSort.PLAY_COUNT, state.sort) {
+                        viewModel.setSort(it); sortMenuOpen = false
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (state.sortAscending) {
+                                        R.string.sort_descending
+                                    } else {
+                                        R.string.sort_ascending
+                                    },
+                                ),
+                            )
+                        },
+                        onClick = {
+                            viewModel.setSortAscending(!state.sortAscending)
+                            sortMenuOpen = false
+                        },
+                    )
                 }
             }
         }
 
-        PrimaryTabRow(selectedTabIndex = state.tab.ordinal) {
+        PrimaryScrollableTabRow(selectedTabIndex = state.tab.ordinal, edgePadding = 8.dp) {
             Tab(
                 selected = state.tab == LibraryTab.SONGS,
                 onClick = { viewModel.setTab(LibraryTab.SONGS) },
@@ -172,6 +212,24 @@ fun LibraryScreen(
                 onClick = { viewModel.setTab(LibraryTab.ARTISTS) },
                 text = { Text(stringResource(R.string.library_tab_artists)) },
                 icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+            )
+            Tab(
+                selected = state.tab == LibraryTab.GENRES,
+                onClick = { viewModel.setTab(LibraryTab.GENRES) },
+                text = { Text(stringResource(R.string.tab_genres)) },
+                icon = { Icon(Icons.Filled.TheaterComedy, contentDescription = null) },
+            )
+            Tab(
+                selected = state.tab == LibraryTab.YEARS,
+                onClick = { viewModel.setTab(LibraryTab.YEARS) },
+                text = { Text(stringResource(R.string.tab_years)) },
+                icon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
+            )
+            Tab(
+                selected = state.tab == LibraryTab.FOLDERS,
+                onClick = { viewModel.setTab(LibraryTab.FOLDERS) },
+                text = { Text(stringResource(R.string.tab_folders)) },
+                icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
             )
             Tab(
                 selected = state.tab == LibraryTab.FAVORITES,
@@ -235,10 +293,111 @@ fun LibraryScreen(
                             },
                             modifier = Modifier.clickable {
                                 detailTitle = album.title
-                                val byId = state.tracks.associateBy { it.id }
-                                detailTracks = album.trackIds.mapNotNull { byId[it] }
+                                detailIds = album.trackIds
                             },
                         )
+                    }
+                }
+            }
+            LibraryTab.GENRES -> {
+                if (state.genres.isEmpty()) {
+                    EmptyLibrary(searching = state.query.isNotEmpty())
+                } else {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        items(state.genres, key = { "genre:" + it.name }) { genre ->
+                            val label = genre.name.ifBlank {
+                                stringResource(R.string.unknown_genre)
+                            }
+                            ListItem(
+                                headlineContent = {
+                                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                supportingContent = {
+                                    Text(
+                                        pluralStringResource(
+                                            R.plurals.library_track_count,
+                                            genre.trackCount,
+                                            genre.trackCount,
+                                        ),
+                                    )
+                                },
+                                leadingContent = {
+                                    Artwork(genre.artworkUri, null, Modifier.size(48.dp))
+                                },
+                                modifier = Modifier.clickable {
+                                    detailTitle = label
+                                    detailIds = genre.trackIds
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            LibraryTab.YEARS -> {
+                if (state.years.isEmpty()) {
+                    EmptyLibrary(searching = state.query.isNotEmpty())
+                } else {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        items(state.years, key = { "year:" + it.year }) { yearGroup ->
+                            val label = if (yearGroup.year > 0) {
+                                yearGroup.year.toString()
+                            } else {
+                                stringResource(R.string.unknown_year)
+                            }
+                            ListItem(
+                                headlineContent = { Text(label, maxLines = 1) },
+                                supportingContent = {
+                                    Text(
+                                        pluralStringResource(
+                                            R.plurals.library_track_count,
+                                            yearGroup.trackCount,
+                                            yearGroup.trackCount,
+                                        ),
+                                    )
+                                },
+                                leadingContent = {
+                                    Artwork(yearGroup.artworkUri, null, Modifier.size(48.dp))
+                                },
+                                modifier = Modifier.clickable {
+                                    detailTitle = label
+                                    detailIds = yearGroup.trackIds
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            LibraryTab.FOLDERS -> {
+                if (state.folders.isEmpty()) {
+                    EmptyLibrary(searching = state.query.isNotEmpty())
+                } else {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        items(state.folders, key = { "folder:" + it.path }) { folder ->
+                            val label = folder.path.ifBlank {
+                                stringResource(R.string.root_folder)
+                            }
+                            ListItem(
+                                headlineContent = {
+                                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                supportingContent = {
+                                    Text(
+                                        pluralStringResource(
+                                            R.plurals.library_track_count,
+                                            folder.trackCount,
+                                            folder.trackCount,
+                                        ),
+                                    )
+                                },
+                                leadingContent = {
+                                    Icon(Icons.Filled.Folder, contentDescription = null)
+                                },
+                                modifier = Modifier.clickable {
+                                    detailTitle = label
+                                    detailIds = folder.trackIds
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -263,8 +422,7 @@ fun LibraryScreen(
                             },
                             modifier = Modifier.clickable {
                                 detailTitle = artist.name
-                                val byId = state.tracks.associateBy { it.id }
-                                detailTracks = artist.trackIds.mapNotNull { byId[it] }
+                                detailIds = artist.trackIds
                             },
                         )
                     }
@@ -300,6 +458,37 @@ private fun TrackList(
     viewModel: LibraryViewModel,
     onAddToPlaylist: (Track) -> Unit,
 ) {
+    var ratingTrack by remember { mutableStateOf<Track?>(null) }
+    ratingTrack?.let { track ->
+        AlertDialog(
+            onDismissRequest = { ratingTrack = null },
+            title = { Text(stringResource(R.string.rate_track_title)) },
+            text = {
+                Column {
+                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.size(12.dp))
+                    RatingStars(
+                        rating = track.rating,
+                        onRate = { stars ->
+                            viewModel.setRating(track, stars)
+                            ratingTrack = null
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.setRating(track, 0)
+                    ratingTrack = null
+                }) { Text(stringResource(R.string.clear_rating)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { ratingTrack = null }) {
+                    Text(stringResource(R.string.library_back))
+                }
+            },
+        )
+    }
     LazyColumn(Modifier.fillMaxSize()) {
         itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
             var menuOpen by remember(track.id) { mutableStateOf(false) }
@@ -335,6 +524,11 @@ private fun TrackList(
                         },
                         onClick = { viewModel.toggleFavorite(track); menuOpen = false },
                         leadingIcon = { Icon(Icons.Filled.Favorite, contentDescription = null) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_rate)) },
+                        onClick = { ratingTrack = track; menuOpen = false },
+                        leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.library_add_to_playlist)) },

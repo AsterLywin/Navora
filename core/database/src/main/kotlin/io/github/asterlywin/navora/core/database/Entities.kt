@@ -4,6 +4,8 @@ import androidx.room.Entity
 import androidx.room.Fts4
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import io.github.asterlywin.navora.core.model.Bookmark
+import io.github.asterlywin.navora.core.model.PlaylistKind
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 
@@ -30,6 +32,10 @@ data class TrackEntity(
     val mimeType: String?,
     val source: String,
     val isFavorite: Boolean,
+    val rating: Int = 0,
+    val playCount: Int = 0,
+    val lastPlayedAtMs: Long = 0L,
+    val totalListenedMs: Long = 0L,
     val replayGainTrackDb: Float?,
     val replayGainAlbumDb: Float?,
     val replayGainTrackPeak: Float?,
@@ -54,6 +60,10 @@ data class TrackEntity(
         mimeType = mimeType,
         source = runCatching { TrackSource.valueOf(source) }.getOrDefault(TrackSource.MEDIASTORE),
         isFavorite = isFavorite,
+        rating = rating.coerceIn(0, 5),
+        playCount = playCount.coerceAtLeast(0),
+        lastPlayedAtMs = lastPlayedAtMs.coerceAtLeast(0L),
+        totalListenedMs = totalListenedMs.coerceAtLeast(0L),
         replayGainTrackDb = replayGainTrackDb,
         replayGainAlbumDb = replayGainAlbumDb,
         replayGainTrackPeak = replayGainTrackPeak,
@@ -80,6 +90,10 @@ data class TrackEntity(
             mimeType = track.mimeType,
             source = track.source.name,
             isFavorite = track.isFavorite,
+            rating = track.rating.coerceIn(0, 5),
+            playCount = track.playCount.coerceAtLeast(0),
+            lastPlayedAtMs = track.lastPlayedAtMs.coerceAtLeast(0L),
+            totalListenedMs = track.totalListenedMs.coerceAtLeast(0L),
             replayGainTrackDb = track.replayGainTrackDb,
             replayGainAlbumDb = track.replayGainAlbumDb,
             replayGainTrackPeak = track.replayGainTrackPeak,
@@ -102,6 +116,11 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val createdAtMs: Long,
+    /** PlaylistKind name; unknown values read back as MANUAL. */
+    val kind: String = PlaylistKind.MANUAL.name,
+    val autoUpdate: Boolean = true,
+    /** Encoded SmartPlaylistRules for smart playlists, null for manual ones. */
+    val rules: String? = null,
 )
 
 @Entity(
@@ -131,8 +150,29 @@ data class QueueMetaEntity(
     val positionMs: Long,
     val shuffle: Boolean,
     val repeat: String,
+    val smartShuffle: Boolean = true,
 ) {
     companion object {
         const val SINGLETON_ID = 1
     }
+}
+
+/** A resume point inside a track; the automatic one is unique per track by repository rule. */
+@Entity(tableName = "bookmarks", indices = [Index("trackId")])
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: Long,
+    val positionMs: Long,
+    val label: String = "",
+    val createdAtMs: Long = 0L,
+    val isAuto: Boolean = false,
+) {
+    fun toBookmark(): Bookmark = Bookmark(
+        id = id,
+        trackId = trackId,
+        positionMs = positionMs.coerceAtLeast(0L),
+        label = label,
+        createdAtMs = createdAtMs,
+        isAuto = isAuto,
+    )
 }

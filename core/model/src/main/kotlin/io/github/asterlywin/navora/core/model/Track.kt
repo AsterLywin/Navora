@@ -7,9 +7,24 @@ enum class TrackSource {
     // Later phases: SAF, NETWORK, RADIO.
 }
 
+/** Every library sort order in the phase 2 (AIMP-breadth) set. */
+enum class TrackSort {
+    TITLE,
+    ARTIST,
+    ALBUM,
+    YEAR,
+    DURATION,
+    DATE_ADDED,
+    RATING,
+    PLAY_COUNT,
+}
+
 /**
  * One song in the library. Pure Kotlin: [uri] and [artworkUri] are opaque strings here so the
  * shared core never depends on Android types (the Windows version reuses this model as-is).
+ *
+ * [rating] is 0 (unrated) to 5 stars; [playCount], [lastPlayedAtMs] and
+ * [totalListenedMs] are the phase 2 play statistics. All survive rescans.
  */
 data class Track(
     val id: Long,
@@ -30,6 +45,10 @@ data class Track(
     val mimeType: String? = null,
     val source: TrackSource = TrackSource.MEDIASTORE,
     val isFavorite: Boolean = false,
+    val rating: Int = 0,
+    val playCount: Int = 0,
+    val lastPlayedAtMs: Long = 0L,
+    val totalListenedMs: Long = 0L,
     /** ReplayGain values read from the file's tags, in dB. Null when the tag is absent. */
     val replayGainTrackDb: Float? = null,
     val replayGainAlbumDb: Float? = null,
@@ -39,7 +58,7 @@ data class Track(
     val artistDisplay: String get() = artist.ifBlank { albumArtist }
 }
 
-/** An album as grouped from tracks (phase 1 grouping key: album + album artist). */
+/** An album as grouped from tracks (grouping key: album + album artist). */
 data class Album(
     val title: String,
     val artist: String,
@@ -57,9 +76,89 @@ data class Artist(
     val trackIds: List<Long>,
 )
 
+/** A genre as grouped from tracks. Blank [name] means "no genre tag". */
+data class Genre(
+    val name: String,
+    val trackCount: Int,
+    val artworkUri: String?,
+    val trackIds: List<Long>,
+)
+
+/** A release year as grouped from tracks. [year] 0 means "no year tag". */
+data class YearGroup(
+    val year: Int,
+    val trackCount: Int,
+    val artworkUri: String?,
+    val trackIds: List<Long>,
+)
+
+/** A folder as grouped from tracks. Blank [path] means the storage root. */
+data class FolderGroup(
+    val path: String,
+    val trackCount: Int,
+    val artworkUri: String?,
+    val trackIds: List<Long>,
+)
+
+enum class PlaylistKind { MANUAL, SMART }
+
+/** Fields a smart-playlist condition can test. */
+enum class SmartField {
+    TITLE, ARTIST, ALBUM, GENRE, FOLDER,
+    YEAR, DURATION_SEC, RATING, PLAY_COUNT, DATE_ADDED_SEC, LAST_PLAYED_DAYS_AGO,
+    FAVORITE,
+}
+
+enum class SmartOperator {
+    CONTAINS, EQUALS, NOT_EQUALS,
+    GREATER_THAN, LESS_THAN, AT_LEAST, AT_MOST,
+    IS_TRUE, IS_FALSE,
+}
+
+enum class SmartMatch { ALL, ANY }
+
+/** One rule of a smart playlist. [value] is text for text fields, a number otherwise. */
+data class SmartCondition(
+    val field: SmartField,
+    val operator: SmartOperator,
+    val value: String = "",
+)
+
+/**
+ * The full rule set of a smart playlist: conditions combined with [match],
+ * then sorted, then capped at [limit] (0 = no cap).
+ */
+data class SmartPlaylistRules(
+    val conditions: List<SmartCondition> = emptyList(),
+    val match: SmartMatch = SmartMatch.ALL,
+    val sort: TrackSort = TrackSort.TITLE,
+    val ascending: Boolean = true,
+    val limit: Int = 0,
+)
+
 data class Playlist(
     val id: Long,
     val name: String,
     val createdAtMs: Long,
     val trackCount: Int = 0,
+    val kind: PlaylistKind = PlaylistKind.MANUAL,
+    /** Smart playlists refresh themselves when the library changes (unless turned off). */
+    val autoUpdate: Boolean = true,
+    val rules: SmartPlaylistRules? = null,
+) {
+    val isSmart: Boolean get() = kind == PlaylistKind.SMART
+}
+
+/**
+ * A resume point inside a track. The automatic bookmark (one per track,
+ * refreshed while playing) is what long audiobooks return to; manual
+ * bookmarks are as many as the user drops.
+ */
+data class Bookmark(
+    val id: Long,
+    val trackId: Long,
+    val positionMs: Long,
+    val label: String = "",
+    val createdAtMs: Long = 0L,
+    val isAuto: Boolean = false,
 )

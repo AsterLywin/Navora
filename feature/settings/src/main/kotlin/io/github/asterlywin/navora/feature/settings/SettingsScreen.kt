@@ -147,6 +147,28 @@ fun SettingsScreen(
             )
         }
 
+        SectionTitle(R.string.section_playlists)
+        SwitchRow(
+            titleRes = R.string.auto_bookmark,
+            hintRes = R.string.auto_bookmark_desc,
+            checked = settings.autoBookmark,
+            onCheckedChange = { onSettingsChange(settings.copy(autoBookmark = it)) },
+        )
+        SwitchRow(
+            titleRes = R.string.smart_auto_update,
+            hintRes = R.string.smart_auto_update_desc,
+            checked = settings.smartPlaylistAutoUpdate,
+            onCheckedChange = {
+                onSettingsChange(settings.copy(smartPlaylistAutoUpdate = it))
+            },
+        )
+        SwitchRow(
+            titleRes = R.string.smart_shuffle,
+            hintRes = R.string.smart_shuffle_desc,
+            checked = settings.smartShuffle,
+            onCheckedChange = { onSettingsChange(settings.copy(smartShuffle = it)) },
+        )
+
         SectionTitle(R.string.settings_section_library)
         Button(onClick = onRescan) {
             Text(stringResource(R.string.settings_rescan))
@@ -207,6 +229,33 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    titleRes: Int,
+    hintRes: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(hintRes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

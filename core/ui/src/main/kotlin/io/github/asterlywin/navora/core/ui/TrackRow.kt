@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
@@ -136,6 +138,31 @@ fun TrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            // Rating + play statistics, only when there is something to show.
+            if (track.rating > 0 || track.playCount > 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (track.rating > 0) {
+                        repeat(track.rating.coerceIn(0, 5)) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                    if (track.playCount > 0) {
+                        if (track.rating > 0) Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.plays_count, track.playCount),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
         if (track.isFavorite) {
             Icon(
@@ -174,5 +201,30 @@ fun formatDuration(durationMs: Long): String {
         "%d:%02d:%02d".format(hours, minutes, seconds)
     } else {
         "%d:%02d".format(minutes, seconds)
+    }
+}
+
+/** Five-star rating picker; filled stars in silver, empty ones outlined. */
+@Composable
+fun RatingStars(
+    rating: Int,
+    onRate: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier) {
+        for (star in 1..5) {
+            IconButton(onClick = { onRate(star) }) {
+                Icon(
+                    imageVector = if (star <= rating) {
+                        Icons.Filled.Star
+                    } else {
+                        Icons.Outlined.StarBorder
+                    },
+                    contentDescription = stringResource(R.string.rating_stars, star),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+        }
     }
 }

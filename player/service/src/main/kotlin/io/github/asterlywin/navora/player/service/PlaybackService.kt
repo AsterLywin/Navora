@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.domain.PlaybackStatsPolicy
 import io.github.asterlywin.navora.core.database.NavoraDatabase
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMath
 import io.github.asterlywin.navora.core.model.Track
@@ -61,6 +62,15 @@ class PlaybackService : MediaSessionService() {
     private var sleepJob: Job? = null
     private var sleepEndsAtMs: Long? = null
     private var restored = false
+
+    // Phase 2 statistics: listened time accumulates per media item while
+    // actually playing; a play is counted once per item instance.
+    private var listenedMsForItem: Long = 0L
+    private var flushedMsForItem: Long = 0L
+    private var lastTickAtMs: Long = 0L
+    private var playCountedForItem: Boolean = false
+    /** Set from settings by the app; automatic resume bookmarks on/off. */
+    var autoBookmarkEnabled: Boolean = true
 
     override fun onCreate() {
         super.onCreate()
@@ -123,9 +133,17 @@ class PlaybackService : MediaSessionService() {
             while (true) {
                 delay(500)
                 if (::player.isInitialized) {
+                    val now = System.currentTimeMillis()
+                    if (player.isPlaying && lastTickAtMs > 0) {
+                        listenedMsForItem += (now - lastTickAtMs).coerceIn(0L, 2_000L)
+                    }
+                    lastTickAtMs = now
                     publishState()
                     ticks++
-                    if (player.isPlaying && ticks % 10 == 0) persistQueue()
+                    if (player.isPlaying && ticks % 10 == 0) {
+                        persistQueue()
+                        saveAutoBookmark()
+                    }
                 }
             }
         }
@@ -138,6 +156,8 @@ class PlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        flushItemStats(completed = false)
+        saveAutoBookmark()
         // Keep playing in the background; stop only when paused with an empty queue.
         if (::player.isInitialized && !player.isPlaying && queueManager.isEmpty) stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -158,6 +178,8 @@ class PlaybackService : MediaSessionService() {
     // Queue control (called by ServicePlaybackController, main thread) ----------
 
     fun playQueue(tracks: List<Track>, startIndex: Int, startPositionMs: Long) {
+        flushItemStats(completed = false)
+        resetItemStats()
         queueManager.setQueue(tracks, startIndex)
         queueManager.repeat = _state.value.repeat
         loadQueueIntoPlayer(
@@ -285,6 +307,20 @@ class PlaybackService : MediaSessionService() {
         loadQueueIntoPlayer(queueManager.currentIndex, position, playWhenReady = wasPlaying)
     }
 
+    fun setSmartShuffle(enabled: Boolean) {
+        if (enabled == queueManager.smartShuffle) return
+        val position = player.currentPosition
+        val wasPlaying = player.isPlaying
+        queueManager.setSmartShuffle(enabled)
+        // Re-spreading changed the tail order: mirror it into the player.
+        if (queueManager.shuffle && queueManager.queue.isNotEmpty()) {
+            loadQueueIntoPlayer(queueManager.currentIndex, position, playWhenReady = wasPlaying)
+        } else {
+            publishState()
+            persistQueue()
+        }
+    }
+
     fun setRepeat(mode: RepeatMode) {
         queueManager.repeat = mode
         player.repeatMode = when (mode) {
@@ -351,11 +387,64 @@ class PlaybackService : MediaSessionService() {
                 repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
                     .getOrDefault(RepeatMode.OFF),
             )
+            queueManager.setSmartShuffle(persisted.smartShuffle)
             loadQueueIntoPlayer(
                 startIndex = persisted.currentIndex,
                 startPositionMs = persisted.positionMs,
                 playWhenReady = false,
             )
+        }
+    }
+
+    private fun resetItemStats() {
+        listenedMsForItem = 0L
+        flushedMsForItem = 0L
+        playCountedForItem = false
+        lastTickAtMs = System.currentTimeMillis()
+    }
+
+    /**
+     * Settle the current item's statistics: count the play once when the
+     * threshold is met, otherwise just add the listened time. All database
+     * work is guarded — statistics must never crash playback.
+     */
+    private fun flushItemStats(completed: Boolean) {
+        val track = queueManager.current ?: return
+        val delta = listenedMsForItem - flushedMsForItem
+        if (delta <= 0) return
+        // The queue still points at the item that just ended; the player's
+        // duration may already belong to the next item.
+        val duration = track.durationMs
+        val countPlay = !playCountedForItem &&
+            PlaybackStatsPolicy.countsAsPlay(listenedMsForItem, duration, completed)
+        if (countPlay) playCountedForItem = true
+        flushedMsForItem = listenedMsForItem
+        val listened = delta
+        scope.launch {
+            runCatching {
+                if (countPlay) {
+                    repository.recordPlay(track.id, listened)
+                } else {
+                    repository.addListened(track.id, listened)
+                }
+            }.onFailure { Log.e(TAG, "Play statistics failed", it) }
+        }
+    }
+
+    /** Automatic resume point for the current track (audiobooks). */
+    private fun saveAutoBookmark() {
+        if (!autoBookmarkEnabled || !::player.isInitialized) return
+        val track = queueManager.current ?: return
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val duration = player.duration.takeIf { it > 0 } ?: track.durationMs
+        scope.launch {
+            runCatching {
+                if (PlaybackStatsPolicy.shouldKeepAutoBookmark(position, duration)) {
+                    repository.saveAutoBookmark(track.id, position)
+                } else if (duration > 0 && position >= duration - 10_000L) {
+                    repository.clearAutoBookmark(track.id)
+                }
+            }.onFailure { Log.e(TAG, "Auto bookmark failed", it) }
         }
     }
 
@@ -367,9 +456,10 @@ class PlaybackService : MediaSessionService() {
         val position = player.currentPosition.coerceAtLeast(0L)
         val shuffle = queueManager.shuffle
         val repeat = queueManager.repeat.name
+        val smartShuffle = queueManager.smartShuffle
         scope.launch {
             runCatching {
-                repository.saveQueue(tracks, original, index, position, shuffle, repeat)
+                repository.saveQueue(tracks, original, index, position, shuffle, repeat, smartShuffle)
             }.onFailure { Log.e(TAG, "Persisting queue failed", it) }
         }
     }
@@ -410,6 +500,7 @@ class PlaybackService : MediaSessionService() {
                 ?: queueManager.current?.durationMs ?: 0L,
             shuffle = queueManager.shuffle,
             repeat = queueManager.repeat,
+            smartShuffle = queueManager.smartShuffle,
             sleepTimerEndsAtMs = sleepEndsAtMs,
             errorMessage = error,
         )
@@ -418,10 +509,20 @@ class PlaybackService : MediaSessionService() {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             publishState()
-            if (!isPlaying) persistQueue()
+            if (!isPlaying) {
+                flushItemStats(completed = false)
+                saveAutoBookmark()
+                persistQueue()
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // The queue still points at the item that just ended here;
+            // publishState() below syncs it to the new item.
+            flushItemStats(
+                completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+            )
+            resetItemStats()
             applyReplayGain()
             publishState()
             persistQueue()
@@ -429,7 +530,10 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             publishState()
-            if (playbackState == Player.STATE_ENDED) persistQueue()
+            if (playbackState == Player.STATE_ENDED) {
+                flushItemStats(completed = true)
+                persistQueue()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {

@@ -41,6 +41,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core:database"))
+    implementation(project(":core:domain"))
     implementation(project(":core:playlist-format"))
     implementation(project(":core:ui"))
     implementation(project(":player:api"))

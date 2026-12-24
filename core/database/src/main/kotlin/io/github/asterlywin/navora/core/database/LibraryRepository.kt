@@ -1,6 +1,10 @@
 package io.github.asterlywin.navora.core.database
 
+import io.github.asterlywin.navora.core.domain.SmartPlaylistEngine
+import io.github.asterlywin.navora.core.model.Bookmark
 import io.github.asterlywin.navora.core.model.Playlist
+import io.github.asterlywin.navora.core.model.PlaylistKind
+import io.github.asterlywin.navora.core.model.SmartPlaylistRules
 import io.github.asterlywin.navora.core.model.Track
 import android.util.Log
 import androidx.room.withTransaction
@@ -17,6 +21,7 @@ data class PersistedQueue(
     val positionMs: Long,
     val shuffle: Boolean,
     val repeat: String,
+    val smartShuffle: Boolean = true,
 )
 
 /**
@@ -29,6 +34,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
     private val trackDao get() = db.trackDao()
     private val playlistDao get() = db.playlistDao()
     private val queueDao get() = db.queueDao()
+    private val bookmarkDao get() = db.bookmarkDao()
 
     fun observeTracks(): Flow<List<Track>> =
         trackDao.observeAll().map { list -> list.map { it.toTrack() } }.safeList("tracks")
@@ -46,7 +52,26 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     suspend fun trackById(id: Long): Track? = trackDao.byId(id)?.toTrack()
 
-    suspend fun setFavorite(id: Long, favorite: Boolean) = trackDao.setFavorite(id, favorite)
+    suspend fun setFavorite(id: Long, favorite: Boolean) {
+        trackDao.setFavorite(id, favorite)
+        refreshSmartPlaylists()
+    }
+
+    suspend fun setRating(id: Long, rating: Int) {
+        trackDao.setRating(id, rating.coerceIn(0, 5))
+        refreshSmartPlaylists()
+    }
+
+    /** One counted play: count, last-played time and listened time together. */
+    suspend fun recordPlay(id: Long, listenedMs: Long, atMs: Long = System.currentTimeMillis()) {
+        trackDao.recordPlay(id, atMs, listenedMs.coerceAtLeast(0L))
+        refreshSmartPlaylists()
+    }
+
+    /** Listened time that did not reach the play threshold still counts as time. */
+    suspend fun addListened(id: Long, listenedMs: Long) {
+        if (listenedMs > 0) trackDao.addListened(id, listenedMs)
+    }
 
     /**
      * Replace the MediaStore part of the library with a fresh scan. Favorites and
@@ -63,6 +88,10 @@ class LibraryRepository(private val db: NavoraDatabase) {
             } else {
                 track.copy(
                     isFavorite = old.isFavorite,
+                    rating = old.rating,
+                    playCount = old.playCount,
+                    lastPlayedAtMs = old.lastPlayedAtMs,
+                    totalListenedMs = old.totalListenedMs,
                     replayGainTrackDb = track.replayGainTrackDb ?: old.replayGainTrackDb,
                     replayGainAlbumDb = track.replayGainAlbumDb ?: old.replayGainAlbumDb,
                     replayGainTrackPeak = track.replayGainTrackPeak ?: old.replayGainTrackPeak,
@@ -84,7 +113,11 @@ class LibraryRepository(private val db: NavoraDatabase) {
                     .map { it.id }
                 missing.chunked(CHUNK).forEach { trackDao.deleteByIds(it) }
             }
+            // Auto-update: playlists and bookmarks never point at deleted tracks.
+            playlistDao.pruneOrphanTracks()
+            bookmarkDao.pruneOrphans()
         }
+        refreshSmartPlaylists()
     }
 
     suspend fun upsertExternal(track: Track) = trackDao.upsert(TrackEntity.from(track.sanitized()))
@@ -93,13 +126,67 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     fun observePlaylists(): Flow<List<Playlist>> =
         playlistDao.observePlaylists().map { list ->
-            list.map { Playlist(it.id, it.name, it.createdAtMs, it.trackCount) }
+            list.map { it.toPlaylist() }
         }.safeList("playlists")
 
-    suspend fun createPlaylist(name: String): Long =
-        playlistDao.insertPlaylist(PlaylistEntity(name = name, createdAtMs = System.currentTimeMillis()))
+    suspend fun createPlaylist(
+        name: String,
+        kind: PlaylistKind = PlaylistKind.MANUAL,
+        rules: SmartPlaylistRules? = null,
+        autoUpdate: Boolean = true,
+    ): Long {
+        val id = playlistDao.insertPlaylist(
+            PlaylistEntity(
+                name = name.trim().ifBlank { "Playlist" },
+                createdAtMs = System.currentTimeMillis(),
+                kind = kind.name,
+                autoUpdate = autoUpdate,
+                rules = if (kind == PlaylistKind.SMART) {
+                    SmartPlaylistEngine.encode(rules ?: SmartPlaylistRules())
+                } else {
+                    null
+                },
+            ),
+        )
+        if (kind == PlaylistKind.SMART) refreshSmartPlaylist(id)
+        return id
+    }
 
-    suspend fun renamePlaylist(id: Long, name: String) = playlistDao.rename(id, name)
+    suspend fun renamePlaylist(id: Long, name: String) =
+        playlistDao.rename(id, name.trim().ifBlank { "Playlist" })
+
+    /** Edit a smart playlist's name/rules/auto-update, then re-evaluate it. */
+    suspend fun updateSmartPlaylist(
+        id: Long,
+        name: String,
+        rules: SmartPlaylistRules,
+        autoUpdate: Boolean,
+    ) {
+        playlistDao.updatePlaylist(
+            id = id,
+            name = name.trim().ifBlank { "Playlist" },
+            kind = PlaylistKind.SMART.name,
+            autoUpdate = autoUpdate,
+            rules = SmartPlaylistEngine.encode(rules),
+        )
+        refreshSmartPlaylist(id)
+    }
+
+    suspend fun setPlaylistAutoUpdate(id: Long, autoUpdate: Boolean) {
+        val entity = playlistDao.playlistById(id) ?: return
+        playlistDao.updatePlaylist(id, entity.name, entity.kind, autoUpdate, entity.rules)
+        if (autoUpdate) refreshSmartPlaylist(id)
+    }
+
+    /** Manager action: an independent copy (smart copies stay smart). */
+    suspend fun duplicatePlaylist(id: Long, copyName: String): Long? {
+        val entity = playlistDao.playlistById(id) ?: return null
+        val newId = playlistDao.insertPlaylist(
+            entity.copy(id = 0, name = copyName, createdAtMs = System.currentTimeMillis()),
+        )
+        playlistDao.replaceTracks(newId, playlistDao.playlistTrackIds(id))
+        return newId
+    }
 
     suspend fun deletePlaylist(id: Long) {
         playlistDao.clearTracks(id)
@@ -110,13 +197,108 @@ class LibraryRepository(private val db: NavoraDatabase) {
         playlistDao.observePlaylistTracks(playlistId)
             .map { list -> list.map { it.toTrack() } }.safeList("playlist tracks")
 
+    suspend fun playlistTracksOnce(playlistId: Long): List<Track> {
+        val ids = playlistDao.playlistTrackIds(playlistId)
+        if (ids.isEmpty()) return emptyList()
+        val byId = ids.distinct().chunked(CHUNK)
+            .flatMap { trackDao.byIds(it) }.associateBy { it.id }
+        return ids.mapNotNull { byId[it]?.toTrack() }
+    }
+
     suspend fun setPlaylistTracks(playlistId: Long, trackIds: List<Long>) =
         playlistDao.replaceTracks(playlistId, trackIds)
 
     suspend fun addToPlaylist(playlistId: Long, trackIds: List<Long>) {
+        // Smart playlists own their contents; manual additions would be
+        // wiped by the next refresh, so they are refused here.
+        val entity = playlistDao.playlistById(playlistId)
+        if (entity?.kind == PlaylistKind.SMART.name) return
         val current = playlistDao.playlistTrackIds(playlistId)
         playlistDao.replaceTracks(playlistId, current + trackIds)
     }
+
+    /**
+     * Re-evaluate every auto-updating smart playlist against the current
+     * library. Called after scans, rating/favorite changes and counted
+     * plays, so a smart playlist is never stale. Failures log, never crash.
+     */
+    suspend fun refreshSmartPlaylists() {
+        runCatching {
+            val smart = playlistDao.smartPlaylists().filter { it.autoUpdate }
+            if (smart.isEmpty()) return
+            val library = trackDao.allOnce().map { it.toTrack() }
+            for (entity in smart) {
+                val rules = SmartPlaylistEngine.decode(entity.rules)
+                val ids = SmartPlaylistEngine.evaluate(library, rules).map { it.id }
+                if (ids != playlistDao.playlistTrackIds(entity.id)) {
+                    playlistDao.replaceTracks(entity.id, ids)
+                }
+            }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.e(TAG, "Smart playlist refresh failed", it)
+        }
+    }
+
+    /** Manual refresh of one smart playlist (also when auto-update is off). */
+    suspend fun refreshSmartPlaylist(playlistId: Long) {
+        runCatching {
+            val entity = playlistDao.playlistById(playlistId) ?: return
+            if (entity.kind != PlaylistKind.SMART.name) return
+            val library = trackDao.allOnce().map { it.toTrack() }
+            val rules = SmartPlaylistEngine.decode(entity.rules)
+            playlistDao.replaceTracks(
+                playlistId,
+                SmartPlaylistEngine.evaluate(library, rules).map { it.id },
+            )
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.e(TAG, "Smart playlist refresh failed", it)
+        }
+    }
+
+    // Bookmarks -------------------------------------------------------------
+
+    fun observeBookmarks(): Flow<List<Bookmark>> =
+        bookmarkDao.observeAll().map { list -> list.map { it.toBookmark() } }
+            .safeList("bookmarks")
+
+    fun observeBookmarksForTrack(trackId: Long): Flow<List<Bookmark>> =
+        bookmarkDao.observeForTrack(trackId).map { list -> list.map { it.toBookmark() } }
+            .safeList("track bookmarks")
+
+    suspend fun addBookmark(trackId: Long, positionMs: Long, label: String = ""): Long =
+        bookmarkDao.insert(
+            BookmarkEntity(
+                trackId = trackId,
+                positionMs = positionMs.coerceAtLeast(0L),
+                label = label.trim().take(120),
+                createdAtMs = System.currentTimeMillis(),
+                isAuto = false,
+            ),
+        )
+
+    /** The single automatic resume point of a track, refreshed in place. */
+    suspend fun saveAutoBookmark(trackId: Long, positionMs: Long) {
+        db.withTransaction {
+            bookmarkDao.deleteAuto(trackId)
+            bookmarkDao.insert(
+                BookmarkEntity(
+                    trackId = trackId,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                    createdAtMs = System.currentTimeMillis(),
+                    isAuto = true,
+                ),
+            )
+        }
+    }
+
+    suspend fun clearAutoBookmark(trackId: Long) = bookmarkDao.deleteAuto(trackId)
+
+    suspend fun autoBookmark(trackId: Long): Bookmark? =
+        bookmarkDao.autoForTrack(trackId)?.toBookmark()
+
+    suspend fun deleteBookmark(id: Long) = bookmarkDao.delete(id)
 
     // Persistent queue --------------------------------------------------------
 
@@ -127,6 +309,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
         positionMs: Long,
         shuffle: Boolean,
         repeat: String,
+        smartShuffle: Boolean = true,
     ) {
         if (tracks.isEmpty()) {
             queueDao.clear()
@@ -147,6 +330,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
                 positionMs = positionMs,
                 shuffle = shuffle,
                 repeat = repeat,
+                smartShuffle = smartShuffle,
             ),
         )
     }
@@ -168,6 +352,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
             positionMs = meta.positionMs,
             shuffle = meta.shuffle,
             repeat = meta.repeat,
+            smartShuffle = meta.smartShuffle,
         )
     }
 
@@ -203,8 +388,30 @@ class LibraryRepository(private val db: NavoraDatabase) {
 /** Drops non-finite ReplayGain values a hostile tag/scan could carry (NaN breaks DSP/UI). */
 private fun Track.sanitized(): Track = copy(
     durationMs = durationMs.coerceAtLeast(0L),
+    rating = rating.coerceIn(0, 5),
+    playCount = playCount.coerceAtLeast(0),
+    lastPlayedAtMs = lastPlayedAtMs.coerceAtLeast(0L),
+    totalListenedMs = totalListenedMs.coerceAtLeast(0L),
     replayGainTrackDb = replayGainTrackDb?.takeIf { it.isFinite() },
     replayGainAlbumDb = replayGainAlbumDb?.takeIf { it.isFinite() },
     replayGainTrackPeak = replayGainTrackPeak?.takeIf { it.isFinite() && it > 0f },
     replayGainAlbumPeak = replayGainAlbumPeak?.takeIf { it.isFinite() && it > 0f },
 )
+
+private fun PlaylistWithCount.toPlaylist(): Playlist {
+    val playlistKind = runCatching { PlaylistKind.valueOf(kind) }
+        .getOrDefault(PlaylistKind.MANUAL)
+    return Playlist(
+        id = id,
+        name = name,
+        createdAtMs = createdAtMs,
+        trackCount = trackCount,
+        kind = playlistKind,
+        autoUpdate = autoUpdate,
+        rules = if (playlistKind == PlaylistKind.SMART) {
+            SmartPlaylistEngine.decode(rules)
+        } else {
+            null
+        },
+    )
+}

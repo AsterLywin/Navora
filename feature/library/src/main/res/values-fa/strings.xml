@@ -25,4 +25,23 @@
         <item quantity="one">%d آهنگ</item>
         <item quantity="other">%d آهنگ</item>
     </plurals>
+    <string name="tab_genres">ژانرها</string>
+    <string name="tab_years">سال‌ها</string>
+    <string name="tab_folders">پوشه‌ها</string>
+    <string name="unknown_genre">ژانر نامشخص</string>
+    <string name="unknown_year">سال نامشخص</string>
+    <string name="root_folder">حافظه اصلی</string>
+    <string name="sort_year">سال</string>
+    <string name="sort_duration">مدت</string>
+    <string name="sort_rating">امتیاز</string>
+    <string name="sort_play_count">تعداد پخش</string>
+    <string name="sort_ascending">صعودی</string>
+    <string name="sort_descending">نزولی</string>
+    <string name="action_rate">امتیاز بده</string>
+    <string name="rate_track_title">به این آهنگ امتیاز بده</string>
+    <string name="clear_rating">حذف امتیاز</string>
+    <string name="track_stats">%1$d بار پخش · %2$s شنیده شده</string>
+    <string name="genre_empty">هنوز ژانری نیست</string>
+    <string name="year_empty">هنوز سالی نیست</string>
+    <string name="folder_empty">هنوز پوشه‌ای نیست</string>
 </resources>

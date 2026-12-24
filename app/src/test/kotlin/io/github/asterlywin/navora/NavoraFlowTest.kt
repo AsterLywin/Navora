@@ -129,6 +129,7 @@ private class FakePlaybackController(
             isPlaying = true,
             shuffle = queue.shuffle,
             repeat = queue.repeat,
+            smartShuffle = queue.smartShuffle,
         )
         runBlocking {
             repository.saveQueue(
@@ -138,6 +139,7 @@ private class FakePlaybackController(
                 positionMs = 0L,
                 shuffle = queue.shuffle,
                 repeat = queue.repeat.name,
+                smartShuffle = queue.smartShuffle,
             )
         }
     }
@@ -187,6 +189,10 @@ private class FakePlaybackController(
 
     override fun setShuffle(enabled: Boolean) {
         queue.setShuffle(enabled); publish()
+    }
+
+    override fun setSmartShuffle(enabled: Boolean) {
+        queue.setSmartShuffle(enabled); publish()
     }
 
     override fun setRepeat(mode: RepeatMode) {

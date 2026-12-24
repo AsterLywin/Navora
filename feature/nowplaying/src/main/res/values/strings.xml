@@ -17,4 +17,16 @@
     <string name="nowplaying_move_down">Move down</string>
     <string name="nowplaying_remove">Remove from queue</string>
     <string name="nowplaying_error">This file could not be played.</string>
+    <string name="action_rate">Rate</string>
+    <string name="rate_track_title">Rate this track</string>
+    <string name="clear_rating">Clear rating</string>
+    <string name="action_add_bookmark">Add bookmark here</string>
+    <string name="bookmark_added">Bookmark added at %1$s</string>
+    <string name="bookmarks_title">Bookmarks</string>
+    <string name="bookmarks_empty">No bookmarks for this track</string>
+    <string name="bookmark_auto">Resume point</string>
+    <string name="bookmark_delete">Delete bookmark</string>
+    <string name="smart_shuffle">Smart shuffle</string>
+    <string name="smart_shuffle_desc">Avoid the same artist back to back</string>
+    <string name="track_stats">%1$d plays · %2$s listened</string>
 </resources>

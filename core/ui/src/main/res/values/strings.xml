@@ -2,4 +2,8 @@
 <resources>
     <string name="core_ui_favorite">Favorite</string>
     <string name="core_ui_more">More options</string>
+    <string name="rating_stars">%1$d of 5 stars</string>
+    <string name="plays_count">%1$d plays</string>
+    <string name="last_played">Last played %1$s</string>
+    <string name="never_played">Never played</string>
 </resources>

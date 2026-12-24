@@ -25,4 +25,23 @@
         <item quantity="one">%d track</item>
         <item quantity="other">%d tracks</item>
     </plurals>
+    <string name="tab_genres">Genres</string>
+    <string name="tab_years">Years</string>
+    <string name="tab_folders">Folders</string>
+    <string name="unknown_genre">Unknown genre</string>
+    <string name="unknown_year">Unknown year</string>
+    <string name="root_folder">Main storage</string>
+    <string name="sort_year">Year</string>
+    <string name="sort_duration">Duration</string>
+    <string name="sort_rating">Rating</string>
+    <string name="sort_play_count">Play count</string>
+    <string name="sort_ascending">Ascending</string>
+    <string name="sort_descending">Descending</string>
+    <string name="action_rate">Rate</string>
+    <string name="rate_track_title">Rate this track</string>
+    <string name="clear_rating">Clear rating</string>
+    <string name="track_stats">%1$d plays · %2$s listened</string>
+    <string name="genre_empty">No genres yet</string>
+    <string name="year_empty">No years yet</string>
+    <string name="folder_empty">No folders yet</string>
 </resources>

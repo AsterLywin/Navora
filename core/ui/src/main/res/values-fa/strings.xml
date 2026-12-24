@@ -2,4 +2,8 @@
 <resources>
     <string name="core_ui_favorite">علاقه‌مندی</string>
     <string name="core_ui_more">گزینه‌های بیشتر</string>
+    <string name="rating_stars">%1$d از ۵ ستاره</string>
+    <string name="plays_count">%1$d بار پخش</string>
+    <string name="last_played">آخرین پخش %1$s</string>
+    <string name="never_played">هنوز پخش نشده</string>
 </resources>

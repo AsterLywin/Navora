@@ -12,20 +12,23 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 1 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Phase 2 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
 
-- Library from MediaStore: songs / albums / artists / favorites, full-text search,
-  sorting, folder include/exclude
+- Library from MediaStore: songs / albums / artists / genres / years / folders /
+  favorites, full-text search, eight sort orders with direction, folder
+  include/exclude, star rating and play statistics
 - Background playback with MediaSession (notification, headset, Bluetooth),
   gapless, separate persistent queue with resume, shuffle with original-order
   restore, repeat, sleep timer
-- Playlists: create / rename / delete / reorder, m3u import
+- Playlists: create / rename / delete / reorder / duplicate, rule-based smart
+  playlists with auto-update, m3u/xspf import and export, resume bookmarks
+  (automatic for long tracks, manual anywhere), anti-repeat smart shuffle
 - 10-band equalizer with presets, ReplayGain (track/album, preamp, clipping
   prevention) from file tags
 - Dark/light themes with accent colors, Persian/English with correct RTL
 - Open audio files from a file manager
 
-Coming in later phases: full library and smart playlists, 20-band EQ and complete
+Coming in later phases: 20-band EQ and complete
 DSP, file browser/SAF, tag editing and lyrics, widget/Tile/Android Auto, radio and
 network sources (SMB/WebDAV/FTP), online lyrics, installable themes, and a Windows
 version on the shared Kotlin core.
@@ -71,19 +74,22 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۱ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+فاز ۲ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
 
-- کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/علاقه‌مندی، جستجوی تمام‌متن،
-  مرتب‌سازی، انتخاب پوشه‌های موسیقی
+- کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
+  جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
+  و آمار پخش
 - پخش پس‌زمینه با MediaSession (اعلان، هدست، بلوتوث)، گپ‌لس، صف جدا و ماندگار
   با ازسرگیری، شافل با برگرداندن ترتیب اصلی، تکرار، تایمر خواب
-- پلی‌لیست: ساخت/تغییر نام/حذف/جابه‌جایی، وارد کردن m3u
+- پلی‌لیست: ساخت/تغییر نام/حذف/جابه‌جایی/کپی، پلی‌لیست هوشمند قاعده‌محور با
+  به‌روزرسانی خودکار، وارد و صادر کردن m3u/xspf، بوک‌مارک ادامه پخش (خودکار برای
+  آهنگ‌های بلند، دستی در هر نقطه)، شافل هوشمند ضدتکرار
 - اکولایزر ۱۰ بانده با پریست، ReplayGain (آهنگ/آلبوم، پری‌امپ، جلوگیری از کلیپ)
   از روی تگ فایل
 - تم تیره/روشن با رنگ تأکیدی، فارسی/انگلیسی با RTL درست
 - باز کردن فایل صوتی از فایل‌منیجر
 
-فازهای بعد: کتابخانه و پلی‌لیست هوشمند کامل، اکولایزر ۲۰ بانده و DSP کامل،
+فازهای بعد: اکولایزر ۲۰ بانده و DSP کامل،
 مرورگر فایل و SAF، ویرایش تگ و متن آهنگ، ویجت و Tile و Android Auto، رادیو و
 منابع شبکه، متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
 

@@ -23,4 +23,12 @@
     <string name="settings_about_version">Navora %s</string>
     <string name="settings_about_license">آزاد و اوپن‌سورس با لایسنس GPL-3.0.</string>
     <string name="settings_about_credits">ساخته‌شده با Media3. طراحی اکولایزر اقتباس از Podium ‏(GPL-3.0).</string>
+    <string name="section_playlists">پلی‌لیست‌ها و صف</string>
+    <string name="auto_bookmark">بوک‌مارک خودکار ادامه پخش</string>
+    <string name="auto_bookmark_desc">جای توقف آهنگ‌های بلند یادش بماند</string>
+    <string name="smart_auto_update">به‌روزرسانی خودکار پلی‌لیست هوشمند</string>
+    <string name="smart_auto_update_desc">پیش‌فرض پلی‌لیست‌های هوشمند جدید</string>
+    <string name="smart_shuffle">شافل هوشمند</string>
+    <string name="smart_shuffle_desc">خواننده یکسان پشت سر هم نیاید</string>
+    <string name="library_default_sort">مرتب‌سازی پیش‌فرض</string>
 </resources>
