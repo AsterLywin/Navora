@@ -118,6 +118,8 @@ class PlaybackService : MediaLibraryService() {
     private var reconnectAttempt: Int = 0
     private var reconnectJob: Job? = null
     private var sleepEndsAtMs: Long? = null
+    private var abRepeatStartMs: Long? = null
+    private var abRepeatEndMs: Long? = null
     private var restored = false
 
     // Phase 2 statistics: listened time accumulates per media item while
@@ -250,6 +252,14 @@ class PlaybackService : MediaLibraryService() {
                         listenedMsForItem += (now - lastTickAtMs).coerceIn(0L, 2_000L)
                     }
                     lastTickAtMs = now
+                    // A-B part repeat: loop back to A once B is reached.
+                    val abStart = abRepeatStartMs
+                    val abEnd = abRepeatEndMs
+                    if (player.isPlaying && abStart != null && abEnd != null &&
+                        abEnd > abStart && player.currentPosition >= abEnd
+                    ) {
+                        player.seekTo(abStart)
+                    }
                     publishState()
                     ticks++
                     if (player.isPlaying && ticks % 10 == 0) {
@@ -595,6 +605,29 @@ class PlaybackService : MediaLibraryService() {
         publishState()
     }
 
+    /** A-B part repeat cycle: set A -> set B -> clear (audit W3). */
+    fun cycleAbRepeat() {
+        val position = player.currentPosition.coerceAtLeast(0L)
+        when {
+            abRepeatStartMs == null -> {
+                abRepeatStartMs = position
+                abRepeatEndMs = null
+            }
+            abRepeatEndMs == null -> {
+                if (position > (abRepeatStartMs ?: 0L) + 500L) {
+                    abRepeatEndMs = position
+                } else {
+                    abRepeatStartMs = position
+                }
+            }
+            else -> {
+                abRepeatStartMs = null
+                abRepeatEndMs = null
+            }
+        }
+        publishState()
+    }
+
     fun stopPlayback() {
         reconnectJob?.cancel()
         reconnecting = false
@@ -872,6 +905,8 @@ class PlaybackService : MediaLibraryService() {
             repeat = queueManager.repeat,
             smartShuffle = queueManager.smartShuffle,
             sleepTimerEndsAtMs = sleepEndsAtMs,
+            abRepeatStartMs = abRepeatStartMs,
+            abRepeatEndMs = abRepeatEndMs,
             errorMessage = error,
             streamTitle = streamTitle,
             reconnecting = reconnecting,
@@ -914,6 +949,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            abRepeatStartMs = null
+            abRepeatEndMs = null
             streamTitle = null
             reconnectAttempt = 0
             reconnecting = false

@@ -8,10 +8,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -29,8 +34,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QueueMusic
-import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -47,7 +50,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -67,6 +69,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
@@ -81,7 +84,7 @@ import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
-import io.github.asterlywin.navora.core.ui.SharpSlider
+import io.github.asterlywin.navora.core.ui.WaveformSeekBar
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
 import io.github.asterlywin.navora.core.ui.TrackListMode
@@ -123,11 +126,14 @@ fun NowPlayingScreen(
     /** Highlight the active line word by word. */
     wordByWordLyrics: Boolean = true,
     trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
+    /** Playback speed (settings-owned; W3 speed row cycles presets). */
+    speed: Float = 1f,
+    onSpeedChange: (Float) -> Unit = {},
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
     var queueOpen by remember { mutableStateOf(false) }
-    var lyricsOpen by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(NowPlayingTab.INFO) }
     var bookmarksOpen by remember { mutableStateOf(false) }
     var sleepMenuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -154,322 +160,508 @@ fun NowPlayingScreen(
 
     Box(modifier.fillMaxSize()) {
         ShadowShards(Modifier.fillMaxSize())
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Artwork(
-            artworkUri = track.artworkUri,
-            contentDescription = track.album,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .padding(horizontal = 16.dp),
-            placeholder = ArtworkPlaceholder.MaskDisc,
-        )
-        Spacer(Modifier.size(24.dp))
-        Text(
-            text = track.title,
-            style = MaterialTheme.typography.headlineSmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-        )
-        // Live radio title (ICY) and reconnect state, phase 6.
-        state.streamTitle?.takeIf { it.isNotBlank() }?.let { liveTitle ->
-            Text(
-                text = liveTitle,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-        }
-        if (state.reconnecting) {
-            Text(
-                text = stringResource(R.string.nowplaying_reconnecting),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                textAlign = TextAlign.Center,
-            )
-        }
-        val subtitle = listOf(track.artistDisplay, track.album)
-            .filter { it.isNotBlank() }.joinToString(" • ")
-        if (subtitle.isNotEmpty()) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-        }
-        Spacer(Modifier.size(8.dp))
-        RatingStars(
-            rating = track.rating,
-            onRate = { stars ->
-                scope.launch {
-                    runCatching { repository?.setRating(track.id, stars) }
-                }
-            },
-        )
-        if (track.playCount > 0 || track.totalListenedMs > 0) {
-            Text(
-                text = stringResource(
-                    R.string.track_stats,
-                    track.playCount,
-                    formatDuration(track.totalListenedMs),
-                ),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.size(8.dp))
-        CrackDivider(Modifier.fillMaxWidth(0.7f))
-        Spacer(Modifier.size(8.dp))
-
-        val duration = state.durationMs.coerceAtLeast(1L)
-        val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
-        SharpSlider(
-            value = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
-            onValueChange = { scrubbing = it },
-            onValueChangeFinished = {
-                scrubbing?.let { controller.seekTo((it * duration).toLong()) }
-                scrubbing = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                formatDuration(shownPosition),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-            )
-            Text(
-                formatDuration(state.durationMs),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-            )
-        }
-        Spacer(Modifier.size(8.dp))
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            IconButton(onClick = { controller.setShuffle(!state.shuffle) }) {
-                Icon(
-                    Icons.Filled.Shuffle,
-                    contentDescription = stringResource(R.string.nowplaying_shuffle),
-                    tint = if (state.shuffle) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-            IconButton(onClick = { controller.previous() }) {
-                Icon(
-                    Icons.Filled.SkipPrevious,
-                    contentDescription = stringResource(R.string.nowplaying_previous),
-                    modifier = Modifier.size(36.dp),
-                )
-            }
-            Box(
-                Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(NavoraIdentity.Background)
-                    .border(
-                        width = 2.dp,
-                        color = if (state.isPlaying) {
-                            NavoraIdentity.LiveRed
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                        shape = CircleShape,
-                    )
-                    .clickable { controller.togglePlayPause() },
-                contentAlignment = Alignment.Center,
+            // Top action row (audit §4.1: 47.3dp buttons — favorite /
+            // equalizer / sleep timer; bookmark + file info kept beside).
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = stringResource(
-                        if (state.isPlaying) R.string.nowplaying_pause else R.string.nowplaying_play,
-                    ),
-                    tint = NavoraIdentity.TextPrimary,
-                    modifier = Modifier.size(40.dp),
-                )
-            }
-            IconButton(onClick = { controller.next() }) {
-                Icon(
-                    Icons.Filled.SkipNext,
-                    contentDescription = stringResource(R.string.nowplaying_next),
-                    modifier = Modifier.size(36.dp),
-                )
-            }
-            IconButton(
-                onClick = {
-                    controller.setRepeat(
-                        when (state.repeat) {
-                            RepeatMode.OFF -> RepeatMode.ALL
-                            RepeatMode.ALL -> RepeatMode.ONE
-                            RepeatMode.ONE -> RepeatMode.OFF
-                        },
-                    )
-                },
-            ) {
-                Icon(
-                    if (state.repeat == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                    contentDescription = stringResource(R.string.nowplaying_repeat),
-                    tint = if (state.repeat != RepeatMode.OFF) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-        }
-        Spacer(Modifier.size(16.dp))
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { onToggleFavorite(track) }) {
-                Icon(
-                    if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = stringResource(R.string.nowplaying_favorite),
-                    tint = if (track.isFavorite) {
-                        NavoraIdentity.LiveRed
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-            Box {
-                IconButton(onClick = { sleepMenuOpen = true }) {
+                IconButton(
+                    onClick = { onToggleFavorite(track) },
+                    modifier = Modifier.size(47.3.dp),
+                ) {
                     Icon(
-                        Icons.Filled.Snooze,
-                        contentDescription = stringResource(R.string.nowplaying_sleep_timer),
-                        tint = if (state.sleepTimerEndsAtMs != null) {
-                            MaterialTheme.colorScheme.primary
+                        if (track.isFavorite) Icons.Filled.Favorite
+                        else Icons.Filled.FavoriteBorder,
+                        contentDescription = stringResource(R.string.nowplaying_favorite),
+                        tint = if (track.isFavorite) {
+                            NavoraIdentity.LiveRed
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
                 }
-                DropdownMenu(expanded = sleepMenuOpen, onDismissRequest = { sleepMenuOpen = false }) {
-                    listOf(0, 5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (minutes == 0) {
-                                        stringResource(R.string.nowplaying_sleep_off)
-                                    } else {
-                                        stringResource(R.string.nowplaying_sleep_minutes, minutes)
-                                    },
-                                )
+                IconButton(onClick = onOpenEqualizer, modifier = Modifier.size(47.3.dp)) {
+                    Icon(
+                        Icons.Filled.Equalizer,
+                        contentDescription = stringResource(R.string.nowplaying_equalizer),
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { sleepMenuOpen = true },
+                        modifier = Modifier.size(47.3.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Snooze,
+                            contentDescription = stringResource(
+                                R.string.nowplaying_sleep_timer,
+                            ),
+                            tint = if (state.sleepTimerEndsAtMs != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            onClick = {
-                                controller.setSleepTimer(minutes)
-                                sleepMenuOpen = false
-                            },
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = sleepMenuOpen,
+                        onDismissRequest = { sleepMenuOpen = false },
+                    ) {
+                        listOf(0, 5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (minutes == 0) {
+                                            stringResource(R.string.nowplaying_sleep_off)
+                                        } else {
+                                            stringResource(
+                                                R.string.nowplaying_sleep_minutes, minutes,
+                                            )
+                                        },
+                                    )
+                                },
+                                onClick = {
+                                    controller.setSleepTimer(minutes)
+                                    sleepMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = {
+                        val position = state.positionMs
+                        scope.launch {
+                            runCatching { repository?.addBookmark(track.id, position) }
+                                .onSuccess {
+                                    snackbar.showSnackbar(
+                                        bookmarkAddedMessage.format(
+                                            formatDuration(position),
+                                        ),
+                                    )
+                                }
+                        }
+                    },
+                    modifier = Modifier.size(47.3.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.BookmarkAdd,
+                        contentDescription = stringResource(R.string.action_add_bookmark),
+                    )
+                }
+                IconButton(
+                    onClick = { bookmarksOpen = true },
+                    modifier = Modifier.size(47.3.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Bookmark,
+                        contentDescription = stringResource(R.string.bookmarks_title),
+                    )
+                }
+                if (onOpenFileInfo != null) {
+                    IconButton(
+                        onClick = { onOpenFileInfo(track) },
+                        modifier = Modifier.size(47.3.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Info,
+                            contentDescription = stringResource(
+                                R.string.nowplaying_file_info,
+                            ),
                         )
                     }
                 }
             }
-            IconButton(onClick = {
-                val position = state.positionMs
-                scope.launch {
-                    runCatching { repository?.addBookmark(track.id, position) }
-                        .onSuccess {
-                            snackbar.showSnackbar(
-                                bookmarkAddedMessage.format(formatDuration(position)),
-                            )
-                        }
-                }
-            }) {
-                Icon(
-                    Icons.Filled.BookmarkAdd,
-                    contentDescription = stringResource(R.string.action_add_bookmark),
-                )
-            }
-            IconButton(onClick = { bookmarksOpen = true }) {
-                Icon(
-                    Icons.Filled.Bookmark,
-                    contentDescription = stringResource(R.string.bookmarks_title),
-                )
-            }
-            if (showLyrics && lyricsLoader != null) {
-                IconButton(onClick = { lyricsOpen = true }) {
-                    Icon(
-                        Icons.Filled.Lyrics,
-                        contentDescription = stringResource(R.string.nowplaying_lyrics),
-                    )
-                }
-            }
-            if (onOpenFileInfo != null) {
-                IconButton(onClick = { onOpenFileInfo(track) }) {
-                    Icon(
-                        Icons.Filled.Info,
-                        contentDescription = stringResource(R.string.nowplaying_file_info),
-                    )
-                }
-            }
-            IconButton(onClick = onOpenEqualizer) {
-                Icon(
-                    Icons.Filled.Equalizer,
-                    contentDescription = stringResource(R.string.nowplaying_equalizer),
-                )
-            }
-            IconButton(onClick = { queueOpen = true }) {
-                Icon(
-                    Icons.Filled.QueueMusic,
-                    contentDescription = stringResource(R.string.nowplaying_queue),
-                )
-            }
-        }
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.smart_shuffle),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = stringResource(R.string.smart_shuffle_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = state.smartShuffle,
-                onCheckedChange = { enabled ->
-                    controller.setSmartShuffle(enabled)
-                    onSmartShuffleChanged(enabled)
-                },
+            // Square cover, sharp identity border (audit: stretched square).
+            Artwork(
+                artworkUri = track.artworkUri,
+                contentDescription = track.album,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 21.3.dp)
+                    .aspectRatio(1f)
+                    .border(1.dp, MaterialTheme.colorScheme.outline),
+                placeholder = ArtworkPlaceholder.MaskDisc,
             )
-        }
-        SnackbarHost(snackbar)
-
-        if (state.errorMessage != null) {
             Spacer(Modifier.size(12.dp))
-            Text(
-                text = stringResource(R.string.nowplaying_error),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
+
+            // LYRICS / INFO tabs (audit §4.1: 66.7x25.3dp, 13.3sp bold,
+            // INFO is the default page).
+            val lyricsAvailable = showLyrics && lyricsLoader != null
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (lyricsAvailable) {
+                    TrackInfoTab(
+                        text = stringResource(R.string.nowplaying_tab_lyrics),
+                        selected = tab == NowPlayingTab.LYRICS,
+                        onClick = { tab = NowPlayingTab.LYRICS },
+                    )
+                }
+                TrackInfoTab(
+                    text = stringResource(R.string.nowplaying_tab_info),
+                    selected = tab == NowPlayingTab.INFO || !lyricsAvailable,
+                    onClick = { tab = NowPlayingTab.INFO },
+                )
+            }
+            CrackDivider(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+
+            if (tab == NowPlayingTab.LYRICS && lyricsAvailable) {
+                LyricsContent(
+                    track = track,
+                    positionMs = state.positionMs,
+                    loader = lyricsLoader!!,
+                    onSeek = { controller.seekTo(it) },
+                    onlineFetcher = onlineLyricsFetcher,
+                    onlineAccept = onlineLyricsAccept,
+                    onlineAuto = onlineLyricsAuto,
+                    wordByWord = wordByWordLyrics,
+                )
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = track.title,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.basicMarquee(),
+                    )
+                    state.streamTitle?.takeIf { it.isNotBlank() }?.let { liveTitle ->
+                        Text(
+                            text = liveTitle,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (state.reconnecting) {
+                        Text(
+                            text = stringResource(R.string.nowplaying_reconnecting),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (track.artistDisplay.isNotBlank()) {
+                        Text(
+                            text = track.artistDisplay,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (track.album.isNotBlank()) {
+                        Text(
+                            text = track.album,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Spacer(Modifier.size(4.dp))
+                    RatingStars(
+                        rating = track.rating,
+                        onRate = { stars ->
+                            scope.launch {
+                                runCatching { repository?.setRating(track.id, stars) }
+                            }
+                        },
+                    )
+                    if (track.playCount > 0 || track.totalListenedMs > 0) {
+                        Text(
+                            text = stringResource(
+                                R.string.track_stats,
+                                track.playCount,
+                                formatDuration(track.totalListenedMs),
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Waveform seekbar (audit §4.1: 53.3dp, 21.3dp side margins).
+            val duration = state.durationMs.coerceAtLeast(1L)
+            val shownPosition = scrubbing?.let { (it * duration).toLong() }
+                ?: state.positionMs
+            WaveformSeekBar(
+                fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
+                seed = track.id,
+                contentDescription = stringResource(R.string.nowplaying_seek),
+                onSeekFraction = { fraction ->
+                    scrubbing = fraction
+                    controller.seekTo((fraction * duration).toLong())
+                    scrubbing = null
+                },
+                abStartFraction = state.abRepeatStartMs?.let {
+                    it.toFloat() / duration
+                },
+                abEndFraction = state.abRepeatEndMs?.let { it.toFloat() / duration },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 21.3.dp)
+                    .height(53.3.dp),
             )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 21.3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    formatDuration(shownPosition),
+                    fontSize = 12.7.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
+                    formatDuration(state.durationMs),
+                    fontSize = 12.7.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            if (state.errorMessage != null) {
+                Text(
+                    text = stringResource(R.string.nowplaying_error),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // Bottom bar (audit §4.1: 122.7dp, two rows).
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline)
+                    .padding(horizontal = 10.7.dp, vertical = 10.7.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().height(66.7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { controller.setShuffle(!state.shuffle) },
+                        modifier = Modifier.size(53.3.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Shuffle,
+                            contentDescription = stringResource(
+                                R.string.nowplaying_shuffle,
+                            ),
+                            tint = if (state.shuffle) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    IconButton(
+                        onClick = { controller.previous() },
+                        modifier = Modifier.size(53.3.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = stringResource(
+                                R.string.nowplaying_previous,
+                            ),
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(66.7.dp)
+                            .clip(CircleShape)
+                            .background(NavoraIdentity.Background)
+                            .border(
+                                width = 2.dp,
+                                color = if (state.isPlaying) {
+                                    NavoraIdentity.LiveRed
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                shape = CircleShape,
+                            )
+                            .clickable { controller.togglePlayPause() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (state.isPlaying) Icons.Filled.Pause
+                            else Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(
+                                if (state.isPlaying) R.string.nowplaying_pause
+                                else R.string.nowplaying_play,
+                            ),
+                            tint = NavoraIdentity.TextPrimary,
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { controller.next() },
+                        modifier = Modifier.size(53.3.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = stringResource(R.string.nowplaying_next),
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            controller.setRepeat(
+                                when (state.repeat) {
+                                    RepeatMode.OFF -> RepeatMode.ALL
+                                    RepeatMode.ALL -> RepeatMode.ONE
+                                    RepeatMode.ONE -> RepeatMode.OFF
+                                },
+                            )
+                        },
+                        modifier = Modifier.size(53.3.dp),
+                    ) {
+                        Icon(
+                            if (state.repeat == RepeatMode.ONE) Icons.Filled.RepeatOne
+                            else Icons.Filled.Repeat,
+                            contentDescription = stringResource(
+                                R.string.nowplaying_repeat,
+                            ),
+                            tint = if (state.repeat != RepeatMode.OFF) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
+                // Second row (audit): speed / queue info / A-B.
+                Row(
+                    Modifier.fillMaxWidth().height(42.7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "%.2f×".format(speed),
+                        fontSize = 12.7.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (speed != 1f) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .clickable(
+                                onClickLabel = stringResource(R.string.nowplaying_speed),
+                            ) {
+                                val presets = listOf(
+                                    0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f,
+                                )
+                                val next = presets.firstOrNull { it > speed + 0.01f }
+                                    ?: presets.first()
+                                onSpeedChange(next)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.nowplaying_queue_position,
+                            state.currentIndex + 1,
+                            state.queue.size,
+                        ),
+                        fontSize = 12.7.sp,
+                        fontFamily = FontFamily.Monospace,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(
+                                onClickLabel = stringResource(R.string.nowplaying_queue),
+                            ) { queueOpen = true }
+                            .padding(vertical = 8.dp),
+                    )
+                    Text(
+                        text = when {
+                            state.abRepeatEndMs != null -> "A-B"
+                            state.abRepeatStartMs != null ->
+                                stringResource(R.string.nowplaying_ab_set_a)
+                            else -> "A-B"
+                        },
+                        fontSize = 12.7.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = if (state.abRepeatStartMs != null) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.Normal
+                        },
+                        color = if (state.abRepeatStartMs != null) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .clickable(
+                                onClickLabel = stringResource(
+                                    R.string.nowplaying_ab_repeat,
+                                ),
+                            ) { controller.cycleAbRepeat() }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                // Smart shuffle as a toggle chip — no settings switch on
+                // this screen (audit G7).
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.smart_shuffle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.smartShuffle) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .border(
+                                1.dp,
+                                if (state.smartShuffle) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                            )
+                            .clickable {
+                                val enabled = !state.smartShuffle
+                                controller.setSmartShuffle(enabled)
+                                onSmartShuffleChanged(enabled)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            SnackbarHost(snackbar)
         }
-    }
     }
 
     if (bookmarksOpen && repository != null) {
@@ -537,20 +729,6 @@ fun NowPlayingScreen(
             }
             Spacer(Modifier.size(24.dp))
         }
-    }
-
-    if (lyricsOpen && lyricsLoader != null) {
-        LyricsSheet(
-            track = track,
-            positionMs = state.positionMs,
-            loader = lyricsLoader,
-            onSeek = { controller.seekTo(it) },
-            onDismiss = { lyricsOpen = false },
-            onlineFetcher = onlineLyricsFetcher,
-            onlineAccept = onlineLyricsAccept,
-            onlineAuto = onlineLyricsAuto,
-            wordByWord = wordByWordLyrics,
-        )
     }
 
     if (queueOpen) {
@@ -730,14 +908,51 @@ fun NowPlayingScreen(
 }
 
 
+
+private enum class NowPlayingTab { LYRICS, INFO }
+
+/** LYRICS/INFO tab at audit size 66.7x25.3dp, 13.3sp bold (§4.1). */
+@Composable
+private fun TrackInfoTab(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .width(66.7.dp)
+            .height(25.3.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = text,
+                fontSize = 13.3.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+            )
+            Box(
+                Modifier
+                    .width(66.7.dp)
+                    .height(2.dp)
+                    .background(
+                        if (selected) NavoraIdentity.LiveRed
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                    ),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LyricsSheet(
+private fun LyricsContent(
     track: Track,
     positionMs: Long,
     loader: suspend (Track) -> LyricsDocument?,
     onSeek: (Long) -> Unit,
-    onDismiss: () -> Unit,
     onlineFetcher: (suspend (Track) -> OnlineLyricsResult)? = null,
     onlineAccept: (suspend (Track, OnlineLyricsCandidate) -> OnlineLyricsResult)? = null,
     onlineAuto: Boolean = false,
@@ -799,12 +1014,7 @@ private fun LyricsSheet(
             fetchOnline()
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Text(
-            text = stringResource(R.string.nowplaying_lyrics),
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+    Column(Modifier.fillMaxWidth()) {
         val doc = document
         when {
             !loaded -> Box(
@@ -873,7 +1083,7 @@ private fun LyricsSheet(
                 }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 420.dp),
                 ) {
                     itemsIndexed(doc.lines, key = { index, line -> "$index-${line.timeMs}" }) {
                         index, line ->
@@ -981,7 +1191,6 @@ private fun LyricsSheet(
                 }
             }
         }
-        Spacer(Modifier.size(24.dp))
     }
 }
 

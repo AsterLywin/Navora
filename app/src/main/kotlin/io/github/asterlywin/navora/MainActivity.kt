@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,8 +72,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -91,6 +97,8 @@ import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
+import io.github.asterlywin.navora.core.ui.LinearSeekBar
+import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.feature.dsp.DspScreen
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryViewModel
@@ -762,8 +770,12 @@ private fun NavoraApp(
             Column {
                 if (!nowPlayingOpen && playback.currentTrack != null) {
                     MiniPlayer(
-                        container = container,
+                        playback = playback,
                         onOpen = { nowPlayingOpen = true },
+                        onTogglePlayPause = { container.controller.togglePlayPause() },
+                        onPrevious = { container.controller.previous() },
+                        onNext = { container.controller.next() },
+                        onSeek = { container.controller.seekTo(it) },
                     )
                     CrackDivider()
                 }
@@ -1068,6 +1080,10 @@ private fun NavoraApp(
                     onlineLyricsAuto = settings.onlineLyricsAuto,
                     trackActions = trackActions,
                     wordByWordLyrics = settings.wordByWordLyrics,
+                    speed = settings.speed,
+                    onSpeedChange = { newSpeed ->
+                        container.settingsStore.update { it.copy(speed = newSpeed) }
+                    },
                     )
                         }
                     }
@@ -1176,60 +1192,110 @@ private fun NavoraApp(
     }
 }
 
+/**
+ * Mini-player at audit density (§4.2): linear seek 13.3dp full width above a
+ * 64dp bar — cover 50dp, title 14.7sp, artist+album 10.7sp, prev/next 32dp,
+ * play 37.3dp. Tapping the text area opens the now-playing layer.
+ */
 @Composable
-private fun MiniPlayer(container: AppContainer, onOpen: () -> Unit) {
-    val playback by container.controller.state.collectAsStateWithLifecycle()
+internal fun MiniPlayer(
+    playback: io.github.asterlywin.navora.player.api.PlaybackState,
+    onOpen: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+) {
     val track = playback.currentTrack ?: return
-    Column {
-        if (playback.isPlaying) {
-            Box(
+    val seekLabel = stringResource(R.string.mini_seek)
+    val duration = playback.durationMs.coerceAtLeast(1L)
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    val shownPosition = scrubbing?.let { (it * duration).toLong() }
+        ?: playback.positionMs
+    Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+        LinearSeekBar(
+            fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
+            contentDescription = seekLabel,
+            onSeekFraction = { fraction ->
+                scrubbing = fraction
+                onSeek((fraction * duration).toLong())
+                scrubbing = null
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(13.3.dp),
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(horizontal = 5.3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Artwork(track.artworkUri, null, Modifier.size(50.dp))
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .size(height = 2.dp, width = 0.dp)
-                    .background(NavoraIdentity.LiveRed),
-            )
-        }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Artwork(track.artworkUri, null, Modifier.size(44.dp))
-        Spacer(Modifier.size(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (track.artistDisplay.isNotBlank()) {
+                    .weight(1f)
+                    .clickable(onClick = onOpen)
+                    .padding(horizontal = 10.dp),
+            ) {
                 Text(
-                    text = track.artistDisplay,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = track.title,
+                    fontSize = 14.7.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val subtitle = listOf(track.artistDisplay, track.album)
+                    .filter { it.isNotBlank() }.joinToString(" • ")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 10.7.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "${formatDuration(shownPosition)} / " +
+                        formatDuration(playback.durationMs),
+                    fontSize = 10.7.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            IconButton(onClick = onPrevious, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Filled.SkipPrevious,
+                    contentDescription = stringResource(R.string.mini_previous),
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(37.3.dp)) {
+                Icon(
+                    if (playback.isPlaying) Icons.Filled.Pause
+                    else Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(
+                        if (playback.isPlaying) R.string.mini_pause
+                        else R.string.mini_play,
+                    ),
+                    tint = if (playback.isPlaying) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Filled.SkipNext,
+                    contentDescription = stringResource(R.string.mini_next),
+                    modifier = Modifier.size(24.dp),
+                )
             }
         }
-        IconButton(onClick = { container.controller.togglePlayPause() }) {
-            Icon(
-                if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = stringResource(
-                    if (playback.isPlaying) R.string.mini_pause else R.string.mini_play,
-                ),
-            )
-        }
-        IconButton(onClick = { container.controller.next() }) {
-            Icon(
-                Icons.Filled.SkipNext,
-                contentDescription = stringResource(R.string.mini_next),
-            )
-        }
-    }
     }
 }
 

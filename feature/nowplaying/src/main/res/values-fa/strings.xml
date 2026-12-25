@@ -44,4 +44,11 @@
   <string name="lyrics_online_server">سرویس متن الان در دسترس نیست.</string>
   <string name="lyrics_online_bad">سرویس متن پاسخ خوانایی نفرستاد.</string>
     <string name="queue_save_playlist">ذخیره صف به‌عنوان لیست پخش</string>
+  <string name="nowplaying_tab_info">اطلاعات</string>
+  <string name="nowplaying_tab_lyrics">متن آهنگ</string>
+  <string name="nowplaying_ab_repeat">تکرار A-B</string>
+  <string name="nowplaying_ab_set_a">A ثبت شد</string>
+  <string name="nowplaying_queue_position">%1$d / %2$d</string>
+  <string name="nowplaying_speed">سرعت پخش</string>
+  <string name="nowplaying_seek">جابه‌جایی در آهنگ</string>
 </resources>

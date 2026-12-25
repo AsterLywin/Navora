@@ -20,6 +20,9 @@ data class PlaybackState(
     /** Anti-repeat shuffle preference (applies when shuffle is on). */
     val smartShuffle: Boolean = true,
     val sleepTimerEndsAtMs: Long? = null,
+    /** A-B part repeat points (W3, AIMP partRepeat); null = not set. */
+    val abRepeatStartMs: Long? = null,
+    val abRepeatEndMs: Long? = null,
     val errorMessage: String? = null,
     /** Live ICY stream title (radio), null for files. */
     val streamTitle: String? = null,
@@ -81,6 +84,9 @@ interface PlaybackController {
 
     /** Sleep timer: pause after [minutes]; 0 cancels. */
     fun setSleepTimer(minutes: Int)
+
+    /** A-B part repeat cycle: set A at position -> set B -> clear (W3). */
+    fun cycleAbRepeat() {}
 
     fun stop()
 

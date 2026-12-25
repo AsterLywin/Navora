@@ -78,4 +78,6 @@
     <string name="ringtone_permission">برای تنظیم زنگ تماس، اجازه تغییر تنظیمات سیستم را بدهید</string>
     <string name="copy_done">کپی شد</string>
     <string name="move_done">منتقل شد</string>
+  <string name="mini_previous">قبلی</string>
+  <string name="mini_seek">جابه‌جایی در آهنگ</string>
 </resources>

@@ -78,4 +78,6 @@
     <string name="ringtone_permission">Allow modifying system settings to set the ringtone</string>
     <string name="copy_done">Copied</string>
     <string name="move_done">Moved</string>
+  <string name="mini_previous">Previous</string>
+  <string name="mini_seek">Seek</string>
 </resources>

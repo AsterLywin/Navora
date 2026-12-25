@@ -103,6 +103,7 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
     override fun setSmartShuffle(enabled: Boolean) = command { it.setSmartShuffle(enabled) }
     override fun setRepeat(mode: RepeatMode) = command { it.setRepeat(mode) }
     override fun setSleepTimer(minutes: Int) = command { it.setSleepTimer(minutes) }
+    override fun cycleAbRepeat() = command { it.cycleAbRepeat() }
     override fun stop() = command { it.stopPlayback() }
     override fun seekForward() = command { it.seekForward() }
     override fun seekBackward() = command { it.seekBackward() }

@@ -44,4 +44,11 @@
   <string name="lyrics_online_server">The lyrics service is unavailable right now.</string>
   <string name="lyrics_online_bad">The lyrics service sent an unreadable answer.</string>
     <string name="queue_save_playlist">Save queue as playlist</string>
+  <string name="nowplaying_tab_info">INFO</string>
+  <string name="nowplaying_tab_lyrics">LYRICS</string>
+  <string name="nowplaying_ab_repeat">A-B repeat</string>
+  <string name="nowplaying_ab_set_a">A set</string>
+  <string name="nowplaying_queue_position">%1$d / %2$d</string>
+  <string name="nowplaying_speed">Playback speed</string>
+  <string name="nowplaying_seek">Seek</string>
 </resources>
