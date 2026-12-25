@@ -14,7 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
@@ -78,7 +82,11 @@ import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.SharpSlider
-import io.github.asterlywin.navora.core.ui.TrackRow
+import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
+import io.github.asterlywin.navora.core.ui.SelectionActionBar
+import io.github.asterlywin.navora.core.ui.TrackListMode
+import io.github.asterlywin.navora.core.ui.TrackMenuActions
+import io.github.asterlywin.navora.core.ui.TrackSelection
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
@@ -114,6 +122,7 @@ fun NowPlayingScreen(
     onlineLyricsAuto: Boolean = false,
     /** Highlight the active line word by word. */
     wordByWordLyrics: Boolean = true,
+    trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
@@ -545,50 +554,174 @@ fun NowPlayingScreen(
     }
 
     if (queueOpen) {
+        var queueMode by remember { mutableStateOf(TrackListMode.NORMAL) }
+        val queueSelection = remember { TrackSelection() }
         ModalBottomSheet(onDismissRequest = { queueOpen = false }) {
-            Text(
-                text = stringResource(R.string.nowplaying_queue),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            LazyColumn(Modifier.fillMaxWidth()) {
-                itemsIndexed(state.queue, key = { index, t -> "$index-${t.id}" }) { index, item ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            TrackRow(
-                                track = item,
-                                isCurrent = index == state.currentIndex,
-                                onClick = {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.nowplaying_queue),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = {
+                    queueMode = if (queueMode == TrackListMode.SORTING) {
+                        TrackListMode.NORMAL
+                    } else {
+                        TrackListMode.SORTING
+                    }
+                }) {
+                    Icon(
+                        Icons.Filled.SwapVert,
+                        contentDescription = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string.action_manual_sort,
+                        ),
+                    )
+                }
+                IconButton(onClick = {
+                    queueMode = if (queueMode == TrackListMode.SELECTION) {
+                        queueSelection.clear()
+                        TrackListMode.NORMAL
+                    } else {
+                        TrackListMode.SELECTION
+                    }
+                }) {
+                    Icon(
+                        Icons.Filled.CheckBox,
+                        contentDescription = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string.selection_mode,
+                        ),
+                    )
+                }
+                if (repository != null && state.queue.isNotEmpty()) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            runCatching {
+                                val id = repository.createPlaylist(
+                                    state.currentTrack?.title ?: "Queue",
+                                )
+                                repository.addToPlaylist(id, state.queue.map { it.id })
+                            }
+                        }
+                    }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.PlaylistAdd,
+                            contentDescription = stringResource(R.string.queue_save_playlist),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { controller.clearQueue() },
+                    enabled = state.queue.isNotEmpty(),
+                ) {
+                    Icon(
+                        Icons.Filled.DeleteSweep,
+                        contentDescription = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string.menu_clear_queue,
+                        ),
+                    )
+                }
+            }
+            Box(Modifier.fillMaxWidth()) {
+                ProfessionalTrackList(
+                    tracks = state.queue,
+                    currentTrackId = state.currentTrack?.id,
+                    mode = queueMode,
+                    selection = queueSelection,
+                    onModeChange = { queueMode = it },
+                    onPlay = { index ->
+                        controller.seekToIndex(index)
+                        queueOpen = false
+                    },
+                    showQueueNumbers = true,
+                    menuActions = { selected ->
+                        val item = selected.first()
+                        TrackMenuActions(
+                            play = {
+                                val index = state.queue.indexOfFirst { it.id == item.id }
+                                if (index >= 0) {
                                     controller.seekToIndex(index)
                                     queueOpen = false
-                                },
-                            )
-                        }
-                        IconButton(
-                            onClick = { controller.moveInQueue(index, index - 1) },
-                            enabled = index > 0,
+                                }
+                            },
+                            fileInfo = trackActions?.let { { it.onFileInfo(item) } },
+                            addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
+                            addToQueue = { controller.addAllToQueue(selected) },
+                            insertAfterPlaying = { controller.playNextAll(selected) },
+                            addToQueueBeginning = {
+                                controller.addToQueueBeginning(selected)
+                            },
+                            removeFromQueue = {
+                                state.queue.indices.reversed()
+                                    .filter { state.queue[it].id == item.id }
+                                    .forEach { controller.removeFromQueue(it) }
+                            },
+                            clearQueue = { controller.clearQueue() },
+                            share = trackActions?.let { { it.onShare(selected) } },
+                            copyTo = trackActions?.let { { it.onCopyTo(selected) } },
+                            moveTo = trackActions?.let { { it.onMoveTo(selected) } },
+                            sendToPlaylists = trackActions?.let {
+                                { it.onSendToPlaylists(selected) }
+                            },
+                            setRingtone = trackActions?.let { { it.onSetRingtone(item) } },
+                            removeFromDevice = trackActions?.let {
+                                { it.onRemoveFromDevice(selected) }
+                            },
+                        )
+                    },
+                    onReorder = { order ->
+                        // Live drag: mirror each step into the real queue.
+                        val currentIds = controller.state.value.queue.map { it.id }
+                        val targetIds = order.map { it.id }
+                        if (currentIds.size == targetIds.size &&
+                            currentIds.toSet() == targetIds.toSet()
                         ) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowUp,
-                                contentDescription = stringResource(R.string.nowplaying_move_up),
-                            )
+                            val from = currentIds.indices.firstOrNull {
+                                currentIds[it] != targetIds[it]
+                            }
+                            if (from != null) {
+                                val to = targetIds.indexOf(currentIds[from])
+                                if (to >= 0) controller.moveInQueue(from, to)
+                            }
                         }
-                        IconButton(
-                            onClick = { controller.moveInQueue(index, index + 1) },
-                            enabled = index < state.queue.lastIndex,
-                        ) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowDown,
-                                contentDescription = stringResource(R.string.nowplaying_move_down),
-                            )
-                        }
-                        IconButton(onClick = { controller.removeFromQueue(index) }) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.nowplaying_remove),
-                            )
-                        }
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (queueMode == TrackListMode.SELECTION) {
+                    SelectionActionBar(
+                        count = queueSelection.count,
+                        onClose = {
+                            queueSelection.clear()
+                            queueMode = TrackListMode.NORMAL
+                        },
+                        onSelectAll = {
+                            queueSelection.selectAll(state.queue.map { it.id })
+                        },
+                        onInvert = { queueSelection.invert(state.queue.map { it.id }) },
+                        onSendToPlaylists = trackActions?.let { actions ->
+                            {
+                                actions.onSendToPlaylists(
+                                    state.queue.filter { it.id in queueSelection.selectedIds },
+                                )
+                                queueSelection.clear()
+                                queueMode = TrackListMode.NORMAL
+                            }
+                        },
+                        onDelete = {
+                            state.queue.indices.reversed()
+                                .filter { state.queue[it].id in queueSelection.selectedIds }
+                                .forEach { controller.removeFromQueue(it) }
+                            queueSelection.clear()
+                            queueMode = TrackListMode.NORMAL
+                        },
+                        deleteContentDescription = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string
+                                .menu_remove_from_queue,
+                        ),
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
             Spacer(Modifier.size(24.dp))

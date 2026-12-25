@@ -2,7 +2,7 @@ package io.github.asterlywin.navora.core.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import io.github.asterlywin.navora.core.model.Track
 
@@ -90,9 +92,14 @@ fun Artwork(
 }
 
 /**
- * One track in a list. The now-playing track is marked in mask-eye red with a
- * red edge bar on a flat bordered card, as in the approved identity preview.
+ * One track in a list — dense fixed row at AIMP's measured density
+ * (audit: common.playlist.card 160px @density3 = 53.3dp, cover 128px =
+ * 42.7dp, text margin 200px) in Navora's mask identity. The now-playing
+ * track is marked in mask-eye red with a red edge bar. [selected] non-null
+ * means multi-selection mode; [queueNumber] shows the queue position;
+ * [dragHandle] is the manual-sort grip supplied by the list.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: Track,
@@ -100,114 +107,183 @@ fun TrackRow(
     onClick: () -> Unit,
     onOverflow: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    selected: Boolean? = null,
+    queueNumber: Int? = null,
+    dragHandle: (@Composable () -> Unit)? = null,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .then(
-                if (isCurrent) {
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(53.3.dp)
+                .background(
+                    when {
+                        selected == true -> MaterialTheme.colorScheme.secondaryContainer
+                        isCurrent -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> MaterialTheme.colorScheme.background
+                    },
+                )
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isCurrent) {
+                Box(
                     Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                } else {
-                    Modifier
-                },
-            )
-            .clickable(onClick = onClick)
-            .padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (isCurrent) {
-            Box(
-                Modifier
-                    .width(3.dp)
-                    .height(48.dp)
-                    .background(NavoraIdentity.LiveRed),
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        Artwork(
-            artworkUri = track.artworkUri,
-            contentDescription = null,
-            modifier = Modifier.size(48.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (isCurrent) {
-                    NavoraIdentity.LiveRed
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val subtitle = listOf(track.artistDisplay, track.album)
-                .filter { it.isNotBlank() }
-                .joinToString(" • ")
-            if (subtitle.isNotEmpty()) {
+                        .width(3.dp)
+                        .height(40.dp)
+                        .background(NavoraIdentity.LiveRed),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            if (queueNumber != null) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = queueNumber.toString(),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = if (isCurrent) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.width(28.dp),
+                )
+            }
+            Box {
+                Artwork(
+                    artworkUri = track.artworkUri,
+                    contentDescription = null,
+                    modifier = Modifier.size(42.7.dp),
+                )
+                if (selected != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(
+                                if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                            )
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline,
+                                RoundedCornerShape(4.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 18.sp,
+                    ),
+                    color = if (isCurrent) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-            // Rating + play statistics, only when there is something to show.
-            if (track.rating > 0 || track.playCount > 0) {
+                val subtitle = listOf(track.artistDisplay, track.album)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" \u2022 ")
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     if (track.rating > 0) {
+                        if (subtitle.isNotEmpty()) Spacer(Modifier.width(6.dp))
                         repeat(track.rating.coerceIn(0, 5)) {
                             Icon(
                                 imageVector = Icons.Filled.Star,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp),
+                                modifier = Modifier.size(11.dp),
                             )
                         }
                     }
                     if (track.playCount > 0) {
-                        if (track.rating > 0) Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.plays_count, track.playCount),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     }
                 }
             }
-        }
-        if (track.isFavorite) {
-            Icon(
-                imageVector = Icons.Filled.Favorite,
-                contentDescription = stringResource(R.string.core_ui_favorite),
-                tint = NavoraIdentity.LiveRed,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        if (track.durationMs > 0) {
-            Text(
-                text = formatDuration(track.durationMs),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (onOverflow != null) {
-            IconButton(onClick = onOverflow) {
+            if (track.isFavorite) {
                 Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = stringResource(R.string.core_ui_more),
+                    imageVector = Icons.Filled.Favorite,
+                    contentDescription = stringResource(R.string.core_ui_favorite),
+                    tint = NavoraIdentity.LiveRed,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            if (track.durationMs > 0) {
+                Text(
+                    text = formatDuration(track.durationMs),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (dragHandle != null) {
+                dragHandle()
+            } else if (onOverflow != null) {
+                IconButton(onClick = onOverflow, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = stringResource(R.string.core_ui_more),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 65.dp)
+                .height(0.7.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
     }
 }
 

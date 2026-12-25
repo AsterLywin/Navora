@@ -83,6 +83,10 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
 
     override fun playNext(track: Track) = command { it.playNext(track) }
     override fun addToQueue(track: Track) = command { it.addToQueue(track) }
+    override fun addToQueueBeginning(tracks: List<Track>) =
+        command { it.addToQueueBeginning(tracks) }
+    override fun addAllToQueue(tracks: List<Track>) = command { it.addAllToQueue(tracks) }
+    override fun playNextAll(tracks: List<Track>) = command { it.playNextAll(tracks) }
     override fun removeFromQueue(index: Int) = command { it.removeFromQueue(index) }
     override fun moveInQueue(fromIndex: Int, toIndex: Int) =
         command { it.moveInQueue(fromIndex, toIndex) }

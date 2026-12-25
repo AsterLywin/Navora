@@ -310,7 +310,7 @@ private fun NavoraApp(
     }
     var scanning by remember { mutableStateOf(false) }
     var scanFailed by remember { mutableStateOf(false) }
-    var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
+    var addToPlaylistTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     var pendingRestore by remember { mutableStateOf<NavoraBackup?>(null) }
     var installedThemes by remember { mutableStateOf(container.themeStore.list()) }
@@ -501,6 +501,17 @@ private fun NavoraApp(
     fun showMessage(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
     }
+
+    // W2: host track actions (share/copy/move/ringtone/delete/bookmark) for
+    // the full AIMP track menu in every list.
+    val trackActions = rememberTrackActions(
+        repository = container.repository,
+        controller = container.controller,
+        onFileInfo = { infoTrack = it },
+        onSendToPlaylists = { addToPlaylistTracks = it },
+        onOpenQueue = { nowPlayingOpen = true },
+        showMessage = ::showMessage,
+    )
 
     fun checkForUpdate(announce: Boolean) {
         if (updateState is UpdateUiState.Checking ||
@@ -833,13 +844,15 @@ private fun NavoraApp(
                     LibraryScreen(
                         viewModel = viewModel,
                         controller = container.controller,
-                        onAddToPlaylist = { addToPlaylistTrack = it },
+                        onAddToPlaylist = { addToPlaylistTracks = it },
+                        trackActions = trackActions,
                     )
                 }
                 Destination.PLAYLISTS -> PlaylistsScreen(
                     repository = container.repository,
                     controller = container.controller,
                     smartAutoUpdateDefault = settings.smartPlaylistAutoUpdate,
+                    trackActions = trackActions,
                 )
                 Destination.FILES -> FilesScreen(
                     roots = settings.safRoots,
@@ -1053,6 +1066,7 @@ private fun NavoraApp(
                         container.onlineLyrics.accept(track, candidate)
                     },
                     onlineLyricsAuto = settings.onlineLyricsAuto,
+                    trackActions = trackActions,
                     wordByWordLyrics = settings.wordByWordLyrics,
                     )
                         }
@@ -1153,11 +1167,11 @@ private fun NavoraApp(
         )
     }
 
-    addToPlaylistTrack?.let { track ->
+    if (addToPlaylistTracks.isNotEmpty()) {
         AddToPlaylistDialog(
             container = container,
-            track = track,
-            onDismiss = { addToPlaylistTrack = null },
+            tracks = addToPlaylistTracks,
+            onDismiss = { addToPlaylistTracks = emptyList() },
         )
     }
 }
@@ -1222,7 +1236,7 @@ private fun MiniPlayer(container: AppContainer, onOpen: () -> Unit) {
 @Composable
 private fun AddToPlaylistDialog(
     container: AppContainer,
-    track: Track,
+    tracks: List<Track>,
     onDismiss: () -> Unit,
 ) {
     val playlists by container.repository.observePlaylists()
@@ -1239,7 +1253,7 @@ private fun AddToPlaylistDialog(
                         onClick = {
                             scope.launch {
                                 runCatching {
-                                    container.repository.addToPlaylist(playlist.id, listOf(track.id))
+                                    container.repository.addToPlaylist(playlist.id, tracks.map { it.id })
                                 }.onFailure { Log.e("NavoraApp", "Add to playlist failed", it) }
                             }
                             onDismiss()
@@ -1253,8 +1267,8 @@ private fun AddToPlaylistDialog(
                     onClick = {
                         scope.launch {
                             runCatching {
-                                val id = container.repository.createPlaylist(track.title)
-                                container.repository.addToPlaylist(id, listOf(track.id))
+                                val id = container.repository.createPlaylist(tracks.first().title)
+                                container.repository.addToPlaylist(id, tracks.map { it.id })
                             }.onFailure { Log.e("NavoraApp", "Create playlist failed", it) }
                         }
                         onDismiss()

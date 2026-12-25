@@ -390,6 +390,48 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    fun addToQueueBeginning(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val wasEmpty = queueManager.isEmpty
+        queueManager.addToQueueBeginning(tracks)
+        if (wasEmpty) {
+            loadQueueIntoPlayer(0, 0L, playWhenReady = false)
+        } else {
+            player.addMediaItems(0, tracks.map { it.toMediaItem() })
+            publishState()
+            persistQueue()
+        }
+    }
+
+    fun addAllToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val wasEmpty = queueManager.isEmpty
+        queueManager.addAllToQueue(tracks)
+        if (wasEmpty) {
+            loadQueueIntoPlayer(0, 0L, playWhenReady = false)
+        } else {
+            player.addMediaItems(tracks.map { it.toMediaItem() })
+            publishState()
+            persistQueue()
+        }
+    }
+
+    fun playNextAll(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val wasEmpty = queueManager.isEmpty
+        queueManager.playNextAll(tracks)
+        if (wasEmpty) {
+            loadQueueIntoPlayer(0, 0L, playWhenReady = true)
+        } else {
+            player.addMediaItems(
+                (queueManager.currentIndex + 1).coerceIn(0, player.mediaItemCount),
+                tracks.map { it.toMediaItem() },
+            )
+            publishState()
+            persistQueue()
+        }
+    }
+
     fun removeFromQueue(index: Int) {
         if (index !in queueManager.queue.indices) return
         val removingCurrent = index == queueManager.currentIndex

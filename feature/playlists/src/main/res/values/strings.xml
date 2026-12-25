@@ -82,4 +82,6 @@
     <string name="bookmark_delete">Delete bookmark</string>
     <string name="bookmark_resume">Resume</string>
     <string name="smart_readonly_note">Smart playlist: contents follow its rules.</string>
+    <string name="playlist_search_hint">Search in playlist</string>
+    <string name="playlist_clear_search">Clear search</string>
 </resources>

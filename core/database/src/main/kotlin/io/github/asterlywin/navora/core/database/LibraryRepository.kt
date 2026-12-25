@@ -58,6 +58,11 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     suspend fun trackById(id: Long): Track? = trackDao.byId(id)?.toTrack()
 
+    /** Remove tracks from the library database (device file already deleted). */
+    suspend fun deleteTracks(ids: List<Long>) {
+        ids.chunked(400).forEach { trackDao.deleteByIds(it) }
+    }
+
     suspend fun setFavorite(id: Long, favorite: Boolean) {
         trackDao.setFavorite(id, favorite)
         refreshSmartPlaylists()

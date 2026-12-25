@@ -43,4 +43,5 @@
   <string name="lyrics_online_rate_limited">درخواست‌ها زیاد شده. یک دقیقه صبر کن و دوباره تلاش کن.</string>
   <string name="lyrics_online_server">سرویس متن الان در دسترس نیست.</string>
   <string name="lyrics_online_bad">سرویس متن پاسخ خوانایی نفرستاد.</string>
+    <string name="queue_save_playlist">ذخیره صف به‌عنوان لیست پخش</string>
 </resources>

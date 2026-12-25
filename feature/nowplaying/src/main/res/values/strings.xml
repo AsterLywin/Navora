@@ -43,4 +43,5 @@
   <string name="lyrics_online_rate_limited">Too many requests. Wait a minute and try again.</string>
   <string name="lyrics_online_server">The lyrics service is unavailable right now.</string>
   <string name="lyrics_online_bad">The lyrics service sent an unreadable answer.</string>
+    <string name="queue_save_playlist">Save queue as playlist</string>
 </resources>

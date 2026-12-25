@@ -18,6 +18,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FileDownload
@@ -68,7 +71,12 @@ import io.github.asterlywin.navora.core.model.SmartPlaylistRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.playlistformat.M3u
 import io.github.asterlywin.navora.core.playlistformat.Xspf
-import io.github.asterlywin.navora.core.ui.TrackRow
+import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
+import io.github.asterlywin.navora.core.ui.SelectionActionBar
+import io.github.asterlywin.navora.core.ui.SortingActionBar
+import io.github.asterlywin.navora.core.ui.TrackListMode
+import io.github.asterlywin.navora.core.ui.TrackMenuActions
+import io.github.asterlywin.navora.core.ui.TrackSelection
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +90,7 @@ fun PlaylistsScreen(
     controller: PlaybackController,
     modifier: Modifier = Modifier,
     smartAutoUpdateDefault: Boolean = true,
+    trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
 ) {
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -176,6 +185,7 @@ fun PlaylistsScreen(
             controller = controller,
             currentTrackId = playback.currentTrack?.id,
             onBack = { openPlaylist = null },
+            trackActions = trackActions,
             modifier = modifier,
         )
         return
@@ -588,11 +598,33 @@ private fun PlaylistDetail(
     controller: PlaybackController,
     currentTrackId: Long?,
     onBack: () -> Unit,
+    trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
     modifier: Modifier = Modifier,
 ) {
     val tracks by repository.observePlaylistTracks(playlist.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(TrackListMode.NORMAL) }
+    val selection = remember { TrackSelection() }
+    var query by remember { mutableStateOf("") }
+    var localOrder by remember(playlist.id) { mutableStateOf<List<Track>?>(null) }
+    val ordered = localOrder ?: tracks
+    val shown = if (query.isBlank()) {
+        ordered
+    } else {
+        ordered.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.artistDisplay.contains(query, ignoreCase = true) ||
+                it.album.contains(query, ignoreCase = true)
+        }
+    }
+
+    fun persist(list: List<Track>) {
+        scope.launch {
+            runCatching { repository.setPlaylistTracks(playlist.id, list.map { it.id }) }
+                .onFailure { Log.e(TAG, "Persist playlist order failed", it) }
+        }
+    }
 
     Column(modifier.fillMaxSize()) {
         Row(
@@ -612,9 +644,40 @@ private fun PlaylistDetail(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (!playlist.isSmart) {
+                IconButton(onClick = {
+                    mode = if (mode == TrackListMode.SORTING) {
+                        TrackListMode.NORMAL
+                    } else {
+                        TrackListMode.SORTING
+                    }
+                }) {
+                    Icon(
+                        Icons.Filled.SwapVert,
+                        contentDescription = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string.action_manual_sort,
+                        ),
+                    )
+                }
+            }
+            IconButton(onClick = {
+                mode = if (mode == TrackListMode.SELECTION) {
+                    selection.clear()
+                    TrackListMode.NORMAL
+                } else {
+                    TrackListMode.SELECTION
+                }
+            }) {
+                Icon(
+                    Icons.Filled.CheckBox,
+                    contentDescription = stringResource(
+                        io.github.asterlywin.navora.core.ui.R.string.selection_mode,
+                    ),
+                )
+            }
             IconButton(
-                onClick = { if (tracks.isNotEmpty()) controller.playQueue(tracks, 0) },
-                enabled = tracks.isNotEmpty(),
+                onClick = { if (shown.isNotEmpty()) controller.playQueue(shown, 0) },
+                enabled = shown.isNotEmpty(),
             ) {
                 Icon(
                     Icons.Filled.PlayArrow,
@@ -622,6 +685,39 @@ private fun PlaylistDetail(
                 )
             }
         }
+        OutlinedTextField(
+            value = query,
+            onValueChange = {
+                query = it
+                if (mode == TrackListMode.NORMAL) {
+                    mode = if (it.isBlank()) TrackListMode.NORMAL else TrackListMode.SEARCH
+                }
+            },
+            placeholder = {
+                Text(
+                    stringResource(R.string.playlist_search_hint),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = {
+                        query = ""
+                        if (mode == TrackListMode.SEARCH) mode = TrackListMode.NORMAL
+                    }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.playlist_clear_search),
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
         if (playlist.isSmart) {
             Text(
                 text = stringResource(R.string.smart_readonly_note),
@@ -630,7 +726,7 @@ private fun PlaylistDetail(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
-        if (tracks.isEmpty()) {
+        if (shown.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
                     text = stringResource(R.string.playlists_detail_empty),
@@ -639,75 +735,138 @@ private fun PlaylistDetail(
                 )
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(tracks, key = { index, t -> "$index-${t.id}" }) { index, track ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            TrackRow(
-                                track = track,
-                                isCurrent = track.id == currentTrackId,
-                                onClick = { controller.playQueue(tracks, index) },
-                            )
-                        }
-                        if (!playlist.isSmart) IconButton(
-                            onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        val ids = tracks.map { it.id }.toMutableList()
-                                        if (index in 1..ids.lastIndex) {
-                                            val item = ids.removeAt(index)
-                                            ids.add(index - 1, item)
-                                            repository.setPlaylistTracks(playlist.id, ids)
-                                        }
-                                    }.onFailure { Log.e(TAG, "Move playlist track failed", it) }
+            Box(Modifier.weight(1f)) {
+                ProfessionalTrackList(
+                    tracks = shown,
+                    currentTrackId = currentTrackId,
+                    mode = mode,
+                    selection = selection,
+                    onModeChange = { mode = it },
+                    onPlay = { index -> controller.playQueue(shown, index) },
+                    menuActions = { selected ->
+                        val track = selected.first()
+                        TrackMenuActions(
+                            play = {
+                                val index = shown.indexOfFirst { it.id == track.id }
+                                if (index >= 0) controller.playQueue(shown, index)
+                            },
+                            fileInfo = trackActions?.let { { it.onFileInfo(track) } },
+                            addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
+                            addToQueue = { controller.addAllToQueue(selected) },
+                            insertAfterPlaying = { controller.playNextAll(selected) },
+                            queueManager = trackActions?.let { { it.onOpenQueue() } },
+                            addToQueueBeginning = {
+                                controller.addToQueueBeginning(selected)
+                            },
+                            removeFromQueue = {
+                                val queue = controller.state.value.queue
+                                queue.indices.reversed()
+                                    .filter { queue[it].id == track.id }
+                                    .forEach { controller.removeFromQueue(it) }
+                            },
+                            clearQueue = { controller.clearQueue() },
+                            share = trackActions?.let { { it.onShare(selected) } },
+                            copyTo = trackActions?.let { { it.onCopyTo(selected) } },
+                            moveTo = trackActions?.let { { it.onMoveTo(selected) } },
+                            sendToPlaylists = trackActions?.let {
+                                { it.onSendToPlaylists(selected) }
+                            },
+                            setRingtone = trackActions?.let { { it.onSetRingtone(track) } },
+                            removeFromPlaylist = if (playlist.isSmart) {
+                                null
+                            } else {
+                                {
+                                    val ids = ordered.map { it.id }.toMutableList()
+                                    val at = ids.indexOf(track.id)
+                                    if (at >= 0) {
+                                        ids.removeAt(at)
+                                        localOrder = ordered.filterIndexed { i, _ -> i != at }
+                                        persist(localOrder.orEmpty())
+                                    }
                                 }
                             },
-                            enabled = index > 0,
-                        ) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowUp,
-                                contentDescription = stringResource(R.string.playlists_move_up),
-                            )
-                        }
-                        if (!playlist.isSmart) IconButton(
-                            onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        val ids = tracks.map { it.id }.toMutableList()
-                                        if (index in 0 until ids.lastIndex) {
-                                            val item = ids.removeAt(index)
-                                            ids.add(index + 1, item)
-                                            repository.setPlaylistTracks(playlist.id, ids)
-                                        }
-                                    }.onFailure { Log.e(TAG, "Move playlist track failed", it) }
-                                }
+                            removeFromDevice = trackActions?.let {
+                                { it.onRemoveFromDevice(selected) }
                             },
-                            enabled = index < tracks.lastIndex,
-                        ) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowDown,
-                                contentDescription = stringResource(R.string.playlists_move_down),
+                        )
+                    },
+                    onReorder = if (playlist.isSmart || query.isNotBlank()) {
+                        null
+                    } else {
+                        { localOrder = it }
+                    },
+                    onReorderEnd = if (playlist.isSmart || query.isNotBlank()) {
+                        null
+                    } else {
+                        { persist(it) }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (mode == TrackListMode.SELECTION) {
+                    SelectionActionBar(
+                        count = selection.count,
+                        onClose = {
+                            selection.clear()
+                            mode = TrackListMode.NORMAL
+                        },
+                        onSelectAll = { selection.selectAll(shown.map { it.id }) },
+                        onInvert = { selection.invert(shown.map { it.id }) },
+                        onAddToQueue = {
+                            controller.addAllToQueue(
+                                shown.filter { it.id in selection.selectedIds },
                             )
-                        }
-                        if (!playlist.isSmart) IconButton(
-                            onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        val ids = tracks.map { it.id }.toMutableList()
-                                        if (index in ids.indices) {
-                                            ids.removeAt(index)
-                                            repository.setPlaylistTracks(playlist.id, ids)
-                                        }
-                                    }.onFailure { Log.e(TAG, "Remove playlist track failed", it) }
+                            selection.clear()
+                            mode = TrackListMode.NORMAL
+                        },
+                        onSendToPlaylists = trackActions?.let { actions ->
+                            {
+                                actions.onSendToPlaylists(
+                                    shown.filter { it.id in selection.selectedIds },
+                                )
+                                selection.clear()
+                                mode = TrackListMode.NORMAL
+                            }
+                        },
+                        onDelete = if (playlist.isSmart) {
+                            null
+                        } else {
+                            {
+                                val kept = ordered.filter {
+                                    it.id !in selection.selectedIds
                                 }
-                            },
-                        ) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.playlists_remove_track),
-                            )
-                        }
-                    }
+                                localOrder = kept
+                                persist(kept)
+                                selection.clear()
+                                mode = TrackListMode.NORMAL
+                            }
+                        },
+                        deleteContentDescription = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string
+                                .menu_remove_from_playlist,
+                        ),
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+                if (mode == TrackListMode.SORTING) {
+                    SortingActionBar(
+                        onDone = { mode = TrackListMode.NORMAL },
+                        onSortAsc = {
+                            val sorted = ordered.sortedBy { it.title.lowercase() }
+                            localOrder = sorted
+                            persist(sorted)
+                        },
+                        onSortDesc = {
+                            val sorted = ordered.sortedByDescending { it.title.lowercase() }
+                            localOrder = sorted
+                            persist(sorted)
+                        },
+                        onRandomize = {
+                            val shuffled = ordered.shuffled()
+                            localOrder = shuffled
+                            persist(shuffled)
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
         }

@@ -68,4 +68,14 @@
   <string name="theme_deleted">Theme deleted.</string>
   <string name="update_install_permission">Allow Navora to install updates, then tap Install again.</string>
   <string name="update_available_snackbar">Navora %1$s is available in Settings → Updates.</string>
+    <string name="track_action_done">Done</string>
+    <string name="track_action_failed">Action failed</string>
+    <string name="delete_device_title">Remove from device?</string>
+    <string name="delete_device_body">%1$d file(s) will be deleted from the device. This cannot be undone.</string>
+    <string name="delete_device_confirm">Delete</string>
+    <string name="bookmark_added">Bookmark added</string>
+    <string name="ringtone_set">Ringtone set</string>
+    <string name="ringtone_permission">Allow modifying system settings to set the ringtone</string>
+    <string name="copy_done">Copied</string>
+    <string name="move_done">Moved</string>
 </resources>

@@ -68,4 +68,14 @@
   <string name="theme_deleted">تم حذف شد.</string>
   <string name="update_install_permission">اجازه‌ی نصب به‌روزرسانی را به ناوُرا بده، بعد دوباره نصب را بزن.</string>
   <string name="update_available_snackbar">ناوُرای %1$s در تنظیمات ← به‌روزرسانی آماده است.</string>
+    <string name="track_action_done">انجام شد</string>
+    <string name="track_action_failed">اقدام ناموفق بود</string>
+    <string name="delete_device_title">از دستگاه حذف شود؟</string>
+    <string name="delete_device_body">%1$d فایل از دستگاه حذف می‌شود. این کار برگشت‌پذیر نیست.</string>
+    <string name="delete_device_confirm">حذف</string>
+    <string name="bookmark_added">نشانک افزوده شد</string>
+    <string name="ringtone_set">زنگ تماس تنظیم شد</string>
+    <string name="ringtone_permission">برای تنظیم زنگ تماس، اجازه تغییر تنظیمات سیستم را بدهید</string>
+    <string name="copy_done">کپی شد</string>
+    <string name="move_done">منتقل شد</string>
 </resources>

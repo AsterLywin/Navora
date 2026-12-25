@@ -50,6 +50,20 @@ interface PlaybackController {
     /** Append to the end of the queue. */
     fun addToQueue(track: Track)
 
+    /** AIMP "Add to queue beginning". Default: play-next order reversed is wrong,
+     * so implementations with a real queue override this. */
+    fun addToQueueBeginning(tracks: List<Track>) {
+        tracks.forEach { addToQueue(it) }
+    }
+
+    fun addAllToQueue(tracks: List<Track>) {
+        tracks.forEach { addToQueue(it) }
+    }
+
+    fun playNextAll(tracks: List<Track>) {
+        tracks.asReversed().forEach { playNext(it) }
+    }
+
     fun removeFromQueue(index: Int)
     fun moveInQueue(fromIndex: Int, toIndex: Int)
     fun clearQueue()

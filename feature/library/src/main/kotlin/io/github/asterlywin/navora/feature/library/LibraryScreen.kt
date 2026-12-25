@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TheaterComedy
@@ -69,7 +70,12 @@ import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.RatingStars
-import io.github.asterlywin.navora.core.ui.TrackRow
+import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
+import io.github.asterlywin.navora.core.ui.SelectionActionBar
+import io.github.asterlywin.navora.core.ui.TrackActionCallbacks
+import io.github.asterlywin.navora.core.ui.TrackListMode
+import io.github.asterlywin.navora.core.ui.TrackMenuActions
+import io.github.asterlywin.navora.core.ui.TrackSelection
 import io.github.asterlywin.navora.player.api.PlaybackController
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,7 +83,8 @@ import io.github.asterlywin.navora.player.api.PlaybackController
 fun LibraryScreen(
     viewModel: LibraryViewModel,
     controller: PlaybackController,
-    onAddToPlaylist: (Track) -> Unit,
+    onAddToPlaylist: (List<Track>) -> Unit,
+    trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -137,6 +144,7 @@ fun LibraryScreen(
                 controller = controller,
                 viewModel = viewModel,
                 onAddToPlaylist = onAddToPlaylist,
+                trackActions = trackActions,
             )
             return@Column
         }
@@ -298,6 +306,7 @@ fun LibraryScreen(
                         controller = controller,
                         viewModel = viewModel,
                         onAddToPlaylist = onAddToPlaylist,
+                        trackActions = trackActions,
                     )
                 }
             }
@@ -311,6 +320,7 @@ fun LibraryScreen(
                         controller = controller,
                         viewModel = viewModel,
                         onAddToPlaylist = onAddToPlaylist,
+                        trackActions = trackActions,
                     )
                 }
             }
@@ -504,9 +514,12 @@ private fun TrackList(
     currentTrackId: Long?,
     controller: PlaybackController,
     viewModel: LibraryViewModel,
-    onAddToPlaylist: (Track) -> Unit,
+    onAddToPlaylist: (List<Track>) -> Unit,
+    trackActions: TrackActionCallbacks? = null,
 ) {
     var ratingTrack by remember { mutableStateOf<Track?>(null) }
+    var mode by remember { mutableStateOf(TrackListMode.NORMAL) }
+    val selection = remember { TrackSelection() }
     ratingTrack?.let { track ->
         AlertDialog(
             onDismissRequest = { ratingTrack = null },
@@ -537,54 +550,97 @@ private fun TrackList(
             },
         )
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
-            var menuOpen by remember(track.id) { mutableStateOf(false) }
-            Box {
-                TrackRow(
-                    track = track,
-                    isCurrent = track.id == currentTrackId,
-                    onClick = { controller.playQueue(tracks, index) },
-                    onOverflow = { menuOpen = true },
-                )
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.library_play_next)) },
-                        onClick = { controller.playNext(track); menuOpen = false },
-                        leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.library_add_to_queue)) },
-                        onClick = { controller.addToQueue(track); menuOpen = false },
-                        leadingIcon = { Icon(Icons.Filled.QueueMusic, contentDescription = null) },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(
-                                    if (track.isFavorite) {
-                                        R.string.library_remove_favorite
-                                    } else {
-                                        R.string.library_add_favorite
-                                    },
-                                ),
-                            )
-                        },
-                        onClick = { viewModel.toggleFavorite(track); menuOpen = false },
-                        leadingIcon = { Icon(Icons.Filled.Favorite, contentDescription = null) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_rate)) },
-                        onClick = { ratingTrack = track; menuOpen = false },
-                        leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.library_add_to_playlist)) },
-                        onClick = { onAddToPlaylist(track); menuOpen = false },
-                        leadingIcon = { Icon(Icons.Filled.QueueMusic, contentDescription = null) },
-                    )
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            if (mode == TrackListMode.NORMAL) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { mode = TrackListMode.SELECTION }) {
+                        Icon(
+                            Icons.Filled.CheckBox,
+                            contentDescription = stringResource(
+                                io.github.asterlywin.navora.core.ui.R.string.selection_mode,
+                            ),
+                        )
+                    }
                 }
             }
+            ProfessionalTrackList(
+                tracks = tracks,
+                currentTrackId = currentTrackId,
+                mode = mode,
+                selection = selection,
+                onModeChange = { mode = it },
+                onPlay = { index -> controller.playQueue(tracks, index) },
+                menuActions = { selected ->
+                    val track = selected.first()
+                    TrackMenuActions(
+                        play = {
+                            val index = tracks.indexOfFirst { it.id == track.id }
+                            if (index >= 0) controller.playQueue(tracks, index)
+                        },
+                        fileInfo = trackActions?.let { { it.onFileInfo(track) } },
+                        addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
+                        addToQueue = { controller.addAllToQueue(selected) },
+                        insertAfterPlaying = { controller.playNextAll(selected) },
+                        queueManager = trackActions?.let { { it.onOpenQueue() } },
+                        addToQueueBeginning = { controller.addToQueueBeginning(selected) },
+                        removeFromQueue = {
+                            val queue = controller.state.value.queue
+                            queue.indices.reversed()
+                                .filter { queue[it].id == track.id }
+                                .forEach { controller.removeFromQueue(it) }
+                        },
+                        clearQueue = { controller.clearQueue() },
+                        share = trackActions?.let { { it.onShare(selected) } },
+                        copyTo = trackActions?.let { { it.onCopyTo(selected) } },
+                        moveTo = trackActions?.let { { it.onMoveTo(selected) } },
+                        sendToPlaylists = { onAddToPlaylist(selected) },
+                        setRingtone = trackActions?.let { { it.onSetRingtone(track) } },
+                        removeFromDevice = trackActions?.let {
+                            { it.onRemoveFromDevice(selected) }
+                        },
+                        toggleFavorite = { viewModel.toggleFavorite(track) },
+                        isFavorite = track.isFavorite,
+                        rate = { ratingTrack = track },
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (mode == TrackListMode.SELECTION) {
+            SelectionActionBar(
+                count = selection.count,
+                onClose = {
+                    selection.clear()
+                    mode = TrackListMode.NORMAL
+                },
+                onSelectAll = { selection.selectAll(tracks.map { it.id }) },
+                onInvert = { selection.invert(tracks.map { it.id }) },
+                onAddToQueue = {
+                    controller.addAllToQueue(tracks.filter { it.id in selection.selectedIds })
+                    selection.clear()
+                    mode = TrackListMode.NORMAL
+                },
+                onSendToPlaylists = {
+                    onAddToPlaylist(tracks.filter { it.id in selection.selectedIds })
+                    selection.clear()
+                    mode = TrackListMode.NORMAL
+                },
+                onDelete = trackActions?.let { actions ->
+                    {
+                        actions.onRemoveFromDevice(
+                            tracks.filter { it.id in selection.selectedIds },
+                        )
+                        selection.clear()
+                        mode = TrackListMode.NORMAL
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }

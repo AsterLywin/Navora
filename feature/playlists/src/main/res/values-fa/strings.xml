@@ -82,4 +82,6 @@
     <string name="bookmark_delete">حذف بوک‌مارک</string>
     <string name="bookmark_resume">ادامه بده</string>
     <string name="smart_readonly_note">پلی‌لیست هوشمند: محتوا از قواعدش پیروی می‌کند.</string>
+    <string name="playlist_search_hint">جستجو در لیست پخش</string>
+    <string name="playlist_clear_search">پاک کردن جستجو</string>
 </resources>

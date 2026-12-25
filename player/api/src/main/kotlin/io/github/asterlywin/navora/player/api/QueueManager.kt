@@ -63,6 +63,45 @@ class QueueManager(private val random: Random = Random.Default) {
         }
     }
 
+    /** AIMP "Add to queue beginning": insert at the head, current keeps playing. */
+    fun addToQueueBeginning(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        if (order.isEmpty()) {
+            setQueue(tracks, 0)
+            return
+        }
+        val currentId = current?.id
+        order = tracks + order
+        original = tracks + original
+        currentIndex = order.indexOfFirst { it.id == currentId }
+            .takeIf { it >= 0 } ?: (currentIndex + tracks.size)
+    }
+
+    fun addAllToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        if (order.isEmpty()) {
+            setQueue(tracks, 0)
+            return
+        }
+        order = order + tracks
+        original = original + tracks
+    }
+
+    /** Insert a batch right after the playing track, order preserved. */
+    fun playNextAll(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        if (order.isEmpty()) {
+            setQueue(tracks, 0)
+            return
+        }
+        val at = (currentIndex + 1).coerceAtMost(order.size)
+        order = order.toMutableList().also { it.addAll(at, tracks) }
+        original = original.toMutableList().also {
+            val originalAt = original.indexOfFirst { t -> t.id == current?.id }
+            it.addAll(if (originalAt < 0) it.size else originalAt + 1, tracks)
+        }
+    }
+
     fun addToQueue(track: Track) {
         if (order.isEmpty()) {
             setQueue(listOf(track), 0)
