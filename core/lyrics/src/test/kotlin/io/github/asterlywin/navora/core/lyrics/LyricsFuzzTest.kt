@@ -26,7 +26,7 @@ class LyricsFuzzTest {
         )
         assertEquals(2, doc.lines.size)
         assertEquals(1_000L, doc.lines[0].timeMs)
-        assertTrue(doc.lines[1].timeMs <= 7L * 24 * 3600 * 1000)
+        assertTrue((doc.lines[1].timeMs ?: Long.MAX_VALUE) <= 7L * 24 * 3600 * 1000)
     }
 
     @Test(timeout = 10_000)

@@ -1107,7 +1107,7 @@ private const val TAG = "FilesScreen"
 private const val MAX_COVER_BYTES = 8 * 1024 * 1024
 private const val MAX_FOLDER_PLAY_TRACKS = 2_000
 private const val MAX_FOLDER_PLAY_DEPTH = 10
-private const val MAX_ARTWORK_PX = 512
+private const val MAX_ARTWORK_PX = 1600
 
 /** Decodes [bytes] sampled so neither side exceeds [MAX_ARTWORK_PX]. */
 private fun decodeSampledArtwork(bytes: ByteArray): Bitmap? {
@@ -1131,13 +1131,16 @@ private fun writeArtworkCacheFile(
     bytes: ByteArray,
     keySeed: String,
 ): String? = runCatching {
-    val bitmap = decodeSampledArtwork(bytes) ?: return@runCatching null
     val dir = File(context.cacheDir, "artwork").apply { mkdirs() }
     val name = "cover-" + (keySeed.hashCode().toLong() and 0xFFFF_FFFFL) +
-        "-" + bytes.size + "-" + bytes.contentHashCode() + ".jpg"
+        "-" + bytes.size + "-" + bytes.contentHashCode() + "-1600.jpg"
     val file = File(dir, name)
+    if (file.exists() && file.length() > 0) {
+        return@runCatching Uri.fromFile(file).toString()
+    }
+    val bitmap = decodeSampledArtwork(bytes) ?: return@runCatching null
     FileOutputStream(file).use { out ->
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
     }
     Uri.fromFile(file).toString()
 }.onFailure { Log.e(TAG, "Artwork cache write failed", it) }.getOrNull()

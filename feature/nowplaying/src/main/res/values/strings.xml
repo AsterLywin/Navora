@@ -30,6 +30,7 @@
   <string name="smart_shuffle_desc">Avoid the same artist back to back</string>
   <string name="track_stats">%1$d plays · %2$s listened</string>
   <string name="nowplaying_lyrics">Lyrics</string>
+  <string name="lyrics_unsynced">These lyrics have no timing, so the current line cannot be highlighted.</string>
   <string name="lyrics_empty">No lyrics in this file or next to it.</string>
   <string name="nowplaying_file_info">File info</string>
   <string name="nowplaying_reconnecting">Reconnecting…</string>

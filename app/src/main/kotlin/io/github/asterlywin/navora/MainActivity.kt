@@ -1511,6 +1511,9 @@ private fun NavoraApp(
                     lyricsLoader = { track ->
                         container.lyricsLoader.load(track, settings.preferSidecarLyrics)
                     },
+                    fullArtworkLoader = { track ->
+                        fullArtworkUri(context, container, track)
+                    },
                     showLyrics = settings.showLyrics,
                     onOpenFileInfo = { infoTrack = it },
                     onlineLyricsFetcher = { track ->
@@ -1804,6 +1807,12 @@ internal fun MiniPlayer(
                     maxLines = 1,
                 )
             }
+            // Physical transport order in every language (RTL-safe).
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides
+                    androidx.compose.ui.unit.LayoutDirection.Ltr,
+            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onPrevious, modifier = Modifier.size(32.dp)) {
                 Icon(
                     Icons.Filled.SkipPrevious,
@@ -1833,6 +1842,8 @@ internal fun MiniPlayer(
                     contentDescription = stringResource(R.string.mini_next),
                     modifier = Modifier.size(24.dp),
                 )
+            }
+            }
             }
         }
     }
@@ -2165,7 +2176,36 @@ private fun readCappedText(context: Context, uri: Uri, maxBytes: Int): String? =
     }.getOrNull()
 
 /**
- * Writes embedded artwork bytes to a downsampled (<=512px) cache file and
+ * Full-resolution embedded cover for the now-playing surface.
+ * MediaStore's albumart URI is a downscaled thumbnail (the blurry-cover
+ * report); the picture inside the file is the real source. Retriever
+ * first (cheap), tag parser as fallback (FLAC/Opus etc.). IO only.
+ */
+private suspend fun fullArtworkUri(
+    context: Context,
+    container: AppContainer,
+    track: Track,
+): String? = withContext(Dispatchers.IO) {
+    val uri = runCatching { Uri.parse(track.uri) }.getOrNull()
+        ?: return@withContext null
+    val retrieverBytes = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            retriever.embeddedPicture
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
+    val bytes = retrieverBytes?.takeIf { it.isNotEmpty() }
+        ?: container.tagEditor.readTags(uri)?.artwork
+    bytes?.takeIf { it.isNotEmpty() }?.let {
+        writeArtworkCacheFile(context, it, track.uri)
+    }
+}
+
+/**
+ * Writes embedded artwork bytes to a downsampled (<=1600px) cache file and
  * returns its file:// URI. Call off the main thread.
  */
 private fun writeArtworkCacheFile(
@@ -2177,7 +2217,7 @@ private fun writeArtworkCacheFile(
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
     var sampleSize = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 512) {
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 1600) {
         sampleSize *= 2
     }
     val bitmap = BitmapFactory.decodeByteArray(
@@ -2188,10 +2228,12 @@ private fun writeArtworkCacheFile(
     ) ?: return@runCatching null
     val dir = java.io.File(context.cacheDir, "artwork").apply { mkdirs() }
     val name = "cover-" + (keySeed.hashCode().toLong() and 0xFFFF_FFFFL) +
-        "-" + bytes.size + "-" + bytes.contentHashCode() + ".jpg"
+        "-" + bytes.size + "-" + bytes.contentHashCode() + "-1600.jpg"
     val file = java.io.File(dir, name)
-    java.io.FileOutputStream(file).use { out ->
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    if (!(file.exists() && file.length() > 0)) {
+        java.io.FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        }
     }
     Uri.fromFile(file).toString()
 }.onFailure { Log.e("NavoraApp", "Artwork cache write failed", it) }.getOrNull()

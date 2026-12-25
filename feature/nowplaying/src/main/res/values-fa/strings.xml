@@ -30,6 +30,7 @@
   <string name="smart_shuffle_desc">خواننده یکسان پشت سر هم نیاید</string>
   <string name="track_stats">%1$d بار پخش · %2$s شنیده شده</string>
   <string name="nowplaying_lyrics">متن آهنگ</string>
+  <string name="lyrics_unsynced">این متن زمان‌بندی ندارد، برای همین خط در حال خواندن مشخص نمی‌شود.</string>
   <string name="lyrics_empty">متنی داخل این فایل یا کنارش نیست.</string>
   <string name="nowplaying_file_info">اطلاعات فایل</string>
   <string name="nowplaying_reconnecting">در حال اتصال مجدد…</string>

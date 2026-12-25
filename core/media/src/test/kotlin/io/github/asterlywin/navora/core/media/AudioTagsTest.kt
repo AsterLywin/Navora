@@ -78,6 +78,21 @@ class AudioTagsTest {
             lyrics.toByteArray(Charsets.UTF_8),
     )
 
+    private fun syltFrame(lines: List<Pair<Long, String>>, format: Int = 2): ByteArray {
+        val payload = ByteArrayOutputStream()
+        payload.write(3) // UTF-8
+        payload.write("eng".toByteArray(Charsets.US_ASCII))
+        payload.write(format) // 2 = milliseconds
+        payload.write(1) // content type: lyrics
+        payload.write(0) // empty descriptor
+        for ((timeMs, text) in lines) {
+            payload.write(text.toByteArray(Charsets.UTF_8))
+            payload.write(0)
+            payload.be32(timeMs)
+        }
+        return id3Frame("SYLT", payload.toByteArray())
+    }
+
     private fun id3Tag(frames: ByteArray, version: Int = 4): ByteArray {
         val out = ByteArrayOutputStream()
         out.write("ID3".toByteArray(Charsets.US_ASCII))
@@ -701,5 +716,26 @@ class AudioTagsTest {
             TagWriteResult.Success(byteArrayOf(1)),
             TagWriteResult.Success(byteArrayOf(1)),
         )
+    }
+
+    @Test
+    fun `sylt synced lyrics become lrc and win over uslt`() {
+        val frames = textFrame("TIT2", "Song") +
+            usltFrame("plain line") +
+            syltFrame(listOf(0L to "first", 30_500L to "second", 65_000L to "third"))
+        val tags = AudioTagCodec.read(id3Tag(frames) + fakeMp3Audio)
+        assertTrue(tags.lyrics.contains("[00:00.00]first"))
+        assertTrue(tags.lyrics.contains("[00:30.50]second"))
+        assertTrue(tags.lyrics.contains("[01:05.00]third"))
+        assertFalse(tags.lyrics.contains("plain line"))
+    }
+
+    @Test
+    fun `frame timed sylt is ignored not shown out of sync`() {
+        val frames = textFrame("TIT2", "Song") +
+            usltFrame("plain line") +
+            syltFrame(listOf(0L to "first", 100L to "second"), format = 1)
+        val tags = AudioTagCodec.read(id3Tag(frames) + fakeMp3Audio)
+        assertEquals("plain line", tags.lyrics)
     }
 }

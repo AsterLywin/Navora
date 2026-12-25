@@ -554,7 +554,8 @@ object AudioTagCodec {
     private val id3v22FrameMap = mapOf(
         "TT2" to "TIT2", "TP1" to "TPE1", "TAL" to "TALB", "TP2" to "TPE2",
         "TCO" to "TCON", "TCM" to "TCOM", "TYE" to "TYER", "TRK" to "TRCK",
-        "TPA" to "TPOS", "ULT" to "USLT", "PIC" to "APIC", "TLE" to "TLEN",
+        "TPA" to "TPOS", "ULT" to "USLT", "SLT" to "SYLT", "PIC" to "APIC",
+        "TLE" to "TLEN",
     )
 
     /** Parses an ID3v2 tag at [offset]; null when no valid header is present. */
@@ -686,6 +687,7 @@ object AudioTagCodec {
         var bestArtwork: ByteArray? = null
         var bestArtworkMime: String? = null
         var bestArtworkIsFront = false
+        var syncedLyrics = ""
 
         for (frame in frames) {
             when (frame.id) {
@@ -730,6 +732,9 @@ object AudioTagCodec {
                 "USLT" -> if (fields.lyrics.isEmpty()) {
                     fields.lyrics = parseUslt(frame.payload)
                 }
+                "SYLT" -> if (syncedLyrics.isEmpty()) {
+                    syncedLyrics = parseSylt(frame.payload)
+                }
                 "APIC" -> {
                     val parsed = parseApic(frame.payload)
                     if (parsed != null && (bestArtwork == null ||
@@ -742,6 +747,8 @@ object AudioTagCodec {
                 }
             }
         }
+        // Synced lyrics win over plain USLT: only they can highlight.
+        if (syncedLyrics.isNotEmpty()) fields.lyrics = syncedLyrics
         fields.year = if (yearFromTdrc != 0) yearFromTdrc else yearFromTyer
         fields.artwork = bestArtwork
         fields.artworkMimeType = bestArtworkMime
@@ -757,6 +764,47 @@ object AudioTagCodec {
         val data = payload.copyOfRange(textStart, payload.size)
         return decodeId3String(data, encoding)
             .replace("\u0000", "").trim().take(MAX_LYRICS_CHARS)
+    }
+
+    /**
+     * SYLT (synchronised lyrics) -> LRC text the lyrics parser already
+     * understands. Only millisecond timestamps (format 2) are usable;
+     * frame-based timing (format 1) needs the MPEG frame rate we do not
+     * have here, so it is ignored rather than shown out of sync.
+     */
+    private fun parseSylt(payload: ByteArray): String {
+        if (payload.size < 7) return ""
+        val encoding = payload.u8(0)
+        if (payload.u8(4) != 2) return ""
+        // encoding(1) + language(3) + timestamp format(1) + content
+        // type(1) + descriptor + terminator, then (text, timestamp)*
+        var cursor = findTerminator(payload, 6, encoding)
+        val out = StringBuilder()
+        var lines = 0
+        while (cursor < payload.size && lines < 2_000) {
+            val textEnd = findTerminator(payload, cursor, encoding)
+            if (textEnd > payload.size || textEnd + 4 > payload.size) break
+            val termBytes = if (encoding == 1 || encoding == 2) 2 else 1
+            val text = decodeId3String(
+                payload.copyOfRange(cursor, maxOf(cursor, textEnd - termBytes)),
+                encoding,
+            ).replace("\u0000", "").replace('\n', ' ').replace('\r', ' ')
+                .trim()
+            val timeMs = payload.be32(textEnd)
+            cursor = textEnd + 4
+            if (text.isEmpty()) continue
+            val minutes = timeMs / 60_000
+            val seconds = (timeMs % 60_000) / 1_000
+            val centis = (timeMs % 1_000) / 10
+            out.append('[')
+                .append(minutes.toString().padStart(2, '0')).append(':')
+                .append(seconds.toString().padStart(2, '0')).append('.')
+                .append(centis.toString().padStart(2, '0')).append(']')
+                .append(text.take(500)).append('\n')
+            lines++
+            if (out.length > MAX_LYRICS_CHARS) break
+        }
+        return if (lines >= 2) out.toString().take(MAX_LYRICS_CHARS) else ""
     }
 
     private class ArtworkData(val bytes: ByteArray, val mimeType: String?, val isFrontCover: Boolean)

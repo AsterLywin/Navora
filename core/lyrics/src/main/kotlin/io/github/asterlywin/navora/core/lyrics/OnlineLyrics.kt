@@ -318,7 +318,10 @@ object TtmlParser {
             total += value * multiplier
             multiplier *= 60.0
         }
-        return (total * 1000).toLong()
+        // Absurd clock times are capped, not dropped: the line stays,
+        // it just never becomes active within a real track.
+        return (total * 1000).takeIf { it.isFinite() }
+            ?.coerceAtMost(MAX_TIME_MS)?.toLong()
     }
 
     private fun decodeEntities(raw: String): String = raw
