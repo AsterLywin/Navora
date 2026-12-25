@@ -36,9 +36,12 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,6 +83,8 @@ import io.github.asterlywin.navora.core.media.AudioTags
 import io.github.asterlywin.navora.core.media.TagChanges
 import io.github.asterlywin.navora.core.media.TagEditOutcome
 import io.github.asterlywin.navora.core.media.TagEditor
+import io.github.asterlywin.navora.core.model.FileBrowserSort
+import io.github.asterlywin.navora.core.model.NaturalText
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.CrackDivider
@@ -141,6 +146,10 @@ fun FilesScreen(
     onTrackPlayed: () -> Unit = {},
     /** Folder play includes subfolders only when this setting is on. */
     scanSubfolders: Boolean = false,
+    /** Persisted file-browser order (audit §3-10 + size), host-stored. */
+    fileSort: FileBrowserSort = FileBrowserSort.NAME,
+    fileSortAscending: Boolean = true,
+    onFileSortChange: (FileBrowserSort, Boolean) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -184,9 +193,16 @@ fun FilesScreen(
     ) { uri -> if (uri != null) onAddRoot(uri.toString()) }
 
     val level = stack.lastOrNull()
-    val visibleEntries = remember(entries, showHiddenFolders) {
-        if (showHiddenFolders) entries
-        else entries.filterNot { it.name.startsWith(".") }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    val visibleEntries = remember(
+        entries, showHiddenFolders, fileSort, fileSortAscending,
+    ) {
+        val visible = if (showHiddenFolders) {
+            entries
+        } else {
+            entries.filterNot { it.name.startsWith(".") }
+        }
+        sortSafEntries(visible, fileSort, fileSortAscending)
     }
     // Lookup maps instead of firstOrNull/count scans over the whole
     // library per root row / tap.
@@ -401,6 +417,60 @@ fun FilesScreen(
                     modifier = Modifier.weight(1f),
                 )
                 if (level != null) {
+                    Box {
+                        IconButton(onClick = { sortMenuOpen = true }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = stringResource(
+                                    R.string.files_sort,
+                                ),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false },
+                        ) {
+                            listOf(
+                                FileBrowserSort.NAME to R.string.files_sort_name,
+                                FileBrowserSort.MODIFIED to
+                                    R.string.files_sort_modified,
+                                FileBrowserSort.SIZE to R.string.files_sort_size,
+                            ).forEach { (value, labelRes) ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(labelRes)) },
+                                    onClick = {
+                                        onFileSortChange(value, fileSortAscending)
+                                        sortMenuOpen = false
+                                    },
+                                    trailingIcon = {
+                                        if (value == fileSort) {
+                                            Icon(
+                                                Icons.Filled.PlayArrow,
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (fileSortAscending) {
+                                                R.string.files_sort_descending
+                                            } else {
+                                                R.string.files_sort_ascending
+                                            },
+                                        ),
+                                    )
+                                },
+                                onClick = {
+                                    onFileSortChange(fileSort, !fileSortAscending)
+                                    sortMenuOpen = false
+                                },
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { playCurrentFolder(level) },
                         enabled = !playingFolder,
@@ -604,9 +674,30 @@ fun FilesScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (!entry.isDirectory && entry.sizeBytes > 0) {
+                                    if (!entry.isDirectory &&
+                                        (entry.sizeBytes > 0 ||
+                                            entry.lastModifiedMs > 0)
+                                    ) {
                                         Text(
-                                            text = formatSize(entry.sizeBytes),
+                                            text = listOf(
+                                                if (entry.sizeBytes > 0) {
+                                                    formatSize(entry.sizeBytes)
+                                                } else {
+                                                    ""
+                                                },
+                                                if (entry.lastModifiedMs > 0) {
+                                                    java.text.DateFormat
+                                                        .getDateInstance()
+                                                        .format(
+                                                            java.util.Date(
+                                                                entry.lastModifiedMs,
+                                                            ),
+                                                        )
+                                                } else {
+                                                    ""
+                                                },
+                                            ).filter { it.isNotEmpty() }
+                                                .joinToString(" • "),
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 fontFamily = FontFamily.Monospace,
                                             ),
@@ -1144,3 +1235,49 @@ private fun writeArtworkCacheFile(
     }
     Uri.fromFile(file).toString()
 }.onFailure { Log.e(TAG, "Artwork cache write failed", it) }.getOrNull()
+
+/**
+ * File-browser ordering (audit §3-10 displayed text / last modified, plus
+ * size): folders always first, then the chosen field with natural
+ * locale-aware names; unknown size/date (0) last in both directions and
+ * name as the stable tiebreak. Pure so it is unit-testable.
+ */
+internal fun sortSafEntries(
+    entries: List<SafEntry>,
+    sort: FileBrowserSort,
+    ascending: Boolean,
+    locale: java.util.Locale = java.util.Locale.getDefault(),
+): List<SafEntry> {
+    if (entries.size < 2) return entries
+    val collator = NaturalText.collator(locale)
+    val direction = if (ascending) 1 else -1
+    fun nameCompare(a: SafEntry, b: SafEntry): Int = NaturalText.compare(
+        NaturalText.sortKey(a.name),
+        NaturalText.sortKey(b.name),
+        collator,
+    )
+    fun numberCompare(a: Long, b: Long): Int = when {
+        a <= 0 && b <= 0 -> 0
+        a <= 0 -> 1
+        b <= 0 -> -1
+        else -> direction * a.compareTo(b)
+    }
+    return entries.sortedWith { a, b ->
+        if (a.isDirectory != b.isDirectory) {
+            if (a.isDirectory) -1 else 1
+        } else {
+            val primary = when (sort) {
+                FileBrowserSort.NAME -> direction * nameCompare(a, b)
+                FileBrowserSort.MODIFIED ->
+                    numberCompare(a.lastModifiedMs, b.lastModifiedMs)
+                FileBrowserSort.SIZE -> numberCompare(a.sizeBytes, b.sizeBytes)
+            }
+            if (primary != 0) {
+                primary
+            } else {
+                val byName = nameCompare(a, b)
+                if (byName != 0) byName else a.uri.compareTo(b.uri)
+            }
+        }
+    }
+}

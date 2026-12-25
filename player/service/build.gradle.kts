@@ -43,6 +43,12 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
     implementation(libs.media3.datasource)
+    // androidx.media.app.NotificationCompat.MediaStyle for the own
+    // foreground notification. media3-session only carries androidx.media
+    // as a runtime dependency, so it is not on this module's compile
+    // classpath without declaring it; 1.7.0 is the version media3 1.11.1
+    // itself requires.
+    implementation("androidx.media:media:1.7.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.kotlinx.coroutines.android)

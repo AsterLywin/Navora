@@ -1185,6 +1185,21 @@ private fun NavoraApp(
                                     it.copy(pinnedFolders = pinned)
                                 }
                             },
+                            initialTabSorts = settings.libraryTabSorts,
+                            onTabSortChanged = { tabName, sort, ascending ->
+                                container.settingsStore.update {
+                                    it.copy(
+                                        libraryTabSorts = it.libraryTabSorts +
+                                            (tabName to (sort to ascending)),
+                                    )
+                                }
+                            },
+                            initialFilter = settings.libraryFilter,
+                            onFilterChanged = { filter ->
+                                container.settingsStore.update {
+                                    it.copy(libraryFilter = filter)
+                                }
+                            },
                         ),
                     )
                     LibraryScreen(
@@ -1209,6 +1224,16 @@ private fun NavoraApp(
                     onManagerSortChange = { sort ->
                         container.settingsStore.update {
                             it.copy(playlistManagerSort = sort)
+                        }
+                    },
+                    playlistSortTemplate = settings.playlistSortTemplate,
+                    playlistSortReverse = settings.playlistSortReverse,
+                    onPlaylistSortChange = { template, reverse ->
+                        container.settingsStore.update {
+                            it.copy(
+                                playlistSortTemplate = template,
+                                playlistSortReverse = reverse,
+                            )
                         }
                     },
                     onOpenQueueManager = { managerOverlay = "QUEUE" },
@@ -1291,6 +1316,16 @@ private fun NavoraApp(
                     },
                     onTrackPlayed = { nowPlayingOpen = true },
                     scanSubfolders = settings.scanSubfolders,
+                    fileSort = settings.fileBrowserSort,
+                    fileSortAscending = settings.fileBrowserSortAscending,
+                    onFileSortChange = { sort, ascending ->
+                        container.settingsStore.update {
+                            it.copy(
+                                fileBrowserSort = sort,
+                                fileBrowserSortAscending = ascending,
+                            )
+                        }
+                    },
                 )
                 Destination.SOUND -> DspScreen(
                     settings = settings,

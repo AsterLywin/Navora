@@ -98,4 +98,10 @@
   <string name="tag_cover_too_large">That cover image is too large (over 8 MB).</string>
   <string name="tag_cover_failed">That cover image could not be read.</string>
   <string name="files_tag_update_failed">Tags saved, but the library could not be updated.</string>
+  <string name="files_sort">Sort by…</string>
+  <string name="files_sort_name">Name</string>
+  <string name="files_sort_modified">Last modified</string>
+  <string name="files_sort_size">Size</string>
+  <string name="files_sort_ascending">Ascending</string>
+  <string name="files_sort_descending">Descending</string>
 </resources>

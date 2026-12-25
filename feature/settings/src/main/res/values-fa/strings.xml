@@ -334,4 +334,11 @@
     <string name="settings_shake_enabled_desc">وقتی ناورا باز است گوشی را تکان بده تا آهنگ بعدی پخش شود</string>
     <string name="settings_shake_sensitivity">حساسیت به تکان خوردن</string>
     <string name="settings_shake_sensitivity_desc">عدد بالاتر به تکان ملایم‌تر واکنش می‌دهد</string>
+  <string name="sort_genre">ژانر</string>
+  <string name="sort_album_artist">هنرمند آلبوم</string>
+  <string name="sort_file_name">نام فایل</string>
+  <string name="sort_folder">پوشه</string>
+  <string name="sort_last_played">آخرین پخش</string>
+  <string name="sort_size">حجم</string>
+  <string name="sort_track_number">شماره ترک</string>
 </resources>

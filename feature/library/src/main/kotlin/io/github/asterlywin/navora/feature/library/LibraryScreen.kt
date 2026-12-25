@@ -37,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -53,6 +52,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.ViewModule
@@ -92,12 +92,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import io.github.asterlywin.navora.core.domain.LibraryStatistics
 import io.github.asterlywin.navora.core.domain.LibraryStats
+import io.github.asterlywin.navora.core.domain.TrackSorting
 import io.github.asterlywin.navora.core.domain.TrackSubView
 import io.github.asterlywin.navora.core.model.LibraryLayout
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.PlayedState
+import io.github.asterlywin.navora.core.model.TrackFilter
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
+import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
 import io.github.asterlywin.navora.core.ui.RatingStars
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
@@ -140,7 +145,7 @@ fun LibraryScreen(
             .map { it.currentTrack?.id }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
-    var sortMenuOpen by remember { mutableStateOf(false) }
+    var sortFilterOpen by remember { mutableStateOf(false) }
     var layoutMenuOpen by remember { mutableStateOf(false) }
     var statsOpen by remember { mutableStateOf(false) }
     var detailTitle by rememberSaveable { mutableStateOf<String?>(null) }
@@ -455,56 +460,69 @@ fun LibraryScreen(
                 )
             }
             Box {
-                IconButton(onClick = { sortMenuOpen = true }) {
+                IconButton(onClick = { sortFilterOpen = true }) {
                     Icon(
-                        Icons.AutoMirrored.Filled.Sort,
-                        contentDescription = stringResource(R.string.library_sort),
+                        Icons.Filled.Tune,
+                        contentDescription = stringResource(
+                            R.string.library_sort_filter,
+                        ),
                     )
                 }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                    SortItem(R.string.library_sort_title, TrackSort.TITLE, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    SortItem(R.string.library_sort_artist, TrackSort.ARTIST, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    SortItem(R.string.library_sort_album, TrackSort.ALBUM, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    SortItem(R.string.sort_year, TrackSort.YEAR, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    SortItem(R.string.sort_duration, TrackSort.DURATION, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    SortItem(R.string.library_sort_date_added, TrackSort.DATE_ADDED, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    SortItem(R.string.sort_rating, TrackSort.RATING, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    SortItem(R.string.sort_play_count, TrackSort.PLAY_COUNT, state.sort) {
-                        viewModel.setSort(it); sortMenuOpen = false
-                    }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(
-                                    if (state.sortAscending) {
-                                        R.string.sort_descending
-                                    } else {
-                                        R.string.sort_ascending
-                                    },
-                                ),
+                if (state.filter.isActive) {
+                    // Active-filter badge: count of constrained arms.
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .background(
+                                MaterialTheme.colorScheme.error,
+                                RoundedCornerShape(50),
                             )
-                        },
-                        onClick = {
-                            viewModel.setSortAscending(!state.sortAscending)
-                            sortMenuOpen = false
-                        },
-                    )
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = state.filter.activeCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onError,
+                        )
+                    }
                 }
             }
+        }
+
+        if (state.filter.isActive) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.library_filter_active,
+                        state.filteredCount,
+                        state.totalCount,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(onClick = { viewModel.clearFilter() }) {
+                    Text(stringResource(R.string.library_filter_clear))
+                }
+            }
+        }
+        if (sortFilterOpen) {
+            SortFilterDialog(
+                state = state,
+                onDismiss = { sortFilterOpen = false },
+                onApply = { sort, ascending, filter ->
+                    viewModel.setSort(sort)
+                    viewModel.setSortAscending(ascending)
+                    viewModel.setFilter(filter)
+                    sortFilterOpen = false
+                },
+                onClearFilter = { viewModel.clearFilter() },
+            )
         }
 
         PrimaryScrollableTabRow(selectedTabIndex = state.tab.ordinal, edgePadding = 8.dp) {
@@ -598,6 +616,13 @@ fun LibraryScreen(
                         searching = state.query.isNotEmpty(),
                         subView = state.subView != TrackSubView.ALL &&
                             state.query.isEmpty(),
+                        textRes = if (state.filter.isActive &&
+                            state.query.isEmpty()
+                        ) {
+                            R.string.library_empty_filter
+                        } else {
+                            null
+                        },
                     )
                 } else {
                     TrackList(
@@ -765,19 +790,34 @@ private fun subViewLabel(view: TrackSubView): Int = when (view) {
     TrackSubView.TOP_100 -> R.string.library_subview_top
 }
 
-/** Grouping header label by active sort; null = no headers for this order. */
+/**
+ * Grouping header label following the active sort (audit §4-1 grouping):
+ * artist/album/genre/folder/year sorts head their groups; title heads by
+ * first letter. Unknown values (blank genre, year 0) get the localized
+ * "unknown" label instead of a blank header.
+ */
+@Composable
 private fun sectionLabelFor(sort: TrackSort, subView: TrackSubView): ((Track) -> String)? {
     if (subView != TrackSubView.ALL) return null
-    return when (sort) {
-        TrackSort.TITLE -> { track ->
+    val unknownGenre = stringResource(R.string.unknown_genre)
+    val unknownYear = stringResource(R.string.unknown_year)
+    val unknownFolder = stringResource(R.string.root_folder)
+    if (sort == TrackSort.TITLE) {
+        return { track ->
             track.title.trim().firstOrNull()?.uppercaseChar()?.toString().orEmpty()
         }
-        TrackSort.ARTIST -> { track -> track.artistDisplay }
-        TrackSort.ALBUM -> { track -> track.album }
-        TrackSort.YEAR -> { track ->
-            if (track.year > 0) track.year.toString() else ""
+    }
+    val grouping = TrackSorting.groupingFor(sort) ?: return null
+    return { track ->
+        val key = TrackSorting.groupKey(track, grouping)
+        key.ifBlank {
+            when (sort) {
+                TrackSort.GENRE -> unknownGenre
+                TrackSort.YEAR -> unknownYear
+                TrackSort.FOLDER -> unknownFolder
+                else -> ""
+            }
         }
-        else -> null
     }
 }
 
@@ -1128,22 +1168,377 @@ private fun LayoutItem(
     )
 }
 
+/** Localized label for every sort order (shared by the sort/filter sheet). */
+internal fun trackSortLabelRes(sort: TrackSort): Int = when (sort) {
+    TrackSort.TITLE -> R.string.library_sort_title
+    TrackSort.ARTIST -> R.string.library_sort_artist
+    TrackSort.ALBUM -> R.string.library_sort_album
+    TrackSort.YEAR -> R.string.sort_year
+    TrackSort.DURATION -> R.string.sort_duration
+    TrackSort.DATE_ADDED -> R.string.library_sort_date_added
+    TrackSort.RATING -> R.string.sort_rating
+    TrackSort.PLAY_COUNT -> R.string.sort_play_count
+    TrackSort.GENRE -> R.string.sort_genre
+    TrackSort.ALBUM_ARTIST -> R.string.sort_album_artist
+    TrackSort.FILE_NAME -> R.string.sort_file_name
+    TrackSort.FOLDER -> R.string.sort_folder
+    TrackSort.LAST_PLAYED -> R.string.sort_last_played
+    TrackSort.SIZE -> R.string.sort_size
+    TrackSort.TRACK_NUMBER -> R.string.sort_track_number
+}
+
+/**
+ * Dense sort + filter sheet for the current view: every [TrackSort] with
+ * direction, then the [TrackFilter] arms (favorites, rating, played,
+ * cover, genre, format, duration/year ranges, folder). Edits are a draft
+ * until Apply; Clear resets the filter immediately and in the draft.
+ */
 @Composable
-private fun SortItem(
-    labelRes: Int,
-    value: TrackSort,
-    current: TrackSort,
-    onPick: (TrackSort) -> Unit,
+private fun SortFilterDialog(
+    state: LibraryUiState,
+    onDismiss: () -> Unit,
+    onApply: (TrackSort, Boolean, TrackFilter) -> Unit,
+    onClearFilter: () -> Unit,
 ) {
-    DropdownMenuItem(
-        text = { Text(stringResource(labelRes)) },
-        onClick = { onPick(value) },
-        trailingIcon = {
-            if (value == current) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+    var draftSort by remember { mutableStateOf(state.sort) }
+    var draftAscending by remember { mutableStateOf(state.sortAscending) }
+    var draft by remember { mutableStateOf(state.filter) }
+    var minMinutes by remember {
+        mutableStateOf(
+            if (state.filter.minDurationMs > 0) {
+                (state.filter.minDurationMs / 60_000).toString()
+            } else {
+                ""
+            },
+        )
+    }
+    var maxMinutes by remember {
+        mutableStateOf(
+            if (state.filter.maxDurationMs > 0) {
+                (state.filter.maxDurationMs / 60_000).toString()
+            } else {
+                ""
+            },
+        )
+    }
+    var yearFrom by remember {
+        mutableStateOf(
+            if (state.filter.yearFrom > 0) state.filter.yearFrom.toString() else "",
+        )
+    }
+    var yearTo by remember {
+        mutableStateOf(
+            if (state.filter.yearTo > 0) state.filter.yearTo.toString() else "",
+        )
+    }
+    fun draftFilter(): TrackFilter = draft.copy(
+        minDurationMs = (minMinutes.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 60_000,
+        maxDurationMs = (maxMinutes.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 60_000,
+        yearFrom = yearFrom.toIntOrNull() ?: 0,
+        yearTo = yearTo.toIntOrNull() ?: 0,
+    ).sanitized()
+
+    NavoraDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.library_sort_filter),
+        subtitle = stringResource(
+            R.string.library_filter_active,
+            state.filteredCount,
+            state.totalCount,
+        ),
+        confirmText = stringResource(R.string.library_filter_apply),
+        onConfirm = { onApply(draftSort, draftAscending, draftFilter()) },
+        extraActions = {
+            TextButton(onClick = {
+                draft = TrackFilter.EMPTY
+                minMinutes = ""
+                maxMinutes = ""
+                yearFrom = ""
+                yearTo = ""
+                onClearFilter()
+            }) {
+                Text(stringResource(R.string.library_filter_clear))
             }
         },
-    )
+    ) {
+        Column(
+            Modifier
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = stringResource(R.string.library_sort),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = draftAscending,
+                    onClick = { draftAscending = true },
+                    label = { Text(stringResource(R.string.sort_ascending)) },
+                )
+                FilterChip(
+                    selected = !draftAscending,
+                    onClick = { draftAscending = false },
+                    label = { Text(stringResource(R.string.sort_descending)) },
+                )
+            }
+            TrackSort.entries.forEach { sort ->
+                NavoraChoiceRow(
+                    label = stringResource(trackSortLabelRes(sort)),
+                    selected = sort == draftSort,
+                    onClick = { draftSort = sort },
+                )
+            }
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            Text(
+                text = stringResource(R.string.library_filter),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = draft.favoritesOnly,
+                    onClick = {
+                        draft = draft.copy(favoritesOnly = !draft.favoritesOnly)
+                    },
+                    label = {
+                        Text(stringResource(R.string.library_filter_favorites))
+                    },
+                )
+                PlayedState.entries.forEach { played ->
+                    FilterChip(
+                        selected = draft.playedState == played,
+                        onClick = { draft = draft.copy(playedState = played) },
+                        label = {
+                            Text(
+                                stringResource(
+                                    when (played) {
+                                        PlayedState.ANY ->
+                                            R.string.library_filter_played_any
+                                        PlayedState.PLAYED ->
+                                            R.string.library_filter_played
+                                        PlayedState.UNPLAYED ->
+                                            R.string.library_filter_unplayed
+                                    },
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.library_filter_min_rating),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                (0..5).forEach { rating ->
+                    FilterChip(
+                        selected = draft.minRating == rating,
+                        onClick = { draft = draft.copy(minRating = rating) },
+                        label = {
+                            Text(
+                                if (rating == 0) {
+                                    stringResource(
+                                        R.string.library_filter_rating_any,
+                                    )
+                                } else {
+                                    stringResource(
+                                        R.string.library_filter_rating_at_least,
+                                        rating,
+                                    )
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.library_filter_cover),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf<Boolean?>(null, true, false).forEach { cover ->
+                    FilterChip(
+                        selected = draft.hasCover == cover,
+                        onClick = { draft = draft.copy(hasCover = cover) },
+                        label = {
+                            Text(
+                                stringResource(
+                                    when (cover) {
+                                        null -> R.string.library_filter_cover_any
+                                        true -> R.string.library_filter_cover_with
+                                        false ->
+                                            R.string.library_filter_cover_without
+                                    },
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
+            if (state.availableGenres.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.sort_genre),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.availableGenres.forEach { genre ->
+                        val selected = draft.genres.any {
+                            it.equals(genre, ignoreCase = true)
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                draft = draft.copy(
+                                    genres = if (selected) {
+                                        draft.genres.filterNot {
+                                            it.equals(genre, ignoreCase = true)
+                                        }.toSet()
+                                    } else {
+                                        draft.genres + genre
+                                    },
+                                )
+                            },
+                            label = { Text(genre, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+            if (state.availableFormats.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.library_filter_format),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.availableFormats.forEach { format ->
+                        val selected = format in draft.formats
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                draft = draft.copy(
+                                    formats = if (selected) {
+                                        draft.formats - format
+                                    } else {
+                                        draft.formats + format
+                                    },
+                                )
+                            },
+                            label = {
+                                Text(
+                                    format.uppercase(Locale.ROOT),
+                                    maxLines = 1,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = minMinutes,
+                    onValueChange = { value ->
+                        minMinutes = value.filter { it.isDigit() }.take(5)
+                    },
+                    label = {
+                        Text(stringResource(R.string.library_filter_duration_min))
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = maxMinutes,
+                    onValueChange = { value ->
+                        maxMinutes = value.filter { it.isDigit() }.take(5)
+                    },
+                    label = {
+                        Text(stringResource(R.string.library_filter_duration_max))
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = yearFrom,
+                    onValueChange = { value ->
+                        yearFrom = value.filter { it.isDigit() }.take(4)
+                    },
+                    label = {
+                        Text(stringResource(R.string.library_filter_year_from))
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = yearTo,
+                    onValueChange = { value ->
+                        yearTo = value.filter { it.isDigit() }.take(4)
+                    },
+                    label = {
+                        Text(stringResource(R.string.library_filter_year_to))
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            OutlinedTextField(
+                value = draft.folderContains,
+                onValueChange = { value ->
+                    draft = draft.copy(folderContains = value.take(256))
+                },
+                label = {
+                    Text(stringResource(R.string.library_filter_folder))
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable

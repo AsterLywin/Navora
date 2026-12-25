@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.domain.GroupSorting
 import io.github.asterlywin.navora.core.domain.LibraryGrouping
+import io.github.asterlywin.navora.core.domain.TrackFiltering
 import io.github.asterlywin.navora.core.domain.LibraryStatistics
 import io.github.asterlywin.navora.core.domain.LibraryStats
 import io.github.asterlywin.navora.core.domain.LibrarySubViews
@@ -16,6 +18,7 @@ import io.github.asterlywin.navora.core.model.Artist
 import io.github.asterlywin.navora.core.model.FolderGroup
 import io.github.asterlywin.navora.core.model.Genre
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackFilter
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.YearGroup
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +61,13 @@ data class LibraryUiState(
     val layout: LibraryLayout = LibraryLayout.ROWS,
     val gridColumns: Int = 3,
     val pinnedFolders: Set<String> = emptySet(),
+    /** Active library filter; [TrackFilter.EMPTY] = no filtering. */
+    val filter: TrackFilter = TrackFilter.EMPTY,
+    /** Genre/format values present in the (unfiltered) library, for chips. */
+    val availableGenres: List<String> = emptyList(),
+    val availableFormats: List<String> = emptyList(),
+    /** Tracks after search + filter (before the sub-view), vs [totalCount]. */
+    val filteredCount: Int = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -72,12 +82,32 @@ class LibraryViewModel(
     initialPinnedFolders: Set<String> = emptySet(),
     private val onLayoutChanged: (LibraryLayout, Int) -> Unit = { _, _ -> },
     private val onPinnedFoldersChanged: (Set<String>) -> Unit = {},
+    initialTabSorts: Map<String, Pair<TrackSort, Boolean>> = emptyMap(),
+    private val onTabSortChanged: (String, TrackSort, Boolean) -> Unit =
+        { _, _, _ -> },
+    initialFilter: TrackFilter = TrackFilter.EMPTY,
+    private val onFilterChanged: (TrackFilter) -> Unit = {},
 ) : ViewModel() {
 
     private val tab = MutableStateFlow(LibraryTab.SONGS)
     private val query = MutableStateFlow("")
-    private val sort = MutableStateFlow(initialSort)
-    private val sortAscending = MutableStateFlow(initialAscending)
+    // Per-view sort (audit §4-1): every tab remembers its own order.
+    // Songs/favorites seed from the persisted global sort so existing
+    // installs keep the order they had; group tabs seed from the order
+    // their name implies (years newest-first).
+    private val tabSorts = MutableStateFlow(
+        DEFAULT_TAB_SORTS + mapOf(
+            LibraryTab.SONGS.name to (initialSort to initialAscending),
+            LibraryTab.FAVORITES.name to (initialSort to initialAscending),
+        ) + initialTabSorts.filterKeys { name ->
+            LibraryTab.entries.any { it.name == name }
+        },
+    )
+    private val filter = MutableStateFlow(initialFilter.sanitized())
+
+    private fun sortOf(tabValue: LibraryTab): Pair<TrackSort, Boolean> =
+        tabSorts.value[tabValue.name]
+            ?: DEFAULT_TAB_SORTS.getValue(tabValue.name)
     private val subView = MutableStateFlow(TrackSubView.ALL)
     private val layout = MutableStateFlow(initialLayout)
     private val gridColumns = MutableStateFlow(initialGridColumns.coerceIn(2, 6))
@@ -109,67 +139,101 @@ class LibraryViewModel(
         val folders: List<FolderGroup>,
         val favorites: List<Track>,
         val totalCount: Int,
+        val filteredCount: Int,
         val subViewCounts: Map<TrackSubView, Int>,
         val allTracks: List<Track>,
         val stats: LibraryStats,
+        val availableGenres: List<String>,
+        val availableFormats: List<String>,
     )
 
     private val derived = combine(
         visibleTracks,
         repository.observeFavorites(),
-        combine(sort, sortAscending, subView, pinnedFolders) { s, asc, sv, pf ->
-            listOf(s, asc, sv, pf)
+        combine(tabSorts, subView, pinnedFolders, filter) { sorts, sv, pf, f ->
+            listOf(sorts, sv, pf, f)
         },
     ) { tracks, favorites, ordering ->
         @Suppress("UNCHECKED_CAST")
-        val sortValue = ordering[0] as TrackSort
-        val ascending = ordering[1] as Boolean
-        val subViewValue = ordering[2] as TrackSubView
+        val sorts = ordering[0] as Map<String, Pair<TrackSort, Boolean>>
+        val subViewValue = ordering[1] as TrackSubView
         @Suppress("UNCHECKED_CAST")
-        val pinnedValue = ordering[3] as Set<String>
+        val pinnedValue = ordering[2] as Set<String>
+        val filterValue = ordering[3] as TrackFilter
+        fun viewSort(tabValue: LibraryTab): Pair<TrackSort, Boolean> =
+            sorts[tabValue.name] ?: DEFAULT_TAB_SORTS.getValue(tabValue.name)
         val nowMs = System.currentTimeMillis()
-        val visibleIds = tracks.mapTo(HashSet()) { it.id }
-        val sortedAll = LibraryGrouping.sortTracks(tracks, sortValue, ascending)
+        // Filter first: every tab (songs, groups, favorites) shows the
+        // same filtered library. Chip values come from the unfiltered
+        // set so choosing a genre never hides the other genres.
+        val filtered = TrackFiltering.apply(tracks, filterValue)
+        val filteredIds = filtered.mapTo(HashSet()) { it.id }
+        val (songsSort, songsAsc) = viewSort(LibraryTab.SONGS)
+        val sortedAll = LibraryGrouping.sortTracks(filtered, songsSort, songsAsc)
+        val (albumsSort, albumsAsc) = viewSort(LibraryTab.ALBUMS)
+        val (artistsSort, artistsAsc) = viewSort(LibraryTab.ARTISTS)
+        val (genresSort, genresAsc) = viewSort(LibraryTab.GENRES)
+        val (yearsSort, yearsAsc) = viewSort(LibraryTab.YEARS)
+        val (foldersSort, foldersAsc) = viewSort(LibraryTab.FOLDERS)
+        val (favoritesSort, favoritesAsc) = viewSort(LibraryTab.FAVORITES)
         Derived(
             tracks = if (subViewValue == TrackSubView.ALL) {
                 sortedAll
             } else {
                 LibrarySubViews.tracks(sortedAll, subViewValue, nowMs)
             },
-            albums = LibraryGrouping.albums(tracks),
-            artists = LibraryGrouping.artists(tracks),
-            genres = LibraryGrouping.genres(tracks),
-            years = LibraryGrouping.years(tracks),
-            folders = LibraryGrouping.folders(tracks)
-                .sortedWith(
-                    compareByDescending<FolderGroup> { it.path in pinnedValue }
-                        .thenBy { LibraryGrouping.sortKey(it.path) },
-                ),
+            albums = GroupSorting.albums(
+                LibraryGrouping.albums(filtered), albumsSort, albumsAsc,
+            ),
+            artists = GroupSorting.artists(
+                LibraryGrouping.artists(filtered), artistsSort, artistsAsc,
+            ),
+            genres = GroupSorting.genres(
+                LibraryGrouping.genres(filtered), genresSort, genresAsc,
+            ),
+            years = GroupSorting.years(
+                LibraryGrouping.years(filtered), yearsSort, yearsAsc,
+            ),
+            // Pinned folders stay on top; the view sort orders each part.
+            folders = GroupSorting.folders(
+                LibraryGrouping.folders(filtered), foldersSort, foldersAsc,
+            ).sortedByDescending { it.path in pinnedValue },
             favorites = LibraryGrouping.sortTracks(
-                favorites.filter { fav -> fav.id in visibleIds },
-                sortValue,
-                ascending,
+                favorites.filter { fav -> fav.id in filteredIds },
+                favoritesSort,
+                favoritesAsc,
             ),
             totalCount = tracks.size,
-            subViewCounts = LibrarySubViews.counts(tracks, nowMs),
+            filteredCount = filtered.size,
+            subViewCounts = LibrarySubViews.counts(filtered, nowMs),
             allTracks = sortedAll,
-            stats = LibraryStatistics.of(tracks),
+            stats = LibraryStatistics.of(filtered),
+            availableGenres = TrackFiltering.availableGenres(tracks),
+            availableFormats = TrackFiltering.availableFormats(tracks),
         )
     }.flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<LibraryUiState> = combine(
-        combine(tab, query, sort, sortAscending) { t, q, s, asc -> listOf(t, q, s, asc) },
+        combine(tab, query, tabSorts, filter) { t, q, sorts, f ->
+            listOf(t, q, sorts, f)
+        },
         combine(subView, layout, gridColumns, pinnedFolders) { sv, l, c, pf ->
             listOf(sv, l, c, pf)
         },
         derived,
     ) { head, tail, d ->
         @Suppress("UNCHECKED_CAST")
+        val tabValue = head[0] as LibraryTab
+        @Suppress("UNCHECKED_CAST")
+        val sorts = head[2] as Map<String, Pair<TrackSort, Boolean>>
+        val (sortValue, ascending) = sorts[tabValue.name]
+            ?: DEFAULT_TAB_SORTS.getValue(tabValue.name)
+        @Suppress("UNCHECKED_CAST")
         LibraryUiState(
-            tab = head[0] as LibraryTab,
+            tab = tabValue,
             query = head[1] as String,
-            sort = head[2] as TrackSort,
-            sortAscending = head[3] as Boolean,
+            sort = sortValue,
+            sortAscending = ascending,
             tracks = d.tracks,
             albums = d.albums,
             artists = d.artists,
@@ -178,6 +242,7 @@ class LibraryViewModel(
             folders = d.folders,
             favorites = d.favorites,
             totalCount = d.totalCount,
+            filteredCount = d.filteredCount,
             isLoading = false,
             subView = tail[0] as TrackSubView,
             subViewCounts = d.subViewCounts,
@@ -186,6 +251,9 @@ class LibraryViewModel(
             layout = tail[1] as LibraryLayout,
             gridColumns = tail[2] as Int,
             pinnedFolders = tail[3] as Set<String>,
+            filter = head[3] as TrackFilter,
+            availableGenres = d.availableGenres,
+            availableFormats = d.availableFormats,
         )
     }.catch { e ->
         if (e is kotlinx.coroutines.CancellationException) throw e
@@ -201,10 +269,30 @@ class LibraryViewModel(
         query.value = value
     }
 
+    /** Sets the sort of the CURRENT tab (per-view sort, audit §4-1). */
     fun setSort(value: TrackSort) {
-        sort.value = value
-        onSortChanged(value, sortAscending.value)
+        val current = tab.value
+        val ascending = sortOf(current).second
+        tabSorts.value = tabSorts.value + (current.name to (value to ascending))
+        onTabSortChanged(current.name, value, ascending)
+        onSortChanged(value, ascending)
     }
+
+    fun setSortAscending(value: Boolean) {
+        val current = tab.value
+        val sortValue = sortOf(current).first
+        tabSorts.value = tabSorts.value + (current.name to (sortValue to value))
+        onTabSortChanged(current.name, sortValue, value)
+        onSortChanged(sortValue, value)
+    }
+
+    fun setFilter(value: TrackFilter) {
+        val safe = value.sanitized()
+        filter.value = safe
+        onFilterChanged(safe)
+    }
+
+    fun clearFilter() = setFilter(TrackFilter.EMPTY)
 
     fun setSubView(value: TrackSubView) {
         subView.value = value
@@ -227,11 +315,6 @@ class LibraryViewModel(
         onPinnedFoldersChanged(pinnedFolders.value)
     }
 
-    fun setSortAscending(value: Boolean) {
-        sortAscending.value = value
-        onSortChanged(sort.value, value)
-    }
-
     fun toggleFavorite(track: Track) {
         viewModelScope.launch {
             runCatching { repository.setFavorite(track.id, !track.isFavorite) }
@@ -250,6 +333,17 @@ class LibraryViewModel(
         private const val TAG = "LibraryViewModel"
         private const val SEARCH_DEBOUNCE_MS = 150L
 
+        /** View defaults when a tab has no stored sort of its own. */
+        val DEFAULT_TAB_SORTS: Map<String, Pair<TrackSort, Boolean>> = mapOf(
+            LibraryTab.SONGS.name to (TrackSort.TITLE to true),
+            LibraryTab.ALBUMS.name to (TrackSort.ALBUM to true),
+            LibraryTab.ARTISTS.name to (TrackSort.ARTIST to true),
+            LibraryTab.GENRES.name to (TrackSort.GENRE to true),
+            LibraryTab.YEARS.name to (TrackSort.YEAR to false),
+            LibraryTab.FOLDERS.name to (TrackSort.FOLDER to true),
+            LibraryTab.FAVORITES.name to (TrackSort.TITLE to true),
+        )
+
         fun factory(
             repository: LibraryRepository,
             excludedFolders: StateFlow<Set<String>>,
@@ -261,6 +355,11 @@ class LibraryViewModel(
             initialPinnedFolders: Set<String> = emptySet(),
             onLayoutChanged: (LibraryLayout, Int) -> Unit = { _, _ -> },
             onPinnedFoldersChanged: (Set<String>) -> Unit = {},
+            initialTabSorts: Map<String, Pair<TrackSort, Boolean>> = emptyMap(),
+            onTabSortChanged: (String, TrackSort, Boolean) -> Unit =
+                { _, _, _ -> },
+            initialFilter: TrackFilter = TrackFilter.EMPTY,
+            onFilterChanged: (TrackFilter) -> Unit = {},
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -275,6 +374,10 @@ class LibraryViewModel(
                     initialPinnedFolders,
                     onLayoutChanged,
                     onPinnedFoldersChanged,
+                    initialTabSorts,
+                    onTabSortChanged,
+                    initialFilter,
+                    onFilterChanged,
                 ) as T
         }
     }

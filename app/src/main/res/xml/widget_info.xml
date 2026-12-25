@@ -1,13 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- One size-aware provider: compact/standard/large are picked in the
+     configuration activity; resizing below a style's floor degrades the
+     painted layout (large -> standard -> compact) instead of clipping.
+     updatePeriodMillis stays 0: repaints come from the service's
+     surface-update broadcast, never from a periodic wakeup. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:configure="io.github.asterlywin.navora.WidgetConfigActivity"
     android:description="@string/widget_description"
-    android:initialLayout="@layout/widget_full"
+    android:initialLayout="@layout/widget_large"
+    android:maxResizeHeight="260dp"
+    android:maxResizeWidth="420dp"
+    android:minHeight="110dp"
+    android:minResizeHeight="56dp"
+    android:minResizeWidth="110dp"
     android:minWidth="250dp"
-    android:minHeight="72dp"
-    android:previewLayout="@layout/widget_full"
+    android:previewLayout="@layout/widget_large"
     android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
     android:targetCellWidth="4"
-    android:targetCellHeight="1"
     android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Navora status-bar small icon: the approved headphone silhouette
+     (same geometry as the launcher monochrome icon), single colour so the
+     system can tint it. The red diamond of the launcher icon becomes a
+     cut-out here; a status icon must be an alpha silhouette. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <group
+        android:scaleX="0.92"
+        android:scaleY="0.92"
+        android:translateX="4"
+        android:translateY="4">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M38.92,6 L60.92,5.94 L80.46,17.07 L92.13,35.63 L93.95,55.31 L91.54,65.77 L85.49,54.3 L83.99,38.43 L74.68,23.56 L59.1,14.67 L40.79,14.67 L25.38,23.39 L15.9,38.43 L14.4,54.3 L8.3,65.71 L5.95,55.31 L7.98,35.18 L19.6,16.9 Z M24.68,53.07 L25.22,53.3 L37.1,90.76 L29.02,93.94 L14.83,87.4 L9.48,70.18 L16.87,55.87 Z M74.78,53.07 L83.03,55.87 L90.41,70.18 L85.06,87.4 L70.88,93.94 L62.79,90.76 Z M49.73,60.01 L50.11,59.95 L59.15,69.51 L50,79.3 L40.74,69.62 Z" />
+    </group>
+</vector>

@@ -16,6 +16,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
 import android.util.Size
+import android.view.View
 import android.widget.RemoteViews
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -33,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,6 +57,18 @@ import kotlin.concurrent.thread
  * still works after process death (a throwaway in-process controller lost
  * the command when the service was not already running). An empty queue, a
  * deleted track or a dead process are normal states, never crashes.
+ *
+ * Widget (W1/AIMP expansion): one size-aware provider with three explicit
+ * styles — compact (title + transport + favorite), standard (cover +
+ * title/artist + transport) and large (big cover, title/artist/album,
+ * queue position, progress snapshot with times, shuffle/repeat/favorite
+ * state buttons, seek back/forward + transport). Resizing below a style's
+ * floor degrades the painted layout (large -> standard -> compact) via
+ * [WidgetLogic.layoutKind] instead of clipping; the chosen style itself is
+ * never rewritten. Repaints come only from the service's surface-update
+ * broadcast, widget-host updates and resizes — `updatePeriodMillis` stays
+ * 0, so the large progress bar is an honest snapshot (position + elapsed
+ * while playing, computed at paint time), not a live ticker.
  */
 
 /**
@@ -69,10 +85,97 @@ private fun sendPlaybackCommand(context: Context, command: String) {
     ContextCompat.startForegroundService(context, intent)
 }
 
+/** Pure widget decisions, unit-tested without a widget host. */
+object WidgetLogic {
+
+    enum class Kind { COMPACT, STANDARD, LARGE }
+
+    /**
+     * Layout for an explicit [style] at a host-reported size in dp.
+     * Unknown size (0, e.g. preview or a host that reports nothing) trusts
+     * the style. A known size below the style's floor degrades one step at
+     * a time; a bigger size never upgrades past the chosen style.
+     */
+    fun layoutKind(style: String, widthDp: Int, heightDp: Int): Kind {
+        val chosen = when (style) {
+            WidgetPrefs.STYLE_COMPACT -> Kind.COMPACT
+            WidgetPrefs.STYLE_LARGE -> Kind.LARGE
+            else -> Kind.STANDARD
+        }
+        if (widthDp <= 0 || heightDp <= 0) return chosen
+        // Transport + title need ~190dp; below that only compact fits.
+        if (widthDp < 190) return Kind.COMPACT
+        // Large needs room for cover + progress + two control rows.
+        if (chosen == Kind.LARGE && heightDp < 110) return Kind.STANDARD
+        return chosen
+    }
+
+    /**
+     * Position to paint: the snapshot plus the time elapsed since it was
+     * saved while playing, clamped to the track. A paused or dead-process
+     * snapshot never advances.
+     */
+    fun effectivePositionMs(
+        positionMs: Long,
+        durationMs: Long,
+        playing: Boolean,
+        savedAtMs: Long,
+        nowMs: Long,
+    ): Long {
+        var position = positionMs.coerceAtLeast(0L)
+        if (playing && savedAtMs > 0L && nowMs > savedAtMs) {
+            position += nowMs - savedAtMs
+        }
+        if (durationMs > 0L) position = position.coerceAtMost(durationMs)
+        return position
+    }
+
+    /** ProgressBar value on a 0..1000 scale; unknown duration paints empty. */
+    fun progressPermille(positionMs: Long, durationMs: Long): Int {
+        if (durationMs <= 0L) return 0
+        return ((positionMs.coerceIn(0L, durationMs) * 1000L) / durationMs).toInt()
+    }
+
+    /** `m:ss`, or `h:mm:ss` past an hour. Always Latin digits (LTR row). */
+    fun formatTime(ms: Long): String {
+        val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+        val seconds = totalSeconds % 60L
+        val minutes = (totalSeconds / 60L) % 60L
+        val hours = totalSeconds / 3600L
+        return if (hours > 0L) {
+            "%d:%02d:%02d".format(hours, minutes, seconds)
+        } else {
+            "%d:%02d".format(minutes, seconds)
+        }
+    }
+
+    /** `3 / 12` queue label, or null when there is no queue to report. */
+    fun queueLabel(queueIndex: Int, queueCount: Int): String? =
+        if (queueCount > 0 && queueIndex in 0 until queueCount) {
+            "${queueIndex + 1} / $queueCount"
+        } else {
+            null
+        }
+
+    /** Background drawable for an opacity level (100/75/50/25). */
+    fun backgroundRes(opacityPercent: Int): Int = when {
+        opacityPercent >= 100 -> R.drawable.widget_background
+        opacityPercent >= 75 -> R.drawable.widget_background_75
+        opacityPercent >= 50 -> R.drawable.widget_background_50
+        else -> R.drawable.widget_background_25
+    }
+}
+
 object WidgetPrefs {
     private const val PREFS = "navora_widget"
+
+    /** Standard style; the stored value predates the three-style split. */
     const val STYLE_FULL = "full"
     const val STYLE_COMPACT = "compact"
+    const val STYLE_LARGE = "large"
+
+    /** Opacity levels offered by the configuration activity. */
+    val OPACITY_LEVELS = listOf(100, 75, 50, 25)
 
     fun style(context: Context, widgetId: Int): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -82,19 +185,38 @@ object WidgetPrefs {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean("artwork_$widgetId", true)
 
-    fun save(context: Context, widgetId: Int, style: String, artwork: Boolean) {
+    fun opacityPercent(context: Context, widgetId: Int): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt("opacity_$widgetId", 100)
+
+    fun showQueueInfo(context: Context, widgetId: Int): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("queue_info_$widgetId", true)
+
+    fun save(
+        context: Context,
+        widgetId: Int,
+        style: String,
+        artwork: Boolean,
+        opacityPercent: Int = 100,
+        showQueueInfo: Boolean = true,
+    ) {
         // commit(), not apply(): the config activity finishes right after
         // saving and the widget host may repaint (or the process may die)
         // before an async apply() reaches disk.
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("style_$widgetId", style)
             .putBoolean("artwork_$widgetId", artwork)
+            .putInt("opacity_$widgetId", opacityPercent)
+            .putBoolean("queue_info_$widgetId", showQueueInfo)
             .commit()
     }
 
     fun remove(context: Context, widgetId: Int) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove("style_$widgetId").remove("artwork_$widgetId").apply()
+            .remove("style_$widgetId").remove("artwork_$widgetId")
+            .remove("opacity_$widgetId").remove("queue_info_$widgetId")
+            .apply()
     }
 
     /** Last shown state, so a fresh process still paints the right thing. */
@@ -105,6 +227,16 @@ object WidgetPrefs {
         artwork: String?,
         playing: Boolean,
         hasTrack: Boolean,
+        album: String = "",
+        streamTitle: String? = null,
+        shuffle: Boolean = false,
+        repeat: String = "OFF",
+        favorite: Boolean = false,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        queueIndex: Int = -1,
+        queueCount: Int = 0,
+        savedAtMs: Long = System.currentTimeMillis(),
     ) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("last_title", title)
@@ -112,6 +244,16 @@ object WidgetPrefs {
             .putString("last_artwork", artwork)
             .putBoolean("last_playing", playing)
             .putBoolean("last_has_track", hasTrack)
+            .putString("last_album", album)
+            .putString("last_stream_title", streamTitle)
+            .putBoolean("last_shuffle", shuffle)
+            .putString("last_repeat", repeat)
+            .putBoolean("last_favorite", favorite)
+            .putLong("last_position_ms", positionMs)
+            .putLong("last_duration_ms", durationMs)
+            .putInt("last_queue_index", queueIndex)
+            .putInt("last_queue_count", queueCount)
+            .putLong("last_saved_at_ms", savedAtMs)
             .apply()
     }
 
@@ -121,6 +263,16 @@ object WidgetPrefs {
         val artwork: String?,
         val playing: Boolean,
         val hasTrack: Boolean,
+        val album: String = "",
+        val streamTitle: String? = null,
+        val shuffle: Boolean = false,
+        val repeat: String = "OFF",
+        val favorite: Boolean = false,
+        val positionMs: Long = 0L,
+        val durationMs: Long = 0L,
+        val queueIndex: Int = -1,
+        val queueCount: Int = 0,
+        val savedAtMs: Long = 0L,
     )
 
     fun lastState(context: Context): LastState {
@@ -137,6 +289,16 @@ object WidgetPrefs {
                 artwork = live.currentTrack?.artworkUri,
                 playing = live.isPlaying,
                 hasTrack = live.currentTrack != null,
+                album = live.currentTrack?.album.orEmpty(),
+                streamTitle = live.streamTitle,
+                shuffle = live.shuffle,
+                repeat = live.repeat.name,
+                favorite = live.currentTrack?.isFavorite == true,
+                positionMs = live.positionMs,
+                durationMs = live.durationMs,
+                queueIndex = live.currentIndex,
+                queueCount = live.queue.size,
+                savedAtMs = System.currentTimeMillis(),
             )
         }
         return LastState(
@@ -145,6 +307,16 @@ object WidgetPrefs {
             artwork = prefs.getString("last_artwork", null),
             playing = false, // a dead process is not playing
             hasTrack = prefs.getBoolean("last_has_track", false),
+            album = prefs.getString("last_album", "").orEmpty(),
+            streamTitle = prefs.getString("last_stream_title", null),
+            shuffle = prefs.getBoolean("last_shuffle", false),
+            repeat = prefs.getString("last_repeat", "OFF") ?: "OFF",
+            favorite = prefs.getBoolean("last_favorite", false),
+            positionMs = prefs.getLong("last_position_ms", 0L),
+            durationMs = prefs.getLong("last_duration_ms", 0L),
+            queueIndex = prefs.getInt("last_queue_index", -1),
+            queueCount = prefs.getInt("last_queue_count", 0),
+            savedAtMs = prefs.getLong("last_saved_at_ms", 0L),
         )
     }
 }
@@ -185,6 +357,17 @@ class NavoraWidgetProvider : AppWidgetProvider() {
         appWidgetIds.forEach { id -> updateWidget(context, appWidgetManager, id) }
     }
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        // Resize: repaint off-thread; updateWidget re-reads the options and
+        // degrades/upgrades the layout for the new size.
+        updateWidgetAsync(context, appWidgetId)
+    }
+
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         appWidgetIds.forEach { WidgetPrefs.remove(context, it) }
     }
@@ -200,7 +383,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             Thread(runnable, "navora-widget-refresh").apply { isDaemon = true }
         }
 
-        /** Last decoded cover, keyed by artwork URI, to skip re-decodes. */
+        /** Last decoded cover, keyed by artwork URI + decode size. */
         @Volatile
         private var cachedArtwork: Pair<String, Bitmap>? = null
         private val artworkLock = Any()
@@ -238,45 +421,49 @@ class NavoraWidgetProvider : AppWidgetProvider() {
         fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
             runCatching {
                 val state = WidgetPrefs.lastState(context)
-                val compact = WidgetPrefs.style(context, widgetId) == WidgetPrefs.STYLE_COMPACT
+                val options = runCatching {
+                    manager.getAppWidgetOptions(widgetId)
+                }.getOrNull()
+                val kind = WidgetLogic.layoutKind(
+                    style = WidgetPrefs.style(context, widgetId),
+                    widthDp = options?.getInt(
+                        AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0,
+                    ) ?: 0,
+                    heightDp = options?.getInt(
+                        AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0,
+                    ) ?: 0,
+                )
                 val views = RemoteViews(
                     context.packageName,
-                    if (compact) R.layout.widget_compact else R.layout.widget_full,
+                    when (kind) {
+                        WidgetLogic.Kind.COMPACT -> R.layout.widget_compact
+                        WidgetLogic.Kind.STANDARD -> R.layout.widget_full
+                        WidgetLogic.Kind.LARGE -> R.layout.widget_large
+                    },
+                )
+                views.setInt(
+                    R.id.widget_root,
+                    "setBackgroundResource",
+                    WidgetLogic.backgroundRes(WidgetPrefs.opacityPercent(context, widgetId)),
                 )
                 views.setTextViewText(
                     R.id.widget_title,
                     state.title.ifBlank { context.getString(R.string.widget_empty_title) },
                 )
-                if (!compact) {
-                    views.setTextViewText(
-                        R.id.widget_artist,
-                        state.artist.ifBlank {
-                            context.getString(R.string.widget_empty_artist)
-                        },
-                    )
-                    val artwork = state.artwork
-                    val bitmap = if (
-                        WidgetPrefs.showArtwork(context, widgetId) && !artwork.isNullOrBlank()
-                    ) {
-                        decodeArtwork(context, artwork)
-                    } else {
-                        null
-                    }
-                    if (bitmap != null) {
-                        // The launcher process cannot read a MediaStore
-                        // albumart URI (no grant for it), so the cover is
-                        // decoded here and shipped as a bitmap.
-                        views.setImageViewBitmap(R.id.widget_artwork, bitmap)
-                    } else {
-                        views.setImageViewResource(
-                            R.id.widget_artwork,
-                            R.drawable.ic_launcher_foreground,
-                        )
-                    }
-                }
+                // Red pause while playing: the one accent on the widget.
                 views.setImageViewResource(
                     R.id.widget_play_pause,
-                    if (state.playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
+                    if (state.playing) {
+                        R.drawable.ic_widget_pause_on
+                    } else {
+                        R.drawable.ic_widget_play
+                    },
+                )
+                views.setContentDescription(
+                    R.id.widget_play_pause,
+                    context.getString(
+                        if (state.playing) R.string.widget_pause else R.string.widget_play,
+                    ),
                 )
                 views.setOnClickPendingIntent(
                     R.id.widget_play_pause,
@@ -290,6 +477,18 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                     R.id.widget_previous,
                     actionIntent(context, ACTION_PREVIOUS, 3),
                 )
+                when (kind) {
+                    WidgetLogic.Kind.COMPACT -> paintFavorite(context, views, state)
+                    WidgetLogic.Kind.STANDARD -> {
+                        paintArtist(context, views, state)
+                        paintArtwork(context, views, state, widgetId, sizePx = 192)
+                    }
+                    WidgetLogic.Kind.LARGE -> {
+                        paintArtist(context, views, state)
+                        paintArtwork(context, views, state, widgetId, sizePx = 320)
+                        paintLarge(context, views, state, widgetId)
+                    }
+                }
                 val openApp = PendingIntent.getActivity(
                     context,
                     4,
@@ -302,6 +501,180 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 views.setOnClickPendingIntent(R.id.widget_root, openApp)
                 manager.updateAppWidget(widgetId, views)
             }.onFailure { Log.e(TAG, "Widget update failed", it) }
+        }
+
+        private fun paintArtist(
+            context: Context,
+            views: RemoteViews,
+            state: WidgetPrefs.LastState,
+        ) {
+            views.setTextViewText(
+                R.id.widget_artist,
+                state.artist.ifBlank { context.getString(R.string.widget_empty_artist) },
+            )
+        }
+
+        private fun paintArtwork(
+            context: Context,
+            views: RemoteViews,
+            state: WidgetPrefs.LastState,
+            widgetId: Int,
+            sizePx: Int,
+        ) {
+            if (!WidgetPrefs.showArtwork(context, widgetId)) {
+                // AIMP-style hide-cover: the text column takes the space.
+                views.setViewVisibility(R.id.widget_artwork, View.GONE)
+                return
+            }
+            views.setViewVisibility(R.id.widget_artwork, View.VISIBLE)
+            val artwork = state.artwork
+            val bitmap = if (!artwork.isNullOrBlank()) {
+                decodeArtwork(context, artwork, sizePx)
+            } else {
+                null
+            }
+            if (bitmap != null) {
+                // The launcher process cannot read a MediaStore
+                // albumart URI (no grant for it), so the cover is
+                // decoded here and shipped as a bitmap.
+                views.setImageViewBitmap(R.id.widget_artwork, bitmap)
+            } else {
+                views.setImageViewResource(
+                    R.id.widget_artwork,
+                    R.drawable.ic_launcher_foreground,
+                )
+            }
+        }
+
+        private fun paintFavorite(
+            context: Context,
+            views: RemoteViews,
+            state: WidgetPrefs.LastState,
+        ) {
+            views.setImageViewResource(
+                R.id.widget_favorite,
+                if (state.favorite) {
+                    R.drawable.ic_widget_favorite_on
+                } else {
+                    R.drawable.ic_widget_favorite
+                },
+            )
+            views.setContentDescription(
+                R.id.widget_favorite,
+                context.getString(
+                    if (state.favorite) {
+                        R.string.widget_favorite_remove
+                    } else {
+                        R.string.widget_favorite_add
+                    },
+                ),
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_favorite,
+                actionIntent(context, NavoraWidgetActionReceiver.ACTION_FAVORITE, 7),
+            )
+        }
+
+        /** Large-only rows: album, queue, progress snapshot, state buttons. */
+        private fun paintLarge(
+            context: Context,
+            views: RemoteViews,
+            state: WidgetPrefs.LastState,
+            widgetId: Int,
+        ) {
+            val albumLine = state.album.ifBlank { state.streamTitle.orEmpty() }
+            views.setTextViewText(R.id.widget_album, albumLine)
+            views.setViewVisibility(
+                R.id.widget_album,
+                if (albumLine.isBlank()) View.GONE else View.VISIBLE,
+            )
+            val queueLabel = WidgetLogic.queueLabel(state.queueIndex, state.queueCount)
+            val showQueue = WidgetPrefs.showQueueInfo(context, widgetId) &&
+                queueLabel != null
+            views.setTextViewText(R.id.widget_queue_info, queueLabel.orEmpty())
+            views.setViewVisibility(
+                R.id.widget_queue_info,
+                if (showQueue) View.VISIBLE else View.GONE,
+            )
+            // Snapshot progress: position + elapsed while playing, computed
+            // now. It only moves on the next repaint (state change, host
+            // update, resize) — no periodic wakeup is scheduled for it.
+            val position = WidgetLogic.effectivePositionMs(
+                positionMs = state.positionMs,
+                durationMs = state.durationMs,
+                playing = state.playing,
+                savedAtMs = state.savedAtMs,
+                nowMs = System.currentTimeMillis(),
+            )
+            views.setProgressBar(
+                R.id.widget_progress,
+                1000,
+                WidgetLogic.progressPermille(position, state.durationMs),
+                false,
+            )
+            views.setTextViewText(
+                R.id.widget_position,
+                WidgetLogic.formatTime(position),
+            )
+            views.setTextViewText(
+                R.id.widget_duration,
+                WidgetLogic.formatTime(state.durationMs),
+            )
+            views.setImageViewResource(
+                R.id.widget_shuffle,
+                if (state.shuffle) {
+                    R.drawable.ic_widget_shuffle_on
+                } else {
+                    R.drawable.ic_widget_shuffle
+                },
+            )
+            views.setContentDescription(
+                R.id.widget_shuffle,
+                context.getString(
+                    if (state.shuffle) {
+                        R.string.widget_shuffle_on
+                    } else {
+                        R.string.widget_shuffle_off
+                    },
+                ),
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_shuffle,
+                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SHUFFLE, 5),
+            )
+            views.setImageViewResource(
+                R.id.widget_repeat,
+                when (state.repeat) {
+                    "ONE" -> R.drawable.ic_widget_repeat_one
+                    "ALL" -> R.drawable.ic_widget_repeat_on
+                    else -> R.drawable.ic_widget_repeat
+                },
+            )
+            views.setContentDescription(
+                R.id.widget_repeat,
+                context.getString(
+                    when (state.repeat) {
+                        "ONE" -> R.string.widget_repeat_one
+                        "ALL" -> R.string.widget_repeat_all
+                        else -> R.string.widget_repeat_off
+                    },
+                ),
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_repeat,
+                actionIntent(context, NavoraWidgetActionReceiver.ACTION_REPEAT, 6),
+            )
+            paintFavorite(context, views, state)
+            // RemoteViews cannot drag-seek; step buttons instead (the step
+            // size is the user's seek-step setting in the service).
+            views.setOnClickPendingIntent(
+                R.id.widget_seek_back,
+                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_BACKWARD, 8),
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_seek_forward,
+                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_FORWARD, 9),
+            )
         }
 
         private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent =
@@ -317,33 +690,34 @@ class NavoraWidgetProvider : AppWidgetProvider() {
          * any failure (deleted album, unreadable URI) so the caller paints
          * the placeholder drawable instead.
          */
-        private fun decodeArtwork(context: Context, artworkUri: String): Bitmap? {
-            cachedArtwork?.let { (uri, bitmap) ->
-                if (uri == artworkUri) return bitmap
+        private fun decodeArtwork(context: Context, artworkUri: String, sizePx: Int): Bitmap? {
+            val cacheKey = "$artworkUri@$sizePx"
+            cachedArtwork?.let { (key, bitmap) ->
+                if (key == cacheKey) return bitmap
             }
             synchronized(artworkLock) {
-                cachedArtwork?.let { (uri, bitmap) ->
-                    if (uri == artworkUri) return bitmap
+                cachedArtwork?.let { (key, bitmap) ->
+                    if (key == cacheKey) return bitmap
                 }
                 val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
                 val bitmap = runCatching {
                     if (Build.VERSION.SDK_INT >= 29) {
-                        context.contentResolver.loadThumbnail(uri, Size(192, 192), null)
+                        context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
                     } else {
-                        decodeSampled(context, uri)
+                        decodeSampled(context, uri, sizePx)
                     }
                 }.getOrNull() ?: runCatching {
                     // loadThumbnail only serves MediaStore items; embedded
                     // or file artwork still decodes from the stream.
-                    decodeSampled(context, uri)
+                    decodeSampled(context, uri, sizePx)
                 }.getOrNull()
-                if (bitmap != null) cachedArtwork = artworkUri to bitmap
+                if (bitmap != null) cachedArtwork = cacheKey to bitmap
                 return bitmap
             }
         }
 
         /** Bounds-then-sample decode, for pre-29 and non-MediaStore URIs. */
-        private fun decodeSampled(context: Context, uri: Uri): Bitmap? {
+        private fun decodeSampled(context: Context, uri: Uri, sizePx: Int): Bitmap? {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, bounds)
@@ -351,8 +725,8 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (
-                bounds.outWidth / (sample * 2) >= 192 &&
-                bounds.outHeight / (sample * 2) >= 192
+                bounds.outWidth / (sample * 2) >= sizePx &&
+                bounds.outHeight / (sample * 2) >= sizePx
             ) {
                 sample *= 2
             }
@@ -377,6 +751,11 @@ class NavoraWidgetActionReceiver : BroadcastReceiver() {
                 ACTION_TOGGLE -> sendPlaybackCommand(context, "TOGGLE")
                 ACTION_NEXT -> sendPlaybackCommand(context, "NEXT")
                 ACTION_PREVIOUS -> sendPlaybackCommand(context, "PREVIOUS")
+                ACTION_SHUFFLE -> sendPlaybackCommand(context, "TOGGLE_SHUFFLE")
+                ACTION_REPEAT -> sendPlaybackCommand(context, "CYCLE_REPEAT")
+                ACTION_FAVORITE -> sendPlaybackCommand(context, "TOGGLE_FAVORITE")
+                ACTION_SEEK_BACKWARD -> sendPlaybackCommand(context, "SEEK_BACKWARD")
+                ACTION_SEEK_FORWARD -> sendPlaybackCommand(context, "SEEK_FORWARD")
                 PlaybackService.ACTION_SURFACE_UPDATE -> {
                     // Persist synchronously (cheap), repaint off-thread.
                     WidgetPrefs.saveLastState(
@@ -386,6 +765,27 @@ class NavoraWidgetActionReceiver : BroadcastReceiver() {
                         artwork = intent.getStringExtra(PlaybackService.EXTRA_ARTWORK),
                         playing = intent.getBooleanExtra(PlaybackService.EXTRA_PLAYING, false),
                         hasTrack = intent.getBooleanExtra(PlaybackService.EXTRA_HAS_TRACK, false),
+                        album = intent.getStringExtra(PlaybackService.EXTRA_ALBUM).orEmpty(),
+                        streamTitle = intent.getStringExtra(
+                            PlaybackService.EXTRA_STREAM_TITLE,
+                        ),
+                        shuffle = intent.getBooleanExtra(PlaybackService.EXTRA_SHUFFLE, false),
+                        repeat = intent.getStringExtra(PlaybackService.EXTRA_REPEAT) ?: "OFF",
+                        favorite = intent.getBooleanExtra(
+                            PlaybackService.EXTRA_FAVORITE, false,
+                        ),
+                        positionMs = intent.getLongExtra(
+                            PlaybackService.EXTRA_POSITION_MS, 0L,
+                        ),
+                        durationMs = intent.getLongExtra(
+                            PlaybackService.EXTRA_DURATION_MS, 0L,
+                        ),
+                        queueIndex = intent.getIntExtra(
+                            PlaybackService.EXTRA_QUEUE_INDEX, -1,
+                        ),
+                        queueCount = intent.getIntExtra(
+                            PlaybackService.EXTRA_QUEUE_COUNT, 0,
+                        ),
                     )
                     TileService.requestListeningState(
                         context,
@@ -414,10 +814,20 @@ class NavoraWidgetActionReceiver : BroadcastReceiver() {
         const val ACTION_TOGGLE = "io.github.asterlywin.navora.action.WIDGET_TOGGLE"
         const val ACTION_NEXT = "io.github.asterlywin.navora.action.WIDGET_NEXT"
         const val ACTION_PREVIOUS = "io.github.asterlywin.navora.action.WIDGET_PREVIOUS"
+        const val ACTION_SHUFFLE = "io.github.asterlywin.navora.action.WIDGET_SHUFFLE"
+        const val ACTION_REPEAT = "io.github.asterlywin.navora.action.WIDGET_REPEAT"
+        const val ACTION_FAVORITE = "io.github.asterlywin.navora.action.WIDGET_FAVORITE"
+        const val ACTION_SEEK_BACKWARD =
+            "io.github.asterlywin.navora.action.WIDGET_SEEK_BACKWARD"
+        const val ACTION_SEEK_FORWARD =
+            "io.github.asterlywin.navora.action.WIDGET_SEEK_FORWARD"
     }
 }
 
-/** Widget configuration: full/compact style and artwork on/off, per widget. */
+/**
+ * Widget configuration, per widget: style (compact/standard/large),
+ * artwork on/off, background transparency, queue-position visibility.
+ */
 class WidgetConfigActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -441,31 +851,38 @@ class WidgetConfigActivity : ComponentActivity() {
                     var artwork by rememberSaveable {
                         mutableStateOf(WidgetPrefs.showArtwork(this, widgetId))
                     }
-                    Column(Modifier.fillMaxSize().padding(24.dp)) {
+                    var opacity by rememberSaveable {
+                        mutableIntStateOf(WidgetPrefs.opacityPercent(this, widgetId))
+                    }
+                    var queueInfo by rememberSaveable {
+                        mutableStateOf(WidgetPrefs.showQueueInfo(this, widgetId))
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                    ) {
                         Text(
                             text = stringResource(R.string.widget_config_title),
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Spacer(Modifier.size(16.dp))
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = style == WidgetPrefs.STYLE_FULL,
-                                onClick = { style = WidgetPrefs.STYLE_FULL },
-                            )
-                            Text(stringResource(R.string.widget_config_full))
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = style == WidgetPrefs.STYLE_COMPACT,
-                                onClick = { style = WidgetPrefs.STYLE_COMPACT },
-                            )
-                            Text(stringResource(R.string.widget_config_compact))
+                        listOf(
+                            WidgetPrefs.STYLE_COMPACT to R.string.widget_config_compact,
+                            WidgetPrefs.STYLE_FULL to R.string.widget_config_full,
+                            WidgetPrefs.STYLE_LARGE to R.string.widget_config_large,
+                        ).forEach { (value, labelRes) ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = style == value,
+                                    onClick = { style = value },
+                                )
+                                Text(stringResource(labelRes))
+                            }
                         }
                         Spacer(Modifier.size(12.dp))
                         Row(
@@ -478,10 +895,56 @@ class WidgetConfigActivity : ComponentActivity() {
                             )
                             Switch(checked = artwork, onCheckedChange = { artwork = it })
                         }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.widget_config_queue_info),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = queueInfo,
+                                onCheckedChange = { queueInfo = it },
+                            )
+                        }
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            text = stringResource(R.string.widget_config_transparency),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        WidgetPrefs.OPACITY_LEVELS.forEach { level ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = opacity == level,
+                                    onClick = { opacity = level },
+                                )
+                                Text(
+                                    stringResource(
+                                        when (level) {
+                                            100 -> R.string.widget_config_opacity_opaque
+                                            75 -> R.string.widget_config_opacity_75
+                                            50 -> R.string.widget_config_opacity_50
+                                            else -> R.string.widget_config_opacity_25
+                                        },
+                                    ),
+                                )
+                            }
+                        }
                         Spacer(Modifier.size(24.dp))
                         Button(
                             onClick = {
-                                WidgetPrefs.save(this@WidgetConfigActivity, widgetId, style, artwork)
+                                WidgetPrefs.save(
+                                    this@WidgetConfigActivity,
+                                    widgetId,
+                                    style,
+                                    artwork,
+                                    opacityPercent = opacity,
+                                    showQueueInfo = queueInfo,
+                                )
                                 NavoraWidgetProvider.updateWidgetAsync(
                                     this@WidgetConfigActivity,
                                     widgetId,

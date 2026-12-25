@@ -14,7 +14,12 @@ enum class TrackSource {
 /** AIMP library layouts (audit appendix 2 §3-6): rows, cards, thumbnails grid. */
 enum class LibraryLayout { ROWS, CARDS, THUMBNAILS }
 
-/** Every library sort order in the phase 2 (AIMP-breadth) set. */
+/**
+ * Every library sort order. The first eight are the phase 2 set; the rest
+ * were added for AIMP parity (audit §4-1). Persisted by [name] everywhere
+ * (settings map, smart-playlist rules), so old stored names keep parsing;
+ * new entries are only ever appended, never renamed or reordered.
+ */
 enum class TrackSort {
     TITLE,
     ARTIST,
@@ -24,6 +29,13 @@ enum class TrackSort {
     DATE_ADDED,
     RATING,
     PLAY_COUNT,
+    GENRE,
+    ALBUM_ARTIST,
+    FILE_NAME,
+    FOLDER,
+    LAST_PLAYED,
+    SIZE,
+    TRACK_NUMBER,
 }
 
 /**
@@ -178,8 +190,18 @@ fun sortPlaylistsForManager(
     playlists: List<Playlist>,
     sort: PlaylistManagerSort,
 ): List<Playlist> = when (sort) {
-    PlaylistManagerSort.NAME ->
-        playlists.sortedWith(compareBy<Playlist> { it.name.lowercase() }.thenBy { it.id })
+    PlaylistManagerSort.NAME -> {
+        val collator = NaturalText.collator(java.util.Locale.getDefault())
+        playlists.sortedWith(
+            Comparator<Playlist> { a, b ->
+                NaturalText.compare(
+                    NaturalText.sortKey(a.name),
+                    NaturalText.sortKey(b.name),
+                    collator,
+                )
+            }.thenBy { it.id },
+        )
+    }
     PlaylistManagerSort.CREATED ->
         playlists.sortedWith(compareByDescending<Playlist> { it.createdAtMs }.thenBy { it.id })
     PlaylistManagerSort.MODIFIED -> playlists.sortedWith(
@@ -188,8 +210,8 @@ fun sortPlaylistsForManager(
     )
 }
 
-/** W7 file-browser sort orders (audit §3-10: displayed text / last modified). */
-enum class FileBrowserSort { NAME, MODIFIED }
+/** File-browser sort orders (audit §3-10 displayed text / last modified, plus size). */
+enum class FileBrowserSort { NAME, MODIFIED, SIZE }
 
 data class Bookmark(
     val id: Long,

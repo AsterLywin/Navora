@@ -7,4 +7,13 @@
   <string name="auto_favorites">علاقه‌مندی‌ها</string>
   <string name="auto_folders">پوشه‌ها</string>
   <string name="auto_app_name">ناوُرا</string>
+  <!-- Media notification (Media3 provider + own foreground notification). -->
+  <string name="notification_channel_playback">پخش</string>
+  <string name="notification_previous">قبلی</string>
+  <string name="notification_next">بعدی</string>
+  <string name="notification_play">پخش</string>
+  <string name="notification_pause">مکث</string>
+  <string name="notification_stop">توقف</string>
+  <string name="notification_favorite_add">افزودن به علاقه‌مندی‌ها</string>
+  <string name="notification_favorite_remove">حذف از علاقه‌مندی‌ها</string>
 </resources>

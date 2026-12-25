@@ -10,7 +10,10 @@ import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import io.github.asterlywin.navora.core.dspmath.UserEqPreset
 import io.github.asterlywin.navora.core.model.FileBrowserSort
 import io.github.asterlywin.navora.core.model.LibraryLayout
+import io.github.asterlywin.navora.core.model.PlayedState
 import io.github.asterlywin.navora.core.model.PlaylistManagerSort
+import io.github.asterlywin.navora.core.model.SortTemplate
+import io.github.asterlywin.navora.core.model.TrackFilter
 import io.github.asterlywin.navora.core.model.TrackSort
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -62,6 +65,14 @@ data class NavoraSettings(
     // Phase 2: library / playlist / queue behaviour.
     val librarySort: TrackSort = TrackSort.TITLE,
     val librarySortAscending: Boolean = true,
+    /**
+     * Per-view library sort (audit §4-1: library sort depends on the view),
+     * keyed by library tab name. Missing tabs use their view default;
+     * [librarySort] stays the songs/favorites seed + settings-page value.
+     */
+    val libraryTabSorts: Map<String, Pair<TrackSort, Boolean>> = emptyMap(),
+    /** Persisted library filter (favorites/rating/genre/format/…). */
+    val libraryFilter: TrackFilter = TrackFilter.EMPTY,
     /** W4 library layout + thumbnail grid columns (2..6, audit §3-6). */
     val libraryLayout: LibraryLayout = LibraryLayout.ROWS,
     val libraryGridColumns: Int = 3,
@@ -193,6 +204,10 @@ data class NavoraSettings(
     // W7 managers (audit §3-7/§3-10): persisted list orders.
     val playlistManagerSort: PlaylistManagerSort = PlaylistManagerSort.NAME,
     val fileBrowserSort: FileBrowserSort = FileBrowserSort.NAME,
+    val fileBrowserSortAscending: Boolean = true,
+    /** Last AIMP sorting template + Reverse used on a playlist (audit §4-1). */
+    val playlistSortTemplate: SortTemplate = SortTemplate.DISPLAYED_TEXT,
+    val playlistSortReverse: Boolean = false,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -270,6 +285,8 @@ data class NavoraSettings(
         put(KEY_SLEEP_MINUTES, sleepTimerMinutes.toString())
         put(KEY_LIBRARY_SORT, librarySort.name)
         put(KEY_LIBRARY_SORT_ASC, librarySortAscending.toString())
+        put(KEY_LIBRARY_TAB_SORTS, encodeTabSorts(libraryTabSorts))
+        put(KEY_LIBRARY_FILTER, encodeTrackFilter(libraryFilter))
         put(KEY_LIBRARY_LAYOUT, libraryLayout.name)
         put(KEY_LIBRARY_GRID_COLUMNS, libraryGridColumns.coerceIn(2, 6).toString())
         put(KEY_PINNED_FOLDERS, pinnedFolders.joinToString("\n"))
@@ -340,6 +357,9 @@ data class NavoraSettings(
         put(KEY_SHAKE_SENSITIVITY, shakeSensitivity.coerceIn(1, 10).toString())
         put(KEY_PLAYLIST_MANAGER_SORT, playlistManagerSort.name)
         put(KEY_FILE_BROWSER_SORT, fileBrowserSort.name)
+        put(KEY_FILE_BROWSER_SORT_ASC, fileBrowserSortAscending.toString())
+        put(KEY_PLAYLIST_SORT_TEMPLATE, playlistSortTemplate.name)
+        put(KEY_PLAYLIST_SORT_REVERSE, playlistSortReverse.toString())
     }
 
     companion object {
@@ -357,6 +377,8 @@ data class NavoraSettings(
         const val KEY_SLEEP_MINUTES = "sleep_timer_minutes"
         const val KEY_LIBRARY_SORT = "library_sort"
         const val KEY_LIBRARY_SORT_ASC = "library_sort_ascending"
+        const val KEY_LIBRARY_TAB_SORTS = "library_tab_sorts"
+        const val KEY_LIBRARY_FILTER = "library_filter"
         const val KEY_LIBRARY_LAYOUT = "library_layout"
         const val KEY_LIBRARY_GRID_COLUMNS = "library_grid_columns"
         const val KEY_PINNED_FOLDERS = "pinned_folders"
@@ -427,6 +449,9 @@ data class NavoraSettings(
         const val KEY_SHAKE_SENSITIVITY = "shake_sensitivity"
         const val KEY_PLAYLIST_MANAGER_SORT = "playlist_manager_sort"
         const val KEY_FILE_BROWSER_SORT = "file_browser_sort"
+        const val KEY_FILE_BROWSER_SORT_ASC = "file_browser_sort_ascending"
+        const val KEY_PLAYLIST_SORT_TEMPLATE = "playlist_sort_template"
+        const val KEY_PLAYLIST_SORT_REVERSE = "playlist_sort_reverse"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -479,6 +504,8 @@ data class NavoraSettings(
                 librarySort = enumOrDefault(map[KEY_LIBRARY_SORT], defaults.librarySort),
                 librarySortAscending = map[KEY_LIBRARY_SORT_ASC]?.toBooleanStrictOrNull()
                     ?: defaults.librarySortAscending,
+                libraryTabSorts = decodeTabSorts(map[KEY_LIBRARY_TAB_SORTS]),
+                libraryFilter = decodeTrackFilter(map[KEY_LIBRARY_FILTER]),
                 libraryLayout = enumOrDefault(map[KEY_LIBRARY_LAYOUT], defaults.libraryLayout),
                 libraryGridColumns = (map[KEY_LIBRARY_GRID_COLUMNS]?.toIntOrNull()
                     ?: defaults.libraryGridColumns).coerceIn(2, 6),
@@ -622,6 +649,13 @@ data class NavoraSettings(
                 fileBrowserSort = enumOrDefault(
                     map[KEY_FILE_BROWSER_SORT], defaults.fileBrowserSort,
                 ),
+                fileBrowserSortAscending = map[KEY_FILE_BROWSER_SORT_ASC]
+                    ?.toBooleanStrictOrNull() ?: defaults.fileBrowserSortAscending,
+                playlistSortTemplate = enumOrDefault(
+                    map[KEY_PLAYLIST_SORT_TEMPLATE], defaults.playlistSortTemplate,
+                ),
+                playlistSortReverse = map[KEY_PLAYLIST_SORT_REVERSE]
+                    ?.toBooleanStrictOrNull() ?: defaults.playlistSortReverse,
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.
@@ -643,13 +677,103 @@ data class NavoraSettings(
          */
         internal fun encodeUserPresets(presets: List<UserEqPreset>): String =
             presets.take(UserEqPreset.MAX_PRESETS).joinToString("\n") { preset ->
-                val name = preset.name.encodeToByteArray().joinToString("") { byte ->
-                    val b = byte.toInt() and 0xFF
-                    if (b in 0x21..0x7E && b != '%'.code) b.toChar().toString()
-                    else "%%%02X".format(b)
-                }
+                val name = percentEncode(preset.name)
                 "$name\t${preset.gainsDb.joinToString(",")}\t${preset.preampDb}"
             }
+
+        private fun percentEncode(raw: String): String =
+            raw.encodeToByteArray().joinToString("") { byte ->
+                val b = byte.toInt() and 0xFF
+                if (b in 0x21..0x7E && b != '%'.code) b.toChar().toString()
+                else "%%%02X".format(b)
+            }
+
+        /** "SONGS=TITLE,1;ALBUMS=YEAR,0" — tab name, sort name, ascending flag. */
+        internal fun encodeTabSorts(
+            sorts: Map<String, Pair<TrackSort, Boolean>>,
+        ): String = sorts.entries
+            .filter { it.key.matches(Regex("[A-Z_]{1,32}")) }
+            .take(16)
+            .joinToString(";") { (tab, value) ->
+                "$tab=${value.first.name},${if (value.second) 1 else 0}"
+            }
+
+        internal fun decodeTabSorts(
+            raw: String?,
+        ): Map<String, Pair<TrackSort, Boolean>> {
+            if (raw.isNullOrBlank() || raw.length > 4_096) return emptyMap()
+            return raw.split(";").take(16).mapNotNull { entry ->
+                val tab = entry.substringBefore('=', "")
+                val rest = entry.substringAfter('=', "")
+                if (!tab.matches(Regex("[A-Z_]{1,32}"))) return@mapNotNull null
+                val sort = TrackSort.entries.firstOrNull {
+                    it.name == rest.substringBefore(',')
+                } ?: return@mapNotNull null
+                val ascending = when (rest.substringAfter(',', "")) {
+                    "1" -> true
+                    "0" -> false
+                    else -> return@mapNotNull null
+                }
+                tab to (sort to ascending)
+            }.toMap()
+        }
+
+        /**
+         * Filter as tab-separated fields; free text (genres, folder) is
+         * percent-encoded so separators in it cannot break the format:
+         * fav, minRating, genres(\u0001-joined), formats(csv), minDurMs,
+         * maxDurMs, yearFrom, yearTo, folderContains, playedState, hasCover.
+         */
+        internal fun encodeTrackFilter(filter: TrackFilter): String {
+            val f = filter.sanitized()
+            return listOf(
+                if (f.favoritesOnly) "1" else "0",
+                f.minRating.toString(),
+                f.genres.take(64).joinToString("\u0001") { percentEncode(it) },
+                f.formats.take(64).joinToString(","),
+                f.minDurationMs.toString(),
+                f.maxDurationMs.toString(),
+                f.yearFrom.toString(),
+                f.yearTo.toString(),
+                percentEncode(f.folderContains),
+                f.playedState.name,
+                when (f.hasCover) {
+                    true -> "1"
+                    false -> "0"
+                    null -> ""
+                },
+            ).joinToString("\t")
+        }
+
+        internal fun decodeTrackFilter(raw: String?): TrackFilter {
+            if (raw.isNullOrBlank() || raw.length > 65_536) return TrackFilter.EMPTY
+            val parts = raw.split("\t")
+            if (parts.size != 11) return TrackFilter.EMPTY
+            fun longAt(index: Int): Long =
+                parts[index].toLongOrNull()?.coerceIn(0L, 86_400_000L) ?: 0L
+            fun intAt(index: Int): Int = parts[index].toIntOrNull() ?: 0
+            return TrackFilter(
+                favoritesOnly = parts[0] == "1",
+                minRating = intAt(1),
+                genres = parts[2].split("\u0001").take(64).mapNotNull { encoded ->
+                    decodePercent(encoded)?.trim()?.take(256)
+                        ?.takeIf { it.isNotEmpty() }
+                }.toSet(),
+                formats = parts[3].split(",").take(64)
+                    .map { it.trim().take(16) }.filter { it.isNotEmpty() }.toSet(),
+                minDurationMs = longAt(4),
+                maxDurationMs = longAt(5),
+                yearFrom = intAt(6),
+                yearTo = intAt(7),
+                folderContains = decodePercent(parts[8])?.take(512).orEmpty(),
+                playedState = enumOrDefault(parts[9], PlayedState.ANY),
+                hasCover = when (parts[10]) {
+                    "1" -> true
+                    "0" -> false
+                    else -> null
+                },
+            ).sanitized()
+        }
 
         internal fun decodeUserPresets(raw: String?): List<UserEqPreset> {
             if (raw.isNullOrBlank()) return emptyList()

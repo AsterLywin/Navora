@@ -2,7 +2,6 @@
 
 package io.github.asterlywin.navora.player.service
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -175,8 +174,41 @@ class PlaybackService : MediaLibraryService() {
     /** Serial conflated persist (see launchPersist). */
     private var persistJob: Job? = null
     private var persistJobIsFull: Boolean = false
-    /** True while our own minimal FGS notification (widget command) is up. */
+    /** True while our own media-style FGS notification (widget command) is up. */
     private var ownForegroundNotification: Boolean = false
+
+    /**
+     * Favorite state toggled from a remote surface (notification heart),
+     * by track id. The queue's [Track] copies are immutable snapshots and
+     * QueueManager has no replace-track API, so without this the heart
+     * would keep showing the state from when the queue was loaded.
+     */
+    private val favoriteOverrides = mutableMapOf<Long, Boolean>()
+
+    /** Cached-cover index (see [cachedArtworkFile]), keyed by dir mtime. */
+    private var artworkIndex: Map<String, java.io.File> = emptyMap()
+    private var artworkIndexDirModified: Long = -1L
+
+    /** Track URIs whose embedded artwork extraction was already attempted. */
+    private val artworkExtractionAttempted = mutableSetOf<String>()
+    private var artworkExtractionJob: Job? = null
+
+    /** True after an explicit STOP hid the idle notification (see stopPlayback). */
+    private var idleNotificationSuppressed: Boolean = false
+
+    private fun setIdleNotificationSuppressed(suppressed: Boolean) {
+        if (idleNotificationSuppressed == suppressed) return
+        idleNotificationSuppressed = suppressed
+        runCatching {
+            setShowNotificationForIdlePlayer(
+                if (suppressed) {
+                    SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER
+                } else {
+                    SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS
+                },
+            )
+        }.onFailure { Log.e(TAG, "Idle notification mode change failed", it) }
+    }
 
     // Phase 2 statistics: listened time accumulates per media item while
     // actually playing; a play is counted once per item instance.
@@ -266,17 +298,28 @@ class PlaybackService : MediaLibraryService() {
 
         player.addListener(playerListener)
 
-        val sessionActivity = packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
-            PendingIntent.getActivity(
-                this,
-                0,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
         mediaSession = MediaLibrarySession.Builder(this, player, libraryCallback)
-            .apply { sessionActivity?.let { setSessionActivity(it) } }
+            .apply { nowPlayingContentIntent()?.let { setSessionActivity(it) } }
             .build()
+
+        // Full media notification (cover, controls, favorite/stop) instead
+        // of Media3's default provider: same ID/channel as our own
+        // foreground notification so the two replace each other in place.
+        setMediaNotificationProvider(
+            NavoraMediaNotificationProvider(
+                context = this,
+                notificationId = COMMAND_NOTIFICATION_ID,
+                channelId = COMMAND_CHANNEL_ID,
+                isCurrentFavorite = { currentFavorite() },
+            ),
+        )
+        // Paused-with-queue (and idle-after-error) keeps its notification.
+        // An empty queue cannot leave a zombie: Media3's
+        // shouldShowNotification returns false for an empty timeline and
+        // removes the notification (verified in media3-session 1.11.1).
+        // An explicit STOP switches this to NEVER until the next play
+        // (see stopPlayback), so the stop button actually dismisses it.
+        setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS)
 
         // Crossfade's silent second player: same DSP, no audio focus.
         crossfader = Crossfader(
@@ -584,7 +627,7 @@ class PlaybackService : MediaLibraryService() {
      * ("TOGGLE"/"NEXT"/"PREVIOUS", any [ControlCommand] name works) via
      * startForegroundService. That contract requires startForeground()
      * promptly: Media3 only promotes once playback is user-engaged, so when
-     * nothing is playing we post our own minimal foreground notification
+     * nothing is playing we post our own media-style foreground notification
      * first, run the command (restoring the persisted queue if needed), and
      * then either hand the foreground slot to Media3 (playing) or drop it
      * with STOP_FOREGROUND_REMOVE (still not playing). Everything else
@@ -612,24 +655,66 @@ class PlaybackService : MediaLibraryService() {
         return START_STICKY
     }
 
+    /**
+     * Tap target for both notifications: the app, opened on now-playing.
+     * The extra key/value mirror MainActivity's EXTRA_SHORTCUT /
+     * SHORTCUT_NOW_PLAYING literals; this module cannot depend on :app.
+     */
+    private fun nowPlayingContentIntent(): PendingIntent? =
+        packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+            intent.putExtra(EXTRA_SHORTCUT_KEY, SHORTCUT_NOW_PLAYING_VALUE)
+            PendingIntent.getActivity(
+                this,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+    /** Service PendingIntent running one [ControlCommand] via [ACTION_COMMAND]. */
+    private fun commandPendingIntent(command: ControlCommand): PendingIntent {
+        val intent = Intent(this, PlaybackService::class.java)
+            .setAction(ACTION_COMMAND)
+            .putExtra(EXTRA_COMMAND, command.name)
+        return PendingIntent.getService(
+            this,
+            // Distinct request code per command, or the extras would
+            // collapse into whichever PendingIntent was created first.
+            command.ordinal,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun postOwnForegroundNotification() {
         runCatching {
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(
                 NotificationChannel(
                     COMMAND_CHANNEL_ID,
-                    getString(R.string.auto_app_name),
+                    getString(R.string.notification_channel_playback),
                     NotificationManager.IMPORTANCE_LOW,
                 ),
             )
-            val notification = Notification.Builder(this, COMMAND_CHANNEL_ID)
-                .setContentTitle(
-                    queueManager.current?.title ?: getString(R.string.auto_app_name),
-                )
-                .setContentText(queueManager.current?.artistDisplay.orEmpty())
-                .setSmallIcon(android.R.drawable.ic_media_play)
-                .setOngoing(true)
-                .build()
+            val track = queueManager.current
+            val notification = buildOwnMediaNotification(
+                context = this,
+                channelId = COMMAND_CHANNEL_ID,
+                title = notificationContentTitle(
+                    track?.title,
+                    getString(R.string.auto_app_name),
+                ),
+                text = notificationContentText(track?.artistDisplay, track?.album),
+                largeIcon = track?.let { decodeNotificationArtwork(it) },
+                isPlaying = ::player.isInitialized && player.playWhenReady,
+                sessionToken = mediaSession?.platformToken,
+                contentIntent = nowPlayingContentIntent(),
+                // Swipe-dismiss while paused = STOP (see buildOwnMediaNotification).
+                deleteIntent = commandPendingIntent(ControlCommand.STOP),
+                previousIntent = commandPendingIntent(ControlCommand.PREVIOUS),
+                toggleIntent = commandPendingIntent(ControlCommand.TOGGLE),
+                nextIntent = commandPendingIntent(ControlCommand.NEXT),
+            )
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(
                     COMMAND_NOTIFICATION_ID,
@@ -641,6 +726,23 @@ class PlaybackService : MediaLibraryService() {
             }
             ownForegroundNotification = true
         }.onFailure { Log.e(TAG, "Posting command foreground notification failed", it) }
+    }
+
+    /**
+     * Large icon for our own notification: the full-resolution cached
+     * cover when present, else the track's artwork URI (MediaStore
+     * thumbnail), decoded downsampled to <=512px. Bounded synchronous
+     * decode: this runs on the widget-command path, which must call
+     * startForeground promptly, and 512px is a few ms from a local file.
+     */
+    private fun decodeNotificationArtwork(track: Track): android.graphics.Bitmap? {
+        cachedArtworkFile(track.uri)?.let { file ->
+            ArtworkCache.decodeDownsampled(file, NOTIFICATION_ARTWORK_MAX_PX)
+                ?.let { return it }
+        }
+        val uri = track.artworkUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: return null
+        return ArtworkCache.decodeDownsampled(this, uri, NOTIFICATION_ARTWORK_MAX_PX)
     }
 
     /**
@@ -680,6 +782,7 @@ class PlaybackService : MediaLibraryService() {
         headsetPressJob?.cancel()
         idleCloseJob?.cancel()
         restoreJob?.cancel()
+        artworkExtractionJob?.cancel()
         crossfader?.release()
         crossfader = null
         if (::outputMonitor.isInitialized) outputMonitor.clearBitPerfect()
@@ -847,6 +950,11 @@ class PlaybackService : MediaLibraryService() {
         playerTrimmed = false
         player.stop()
         player.clearMediaItems()
+        // Empty timeline: Media3 removes the notification on update.
+        // Trigger explicitly so a cleared queue never leaves one behind
+        // even if the timeline event is coalesced.
+        runCatching { triggerNotificationUpdate() }
+            .onFailure { Log.e(TAG, "Notification update failed", it) }
         publishState()
         scope.launch {
             runCatching { repository.clearQueue() }
@@ -863,6 +971,8 @@ class PlaybackService : MediaLibraryService() {
         player.playbackState == Player.STATE_IDLE || player.playerError != null
 
     fun play() {
+        // Undo a previous STOP's idle-notification suppression.
+        setIdleNotificationSuppressed(false)
         if (queueManager.isEmpty) {
             // Widget/Tile/Auto resume after process death: restore the
             // persisted queue first, then play it. During an in-flight
@@ -1122,7 +1232,15 @@ class PlaybackService : MediaLibraryService() {
     fun stopPlayback() {
         reconnectJob?.cancel()
         reconnecting = false
+        // A stop during restore cancels the recorded play intent, like pause.
+        pendingPlayIntent = false
+        pendingRestoreAction = null
         player.stop()
+        // STOP must dismiss the notification: with the idle mode at ALWAYS
+        // Media3 would repost it for the stopped (STATE_IDLE, queue kept)
+        // player. NEVER only affects the idle state — a later pause still
+        // shows — and play()/loadQueueIntoPlayer restore ALWAYS.
+        setIdleNotificationSuppressed(true)
         persistQueueMeta()
         publishState()
     }
@@ -1185,12 +1303,24 @@ class PlaybackService : MediaLibraryService() {
         seekToIndex(index)
     }
 
+    /** Favorite state of [track], honouring remote-surface toggles. */
+    private fun favoriteOf(track: Track?): Boolean =
+        track?.let { favoriteOverrides[it.id] ?: it.isFavorite } ?: false
+
+    private fun currentFavorite(): Boolean = favoriteOf(queueManager.current)
+
     fun toggleFavoriteCurrent() {
         val track = queueManager.current ?: return
         scope.launch {
             runCatching {
                 val fresh = repository.trackById(track.id) ?: track
-                repository.setFavorite(track.id, !fresh.isFavorite)
+                val newFavorite = !fresh.isFavorite
+                repository.setFavorite(track.id, newFavorite)
+                favoriteOverrides[track.id] = newFavorite
+                // Flip the notification heart and tell widget surfaces.
+                publishState()
+                runCatching { triggerNotificationUpdate() }
+                    .onFailure { Log.e(TAG, "Notification update failed", it) }
             }.onFailure { Log.e(TAG, "Favorite toggle failed", it) }
         }
     }
@@ -1290,6 +1420,9 @@ class PlaybackService : MediaLibraryService() {
 
     private fun loadQueueIntoPlayer(startIndex: Int, startPositionMs: Long, playWhenReady: Boolean) {
         pausedAtMs = 0L
+        // A freshly loaded queue gets its notification back even if a
+        // previous STOP suppressed the idle one.
+        setIdleNotificationSuppressed(false)
         playerTrimmed = wantsTrim()
         if (playerTrimmed) {
             val current = queueManager.queue.getOrNull(startIndex)
@@ -1315,6 +1448,9 @@ class PlaybackService : MediaLibraryService() {
         applyReplayGain()
         publishState()
         persistQueue()
+        ensureArtworkCached(
+            queueManager.queue.getOrNull(startIndex) ?: queueManager.current,
+        )
         if (playWhenReady) maybeArmSleepTimerFromSettings()
     }
 
@@ -1672,32 +1808,61 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Widget/Tile sync: broadcast only when what they show changed (track or
-     * playing), never on the position ticker.
+     * Widget/Tile sync: broadcast only when what they show changed, never
+     * on the position ticker. Position/duration ride along as a snapshot
+     * at broadcast time; they are not part of the change signature.
      */
     private fun notifySurfaces(state: PlaybackState) {
         val track = state.currentTrack
         notifySurfaces(
             title = track?.title.orEmpty(),
             artist = track?.artistDisplay.orEmpty(),
+            album = track?.album.orEmpty(),
             artworkUri = track?.artworkUri,
             playing = state.isPlaying,
             hasTrack = track != null,
             streamTitle = state.streamTitle,
+            shuffle = state.shuffle,
+            repeat = state.repeat,
+            favorite = favoriteOf(track),
+            positionMs = state.positionMs,
+            durationMs = state.durationMs,
+            queueIndex = state.currentIndex,
+            queueCount = state.queue.size,
         )
     }
 
     private fun notifySurfaces(
         title: String,
         artist: String,
+        album: String,
         artworkUri: String?,
         playing: Boolean,
         hasTrack: Boolean,
         streamTitle: String?,
+        shuffle: Boolean,
+        repeat: RepeatMode,
+        favorite: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        queueIndex: Int,
+        queueCount: Int,
     ) {
         // A live stream title replaces the station name on surfaces.
         val shownTitle = streamTitle?.takeIf { it.isNotBlank() } ?: title
-        val signature = "$shownTitle|$playing|$artist|$artworkUri|$hasTrack"
+        val signature = surfaceSignature(
+            shownTitle = shownTitle,
+            playing = playing,
+            artist = artist,
+            album = album,
+            artworkUri = artworkUri,
+            hasTrack = hasTrack,
+            shuffle = shuffle,
+            repeat = repeat,
+            favorite = favorite,
+            queueIndex = queueIndex,
+            queueCount = queueCount,
+        )
         if (signature == lastWidgetSignature) return
         lastWidgetSignature = signature
         runCatching {
@@ -1705,10 +1870,18 @@ class PlaybackService : MediaLibraryService() {
                 Intent(ACTION_SURFACE_UPDATE).setPackage(packageName).apply {
                     putExtra(EXTRA_TITLE, shownTitle)
                     putExtra(EXTRA_ARTIST, artist)
+                    putExtra(EXTRA_ALBUM, album)
                     putExtra(EXTRA_ARTWORK, artworkUri)
                     putExtra(EXTRA_PLAYING, playing)
                     putExtra(EXTRA_HAS_TRACK, hasTrack)
                     putExtra(EXTRA_STREAM_TITLE, streamTitle)
+                    putExtra(EXTRA_SHUFFLE, shuffle)
+                    putExtra(EXTRA_REPEAT, repeat.name)
+                    putExtra(EXTRA_FAVORITE, favorite)
+                    putExtra(EXTRA_POSITION_MS, positionMs)
+                    putExtra(EXTRA_DURATION_MS, durationMs)
+                    putExtra(EXTRA_QUEUE_INDEX, queueIndex)
+                    putExtra(EXTRA_QUEUE_COUNT, queueCount)
                 },
             )
         }.onFailure { Log.e(TAG, "Surface update broadcast failed", it) }
@@ -1721,10 +1894,22 @@ class PlaybackService : MediaLibraryService() {
         notifySurfaces(
             title = track?.title.orEmpty(),
             artist = track?.artistDisplay.orEmpty(),
+            album = track?.album.orEmpty(),
             artworkUri = track?.artworkUri,
             playing = false,
             hasTrack = track != null,
             streamTitle = null,
+            shuffle = queueManager.shuffle,
+            repeat = queueManager.repeat,
+            favorite = favoriteOf(track),
+            positionMs = if (::player.isInitialized) {
+                player.currentPosition.coerceAtLeast(0L)
+            } else {
+                0L
+            },
+            durationMs = track?.durationMs ?: 0L,
+            queueIndex = queueManager.currentIndex,
+            queueCount = queueManager.queue.size,
         )
     }
 
@@ -1826,6 +2011,7 @@ class PlaybackService : MediaLibraryService() {
             updateWakeMode()
             publishState()
             persistQueueMeta()
+            ensureArtworkCached(queueManager.current)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1916,6 +2102,69 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Full-resolution cached cover for [trackUri], if the shared artwork
+     * cache holds one. The directory listing is indexed once and reused
+     * until the directory's mtime changes, so mapping a whole queue to
+     * media items does not list the directory per track.
+     */
+    private fun cachedArtworkFile(trackUri: String): java.io.File? {
+        val dir = ArtworkCache.dir(this)
+        val modified = runCatching { dir.lastModified() }.getOrDefault(-1L)
+        if (modified != artworkIndexDirModified) {
+            artworkIndexDirModified = modified
+            artworkIndex = runCatching { dir.listFiles() }.getOrNull()
+                ?.let { ArtworkCache.buildIndex(it.asList()) }
+                ?: emptyMap()
+        }
+        return artworkIndex[ArtworkCache.keyPrefix(trackUri)]
+    }
+
+    /**
+     * Make sure the current track's embedded cover reaches the shared
+     * cache: MediaStore's albumart thumbnail is what the notification
+     * would otherwise show. Extraction is async IO, attempted once per
+     * track URI per service run, and only for local files.
+     */
+    private fun ensureArtworkCached(track: Track?) {
+        if (track == null) return
+        if (!ArtworkCache.isLocalTrackUri(track.uri)) return
+        if (cachedArtworkFile(track.uri) != null) return
+        if (!artworkExtractionAttempted.add(track.uri)) return
+        artworkExtractionJob?.cancel()
+        artworkExtractionJob = scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                ArtworkCache.extractEmbeddedArtwork(this@PlaybackService, track.uri)
+            } ?: return@launch
+            // The directory changed; drop the stale index.
+            artworkIndexDirModified = -1L
+            if (queueManager.current?.uri != track.uri) return@launch
+            // Point the live media item at the full-resolution cover.
+            // Media3's bitmap cache is keyed by artwork URI, so a plain
+            // notification update would keep serving the thumbnail.
+            runCatching {
+                val index = player.currentMediaItemIndex
+                val item = player.currentMediaItem
+                if (item != null && index in 0 until player.mediaItemCount &&
+                    item.mediaId == track.id.toString()
+                ) {
+                    player.replaceMediaItem(
+                        index,
+                        item.buildUpon()
+                            .setMediaMetadata(
+                                item.mediaMetadata.buildUpon()
+                                    .setArtworkUri(Uri.fromFile(file))
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                }
+            }.onFailure { Log.e(TAG, "Artwork media item update failed", it) }
+            runCatching { triggerNotificationUpdate() }
+                .onFailure { Log.e(TAG, "Notification update failed", it) }
+        }
+    }
+
     private fun Track.toMediaItem(): MediaItem =
         MediaItem.Builder()
             .setMediaId(id.toString())
@@ -1940,7 +2189,12 @@ class PlaybackService : MediaLibraryService() {
                     .setArtist(artistDisplay)
                     .setAlbumTitle(album)
                     .setAlbumArtist(albumArtist)
-                    .setArtworkUri(artworkUri?.let { Uri.parse(it) })
+                    // Prefer the full-resolution cached cover over the
+                    // MediaStore albumart thumbnail in artworkUri.
+                    .setArtworkUri(
+                        cachedArtworkFile(uri)?.let { Uri.fromFile(it) }
+                            ?: artworkUri?.let { Uri.parse(it) },
+                    )
                     .build(),
             )
             .build()
@@ -2423,10 +2677,42 @@ class PlaybackService : MediaLibraryService() {
             "io.github.asterlywin.navora.action.SURFACE_UPDATE"
         const val EXTRA_TITLE = "title"
         const val EXTRA_ARTIST = "artist"
+        const val EXTRA_ALBUM = "album"
         const val EXTRA_ARTWORK = "artwork"
         const val EXTRA_PLAYING = "playing"
         const val EXTRA_HAS_TRACK = "has_track"
         const val EXTRA_STREAM_TITLE = "stream_title"
+        const val EXTRA_SHUFFLE = "shuffle"
+        /** Repeat mode name: OFF / ALL / ONE ([RepeatMode] name). */
+        const val EXTRA_REPEAT = "repeat"
+        const val EXTRA_FAVORITE = "favorite"
+        /** Position snapshot at broadcast time (no per-tick broadcasts). */
+        const val EXTRA_POSITION_MS = "position_ms"
+        const val EXTRA_DURATION_MS = "duration_ms"
+        const val EXTRA_QUEUE_INDEX = "queue_index"
+        const val EXTRA_QUEUE_COUNT = "queue_count"
+
+        /**
+         * Change signature for surface broadcasts. Position/duration are
+         * deliberately absent: including them would broadcast on every
+         * position tick.
+         */
+        internal fun surfaceSignature(
+            shownTitle: String,
+            playing: Boolean,
+            artist: String,
+            album: String,
+            artworkUri: String?,
+            hasTrack: Boolean,
+            shuffle: Boolean,
+            repeat: RepeatMode,
+            favorite: Boolean,
+            queueIndex: Int,
+            queueCount: Int,
+        ): String = listOf(
+            shownTitle, playing, artist, album, artworkUri, hasTrack,
+            shuffle, repeat.name, favorite, queueIndex, queueCount,
+        ).joinToString("|")
 
         /** Widget/Tile command start: action + [EXTRA_COMMAND] name. */
         const val ACTION_COMMAND =
@@ -2435,6 +2721,12 @@ class PlaybackService : MediaLibraryService() {
 
         private const val COMMAND_CHANNEL_ID = "navora_playback_command"
         private const val COMMAND_NOTIFICATION_ID = 0x4E56
+        private const val NOTIFICATION_ARTWORK_MAX_PX = 512
+
+        // Mirrors of MainActivity.EXTRA_SHORTCUT / SHORTCUT_NOW_PLAYING
+        // (this module cannot depend on :app). Keep in sync.
+        private const val EXTRA_SHORTCUT_KEY = "shortcut"
+        private const val SHORTCUT_NOW_PLAYING_VALUE = "now_playing"
         private const val OWN_FOREGROUND_TIMEOUT_MS = 10_000L
         private const val PERSIST_BLOCKING_TIMEOUT_MS = 2_000L
         private const val DSP_COALESCE_MS = 50L

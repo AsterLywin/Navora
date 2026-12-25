@@ -7,4 +7,13 @@
   <string name="auto_favorites">Favorites</string>
   <string name="auto_folders">Folders</string>
   <string name="auto_app_name">Navora</string>
+  <!-- Media notification (Media3 provider + own foreground notification). -->
+  <string name="notification_channel_playback">Playback</string>
+  <string name="notification_previous">Previous</string>
+  <string name="notification_next">Next</string>
+  <string name="notification_play">Play</string>
+  <string name="notification_pause">Pause</string>
+  <string name="notification_stop">Stop</string>
+  <string name="notification_favorite_add">Add to favorites</string>
+  <string name="notification_favorite_remove">Remove from favorites</string>
 </resources>

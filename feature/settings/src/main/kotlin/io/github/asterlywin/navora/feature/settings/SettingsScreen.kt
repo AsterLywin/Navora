@@ -896,6 +896,13 @@ fun SettingsScreen(
                                 TrackSort.DATE_ADDED -> R.string.sort_date_added
                                 TrackSort.RATING -> R.string.sort_rating
                                 TrackSort.PLAY_COUNT -> R.string.sort_play_count
+                                TrackSort.GENRE -> R.string.sort_genre
+                                TrackSort.ALBUM_ARTIST -> R.string.sort_album_artist
+                                TrackSort.FILE_NAME -> R.string.sort_file_name
+                                TrackSort.FOLDER -> R.string.sort_folder
+                                TrackSort.LAST_PLAYED -> R.string.sort_last_played
+                                TrackSort.SIZE -> R.string.sort_size
+                                TrackSort.TRACK_NUMBER -> R.string.sort_track_number
                             }
                         },
                     ) { set(settings.copy(librarySort = it)) },

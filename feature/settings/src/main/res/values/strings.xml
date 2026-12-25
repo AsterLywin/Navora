@@ -334,4 +334,11 @@
     <string name="settings_shake_enabled_desc">Shake the phone while Navora is open to skip to the next track</string>
     <string name="settings_shake_sensitivity">Shake sensitivity</string>
     <string name="settings_shake_sensitivity_desc">Higher reacts to a lighter shake</string>
+  <string name="sort_genre">Genre</string>
+  <string name="sort_album_artist">Album artist</string>
+  <string name="sort_file_name">File name</string>
+  <string name="sort_folder">Folder</string>
+  <string name="sort_last_played">Last played</string>
+  <string name="sort_size">Size</string>
+  <string name="sort_track_number">Track number</string>
 </resources>

@@ -50,5 +50,13 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/widget_next"
             android:src="@drawable/ic_widget_next" />
+
+        <ImageButton
+            android:id="@+id/widget_favorite"
+            android:layout_width="36dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/widget_favorite_add"
+            android:src="@drawable/ic_widget_favorite" />
     </LinearLayout>
 </LinearLayout>

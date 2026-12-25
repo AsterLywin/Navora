@@ -4,6 +4,7 @@ import io.github.asterlywin.navora.core.model.Album
 import io.github.asterlywin.navora.core.model.Artist
 import io.github.asterlywin.navora.core.model.FolderGroup
 import io.github.asterlywin.navora.core.model.Genre
+import io.github.asterlywin.navora.core.model.NaturalText
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.YearGroup
@@ -11,54 +12,20 @@ import io.github.asterlywin.navora.core.model.YearGroup
 object LibraryGrouping {
 
     /**
-     * Every phase 2 sort order. Ties always fall back to title so the order
-     * is stable and total; unknown year (0) sorts last ascending.
+     * Every sort order, delegated to [TrackSorting]: locale collation with
+     * natural numbers, missing values last in BOTH directions (the old
+     * descending = reversed-list put unknown years/ratings first).
      */
-    fun sortTracks(tracks: List<Track>, sort: TrackSort, ascending: Boolean = true): List<Track> {
-        // Decorate-sort-undecorate: sortKey() lowercases + normalizes, and
-        // a comparator calling it per comparison made a 10k-track sort do
-        // ~10^5 string rebuilds (smart-playlist refresh after every play).
-        // Keys are computed once per track here.
-        class Keyed(val track: Track) {
-            val title: String = sortKey(track.title)
-            val artist: String = sortKey(track.artistDisplay)
-            val album: String = sortKey(track.album)
-        }
-        val byTitle = compareBy<Keyed> { it.title }
-            .thenBy { it.artist }
-            .thenBy { it.track.id }
-        val comparator = when (sort) {
-            TrackSort.TITLE -> byTitle
-            TrackSort.ARTIST -> compareBy<Keyed> { it.artist }
-                .thenBy { it.album }
-                .thenBy { it.track.discNumber }
-                .thenBy { it.track.trackNumber }
-                .then(byTitle)
-            TrackSort.ALBUM -> compareBy<Keyed> { it.album }
-                .thenBy { it.track.discNumber }
-                .thenBy { it.track.trackNumber }
-                .then(byTitle)
-            TrackSort.YEAR -> compareBy<Keyed> {
-                if (it.track.year <= 0) Int.MAX_VALUE else it.track.year
-            }
-                .thenBy { it.album }
-                .thenBy { it.track.trackNumber }
-                .then(byTitle)
-            TrackSort.DURATION -> compareBy<Keyed> { it.track.durationMs.coerceAtLeast(0L) }
-                .then(byTitle)
-            TrackSort.DATE_ADDED -> compareBy<Keyed> { it.track.dateAddedSec }
-                .then(byTitle)
-            TrackSort.RATING -> compareBy<Keyed> { it.track.rating.coerceIn(0, 5) }
-                .then(byTitle)
-            TrackSort.PLAY_COUNT -> compareBy<Keyed> { it.track.playCount.coerceAtLeast(0) }
-                .then(byTitle)
-        }
-        val sorted = tracks.map { Keyed(it) }.sortedWith(comparator).map { it.track }
-        return if (ascending) sorted else sorted.reversed()
-    }
+    fun sortTracks(
+        tracks: List<Track>,
+        sort: TrackSort,
+        ascending: Boolean = true,
+        locale: java.util.Locale = java.util.Locale.getDefault(),
+    ): List<Track> = TrackSorting.sort(tracks, sort, ascending, locale)
 
-    fun albums(tracks: List<Track>): List<Album> =
-        tracks.groupBy { it.album to it.albumArtist }
+    fun albums(tracks: List<Track>): List<Album> {
+        val collator = NaturalText.collator(java.util.Locale.getDefault())
+        return tracks.groupBy { it.album to it.albumArtist }
             .map { (key, albumTracks) ->
                 val ordered = sortTracks(albumTracks, TrackSort.ALBUM)
                 Album(
@@ -70,10 +37,15 @@ object LibraryGrouping {
                     trackIds = ordered.map { it.id },
                 )
             }
-            .sortedBy { sortKey(it.title) + "\u0000" + sortKey(it.artist) }
+            .sortedWith { a, b ->
+                val byTitle = NaturalText.compare(sortKey(a.title), sortKey(b.title), collator)
+                if (byTitle != 0) byTitle else NaturalText.compare(sortKey(a.artist), sortKey(b.artist), collator)
+            }
+    }
 
-    fun artists(tracks: List<Track>): List<Artist> =
-        tracks.groupBy { it.artistDisplay }
+    fun artists(tracks: List<Track>): List<Artist> {
+        val collator = NaturalText.collator(java.util.Locale.getDefault())
+        return tracks.groupBy { it.artistDisplay }
             .map { (name, artistTracks) ->
                 Artist(
                     name = name,
@@ -82,11 +54,17 @@ object LibraryGrouping {
                     trackIds = sortTracks(artistTracks, TrackSort.ARTIST).map { it.id },
                 )
             }
-            .sortedBy { sortKey(it.name) }
+            .sortedWith { a, b ->
+                NaturalText.compare(
+                    sortKey(a.name), sortKey(b.name), collator,
+                )
+            }
+    }
 
     /** Genres, alphabetical; tracks without a genre tag group under a blank name, last. */
-    fun genres(tracks: List<Track>): List<Genre> =
-        tracks.groupBy { it.genre?.trim().orEmpty() }
+    fun genres(tracks: List<Track>): List<Genre> {
+        val collator = NaturalText.collator(java.util.Locale.getDefault())
+        return tracks.groupBy { it.genre?.trim().orEmpty() }
             .map { (name, genreTracks) ->
                 Genre(
                     name = name,
@@ -95,7 +73,17 @@ object LibraryGrouping {
                     trackIds = sortTracks(genreTracks, TrackSort.ARTIST).map { it.id },
                 )
             }
-            .sortedBy { (if (it.name.isBlank()) "1" else "0") + sortKey(it.name) }
+            .sortedWith { a, b ->
+                when {
+                    a.name.isBlank() && b.name.isBlank() -> 0
+                    a.name.isBlank() -> 1
+                    b.name.isBlank() -> -1
+                    else -> NaturalText.compare(
+                        sortKey(a.name), sortKey(b.name), collator,
+                    )
+                }
+            }
+    }
 
     /** Years, newest first; tracks without a year tag group under 0, last. */
     fun years(tracks: List<Track>): List<YearGroup> =
@@ -111,8 +99,9 @@ object LibraryGrouping {
             .sortedWith(compareBy({ it.year == 0 }, { -it.year }))
 
     /** Folders by path; the storage root (blank path) comes first. */
-    fun folders(tracks: List<Track>): List<FolderGroup> =
-        tracks.groupBy { it.folderPath.trim().trimEnd('/') }
+    fun folders(tracks: List<Track>): List<FolderGroup> {
+        val collator = NaturalText.collator(java.util.Locale.getDefault())
+        return tracks.groupBy { it.folderPath.trim().trimEnd('/') }
             .map { (path, folderTracks) ->
                 FolderGroup(
                     path = path,
@@ -121,7 +110,12 @@ object LibraryGrouping {
                     trackIds = sortTracks(folderTracks, TrackSort.TITLE).map { it.id },
                 )
             }
-            .sortedBy { sortKey(it.path) }
+            .sortedWith { a, b ->
+                NaturalText.compare(
+                    sortKey(a.path), sortKey(b.path), collator,
+                )
+            }
+    }
 
     /**
      * Group cover: prefer a track that has artwork AND a real album name —
@@ -133,29 +127,16 @@ object LibraryGrouping {
             ?: tracks.firstNotNullOfOrNull { it.artworkUri }
 
     /**
-     * Sort/search key: lower-cased, leading "the " dropped, Arabic/Persian letter variants
-     * folded (ي/ى → ی, ك → ک, ة → ه) so Persian titles sort and match consistently.
+     * Sort/search key: lower-cased, leading "the " dropped, Arabic/Persian
+     * letter variants folded (ي/ى → ی, ك → ک, ة → ه) so Persian titles sort
+     * and match consistently. Delegates to the model so every module
+     * (file browser included) keys text identically.
      */
-    fun sortKey(text: String): String {
-        var s = text.trim().lowercase()
-        if (s.startsWith("the ")) s = s.substring(4)
-        return normalizeFa(s)
-    }
+    fun sortKey(text: String): String =
+        NaturalText.sortKey(text)
 
-    fun normalizeFa(text: String): String = buildString(text.length) {
-        for (c in text) {
-            append(
-                when (c) {
-                    'ي', 'ى' -> 'ی'
-                    'ك' -> 'ک'
-                    'ة' -> 'ه'
-                    'ؤ' -> 'و'
-                    'إ', 'أ' -> 'ا'
-                    else -> c
-                },
-            )
-        }
-    }
+    fun normalizeFa(text: String): String =
+        NaturalText.normalizeFa(text)
 }
 
 /** AIMP Tracks sub-views (audit appendix 2 §3-6). */

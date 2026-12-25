@@ -99,6 +99,11 @@
                 <action android:name="io.github.asterlywin.navora.action.WIDGET_TOGGLE" />
                 <action android:name="io.github.asterlywin.navora.action.WIDGET_NEXT" />
                 <action android:name="io.github.asterlywin.navora.action.WIDGET_PREVIOUS" />
+                <action android:name="io.github.asterlywin.navora.action.WIDGET_SHUFFLE" />
+                <action android:name="io.github.asterlywin.navora.action.WIDGET_REPEAT" />
+                <action android:name="io.github.asterlywin.navora.action.WIDGET_FAVORITE" />
+                <action android:name="io.github.asterlywin.navora.action.WIDGET_SEEK_BACKWARD" />
+                <action android:name="io.github.asterlywin.navora.action.WIDGET_SEEK_FORWARD" />
                 <action android:name="io.github.asterlywin.navora.action.SURFACE_UPDATE" />
             </intent-filter>
         </receiver>

@@ -16,6 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -37,12 +41,14 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -82,7 +88,10 @@ import io.github.asterlywin.navora.core.model.SmartPlaylistRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.playlistformat.M3u
 import io.github.asterlywin.navora.core.playlistformat.Xspf
+import io.github.asterlywin.navora.core.domain.TrackSorting
 import io.github.asterlywin.navora.core.model.PlaylistManagerSort
+import io.github.asterlywin.navora.core.model.SortTemplate
+import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.model.sortPlaylistsForManager
 import io.github.asterlywin.navora.core.ui.NavoraChoiceDialog
@@ -124,6 +133,10 @@ fun PlaylistsScreen(
     /** W7 manager sort (persisted by the host in settings). */
     managerSort: PlaylistManagerSort = PlaylistManagerSort.NAME,
     onManagerSortChange: (PlaylistManagerSort) -> Unit = {},
+    /** Last AIMP sorting template + Reverse (persisted by the host). */
+    playlistSortTemplate: SortTemplate = SortTemplate.DISPLAYED_TEXT,
+    playlistSortReverse: Boolean = false,
+    onPlaylistSortChange: (SortTemplate, Boolean) -> Unit = { _, _ -> },
     /** W7 dedicated managers (audit G12); null hides the entry points. */
     onOpenQueueManager: (() -> Unit)? = null,
     onOpenBookmarkManager: (() -> Unit)? = null,
@@ -156,6 +169,7 @@ fun PlaylistsScreen(
     var detailsTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
     var duplicateTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
     var sortOpen by remember { mutableStateOf(false) }
+    var queueSortOpen by remember { mutableStateOf(false) }
     var importUrlOpen by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -295,6 +309,9 @@ fun PlaylistsScreen(
             trackActions = trackActions,
             showNumbers = showNumbers,
             onTrackPlayed = onTrackPlayed,
+            sortTemplate = playlistSortTemplate,
+            sortReverse = playlistSortReverse,
+            onSortChange = onPlaylistSortChange,
             modifier = modifier,
         )
         return
@@ -420,6 +437,12 @@ fun PlaylistsScreen(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = { queueSortOpen = true }) {
+                    Icon(
+                        Icons.Filled.SwapVert,
+                        contentDescription = stringResource(R.string.queue_sort),
+                    )
+                }
                 if (onOpenQueueManager != null) {
                     IconButton(onClick = onOpenQueueManager) {
                         Icon(
@@ -442,7 +465,7 @@ fun PlaylistsScreen(
                 }
                 IconButton(onClick = { sortOpen = true }) {
                     Icon(
-                        Icons.Filled.Sort,
+                        Icons.AutoMirrored.Filled.Sort,
                         contentDescription = stringResource(R.string.manager_sort),
                     )
                 }
@@ -1034,6 +1057,35 @@ fun PlaylistsScreen(
             onDismiss = { sortOpen = false },
         )
     }
+    if (queueSortOpen) {
+        val queueSortedMessage = stringResource(R.string.queue_sorted)
+        val queueEmptyMessage = stringResource(R.string.queue_sort_empty)
+        val queueState by controller.state.collectAsStateWithLifecycle()
+        QueueSortDialog(
+            queueSize = queueState.queue.size,
+            onDismiss = { queueSortOpen = false },
+            onApply = { sort, ascending, shuffle ->
+                queueSortOpen = false
+                val queue = controller.state.value.queue
+                if (queue.size < 2) {
+                    scope.launch { snackbar.showSnackbar(queueEmptyMessage) }
+                } else {
+                    // The controller exposes only remove-and-insert moves;
+                    // TrackSorting.reorderMoves turns the sorted order
+                    // into that move sequence (occurrence-aware).
+                    val target = if (shuffle) {
+                        TrackSorting.sortByTemplate(queue, SortTemplate.SHUFFLE)
+                    } else {
+                        TrackSorting.sort(queue, sort, ascending)
+                    }
+                    TrackSorting.reorderMoves(queue, target).forEach { (from, to) ->
+                        controller.moveInQueue(from, to)
+                    }
+                    scope.launch { snackbar.showSnackbar(queueSortedMessage) }
+                }
+            },
+        )
+    }
     playlists.firstOrNull { it.id == detailsTargetId }?.let { target ->
         PlaylistDetailsDialog(
             playlist = target,
@@ -1196,6 +1248,9 @@ private fun PlaylistDetail(
     trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
     showNumbers: Boolean = false,
     onTrackPlayed: () -> Unit = {},
+    sortTemplate: SortTemplate = SortTemplate.DISPLAYED_TEXT,
+    sortReverse: Boolean = false,
+    onSortChange: (SortTemplate, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val tracks by repository.observePlaylistTracks(playlist.id)
@@ -1244,6 +1299,7 @@ private fun PlaylistDetail(
     var addUrlOpen by remember { mutableStateOf(false) }
     var clearConfirm by remember { mutableStateOf(false) }
     var detailMenuOpen by remember { mutableStateOf(false) }
+    var templateSortOpen by remember { mutableStateOf(false) }
     val addDoneMessage = stringResource(R.string.add_done, 0)
     val importFailedMessage = stringResource(R.string.playlists_import_failed)
 
@@ -1343,6 +1399,14 @@ private fun PlaylistDetail(
                 modifier = Modifier.weight(1f),
             )
             if (!playlist.isSmart) {
+                IconButton(onClick = { templateSortOpen = true }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Sort,
+                        contentDescription = stringResource(
+                            R.string.playlist_sort_templates,
+                        ),
+                    )
+                }
                 IconButton(onClick = {
                     setMode(
                         if (mode == TrackListMode.SORTING) {
@@ -1710,12 +1774,17 @@ actions.onSendToPlaylists(selection.selectedTracks(shown))
                     SortingActionBar(
                         onDone = { setMode(TrackListMode.NORMAL) },
                         onSortAsc = {
-                            val sorted = ordered.sortedBy { it.title.lowercase() }
+                            val sorted = TrackSorting.sortByTemplate(
+                                ordered, SortTemplate.DISPLAYED_TEXT,
+                            )
                             localOrder = sorted
                             persist(sorted)
                         },
                         onSortDesc = {
-                            val sorted = ordered.sortedByDescending { it.title.lowercase() }
+                            val sorted = TrackSorting.sortByTemplate(
+                                ordered, SortTemplate.DISPLAYED_TEXT,
+                                reverse = true,
+                            )
                             localOrder = sorted
                             persist(sorted)
                         },
@@ -1729,6 +1798,25 @@ actions.onSendToPlaylists(selection.selectedTracks(shown))
                 }
             }
         }
+    }
+    if (templateSortOpen) {
+        PlaylistSortDialog(
+            initialTemplate = sortTemplate,
+            initialReverse = sortReverse,
+            onDismiss = { templateSortOpen = false },
+            onApply = { template, reverse ->
+                templateSortOpen = false
+                onSortChange(template, reverse)
+                // AIMP sorts the list itself: the new order is persisted
+                // through the same setPlaylistTracks path as drag reorder.
+                // The whole playlist is sorted, not just the search view.
+                val sorted = TrackSorting.sortByTemplate(
+                    ordered, template, reverse,
+                )
+                localOrder = sorted
+                persist(sorted)
+            },
+        )
     }
     SnackbarHost(snackbar)
 
@@ -1975,4 +2063,176 @@ private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
         remaining -= n
     }
     return out.toByteArray()
+}
+
+/** Localized label for an AIMP sorting template (audit §4-1). */
+internal fun sortTemplateLabelRes(template: SortTemplate): Int = when (template) {
+    SortTemplate.NONE -> R.string.template_none
+    SortTemplate.DISPLAYED_TEXT -> R.string.template_displayed_text
+    SortTemplate.TITLE -> R.string.sort_title
+    SortTemplate.YEAR_ALBUM -> R.string.template_year_album
+    SortTemplate.YEAR_ALBUM_TRACK -> R.string.template_year_album_track
+    SortTemplate.ARTIST_YEAR_ALBUM -> R.string.template_artist_year_album
+    SortTemplate.ARTIST_YEAR_ALBUM_TRACK ->
+        R.string.template_artist_year_album_track
+    SortTemplate.FOLDER_DISPLAYED -> R.string.template_folder_displayed
+    SortTemplate.FILE_NAME -> R.string.sort_file_name
+    SortTemplate.DATE_ADDED -> R.string.sort_date_added
+    SortTemplate.DURATION -> R.string.sort_duration
+    SortTemplate.ALBUM -> R.string.sort_album
+    SortTemplate.ALBUM_TRACK -> R.string.template_album_track
+    SortTemplate.SHUFFLE -> R.string.template_shuffle
+}
+
+/** Localized label for a queue/library sort field. */
+internal fun queueSortLabelRes(sort: TrackSort): Int = when (sort) {
+    TrackSort.TITLE -> R.string.sort_title
+    TrackSort.ARTIST -> R.string.sort_artist
+    TrackSort.ALBUM -> R.string.sort_album
+    TrackSort.DURATION -> R.string.sort_duration
+    TrackSort.YEAR -> R.string.sort_year
+    TrackSort.GENRE -> R.string.sort_genre
+    TrackSort.FILE_NAME -> R.string.sort_file_name
+    TrackSort.FOLDER -> R.string.sort_folder
+    TrackSort.DATE_ADDED -> R.string.sort_date_added
+    TrackSort.RATING -> R.string.sort_rating
+    TrackSort.PLAY_COUNT -> R.string.sort_play_count
+    TrackSort.ALBUM_ARTIST -> R.string.sort_album_artist
+    TrackSort.LAST_PLAYED -> R.string.sort_last_played
+    TrackSort.SIZE -> R.string.sort_size
+    TrackSort.TRACK_NUMBER -> R.string.sort_track_number
+}
+
+/**
+ * AIMP playlist sorting dialog: template list + Reverse order. Applying
+ * reorders the playlist itself (persisted), exactly like AIMP; there is
+ * no "Inside groups" arm because playlist detail has no group headers —
+ * see docs/SORT-FILTER-fa.md.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaylistSortDialog(
+    initialTemplate: SortTemplate,
+    initialReverse: Boolean,
+    onDismiss: () -> Unit,
+    onApply: (SortTemplate, Boolean) -> Unit,
+) {
+    var template by remember { mutableStateOf(initialTemplate) }
+    var reverse by remember { mutableStateOf(initialReverse) }
+    NavoraDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.playlist_sort_templates),
+        subtitle = stringResource(R.string.playlist_sort_note),
+        confirmText = stringResource(R.string.playlist_sort_apply),
+        onConfirm = { onApply(template, reverse) },
+    ) {
+        Column(
+            Modifier
+                .heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = reverse,
+                    onClick = { reverse = !reverse },
+                    enabled = template != SortTemplate.SHUFFLE,
+                    label = { Text(stringResource(R.string.sort_reverse)) },
+                )
+            }
+            SortTemplate.entries.forEach { entry ->
+                NavoraChoiceRow(
+                    label = stringResource(sortTemplateLabelRes(entry)),
+                    selected = entry == template,
+                    onClick = { template = entry },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Queue sorting: title/artist/album/duration (+ the rest of the field
+ * set) with direction, or shuffle the queue order itself. Applied via
+ * controller moves, so the playing track stays the playing track.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueueSortDialog(
+    queueSize: Int,
+    onDismiss: () -> Unit,
+    onApply: (TrackSort, Boolean, Boolean) -> Unit,
+) {
+    var sort by remember { mutableStateOf(TrackSort.TITLE) }
+    var ascending by remember { mutableStateOf(true) }
+    var shuffle by remember { mutableStateOf(false) }
+    val fields = listOf(
+        TrackSort.TITLE,
+        TrackSort.ARTIST,
+        TrackSort.ALBUM,
+        TrackSort.DURATION,
+        TrackSort.YEAR,
+        TrackSort.GENRE,
+        TrackSort.FILE_NAME,
+        TrackSort.RATING,
+        TrackSort.PLAY_COUNT,
+    )
+    NavoraDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.queue_sort),
+        subtitle = stringResource(R.string.queue_sort_count, queueSize),
+        confirmText = stringResource(R.string.playlist_sort_apply),
+        onConfirm = { onApply(sort, ascending, shuffle) },
+    ) {
+        Column(
+            Modifier
+                .heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = ascending && !shuffle,
+                    onClick = {
+                        ascending = true
+                        shuffle = false
+                    },
+                    label = { Text(stringResource(R.string.sort_ascending)) },
+                )
+                FilterChip(
+                    selected = !ascending && !shuffle,
+                    onClick = {
+                        ascending = false
+                        shuffle = false
+                    },
+                    label = { Text(stringResource(R.string.sort_descending)) },
+                )
+                FilterChip(
+                    selected = shuffle,
+                    onClick = { shuffle = true },
+                    label = { Text(stringResource(R.string.template_shuffle)) },
+                )
+            }
+            fields.forEach { field ->
+                NavoraChoiceRow(
+                    label = stringResource(queueSortLabelRes(field)),
+                    selected = field == sort && !shuffle,
+                    onClick = {
+                        sort = field
+                        shuffle = false
+                    },
+                )
+            }
+        }
+    }
 }

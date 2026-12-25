@@ -98,4 +98,10 @@
   <string name="tag_cover_too_large">آن تصویر کاور خیلی بزرگ است (بیش از ۸ مگابایت).</string>
   <string name="tag_cover_failed">آن تصویر کاور خوانده نشد.</string>
   <string name="files_tag_update_failed">تگ‌ها ذخیره شدند، اما کتابخانه به‌روز نشد.</string>
+  <string name="files_sort">مرتب‌سازی بر اساس…</string>
+  <string name="files_sort_name">نام</string>
+  <string name="files_sort_modified">آخرین تغییر</string>
+  <string name="files_sort_size">حجم</string>
+  <string name="files_sort_ascending">صعودی</string>
+  <string name="files_sort_descending">نزولی</string>
 </resources>
