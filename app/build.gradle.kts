@@ -16,6 +16,25 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Pin debug signing to ONE keystore. Gradle runs whose user.home differs
+    // (e.g. /root) otherwise auto-create a fresh debug.keystore and the APK
+    // cannot install over the previous build (signature conflict, seen
+    // 0.2.0 -> 0.3.0). NAVORA_DEBUG_KEYSTORE overrides the location.
+    signingConfigs {
+        getByName("debug") {
+            val pinned = System.getenv("NAVORA_DEBUG_KEYSTORE")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { file(it) }
+                ?: file("${System.getenv("HOME")}/.android/debug.keystore")
+            if (pinned.isFile) {
+                storeFile = pinned
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
