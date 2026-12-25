@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,8 +83,8 @@ fun LibraryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playback by controller.state.collectAsStateWithLifecycle()
     var sortMenuOpen by remember { mutableStateOf(false) }
-    var detailTitle by remember { mutableStateOf<String?>(null) }
-    var detailIds by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var detailTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var detailIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     val detailTracks = remember(detailIds, state.tracks) {
         val byId = state.tracks.associateBy { it.id }
         detailIds.mapNotNull { byId[it] }
@@ -147,7 +148,14 @@ fun LibraryScreen(
             OutlinedTextField(
                 value = state.query,
                 onValueChange = viewModel::setQuery,
-                placeholder = { Text(stringResource(R.string.library_search_hint)) },
+                placeholder = {
+                        Text(
+                            stringResource(R.string.library_search_hint),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
                     if (state.query.isNotEmpty()) {

@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -121,7 +122,7 @@ fun FilesScreen(
     var loadFailed by remember { mutableStateOf(false) }
     var scanningRoot by remember { mutableStateOf<String?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
-    var sourcesTab by remember { mutableStateOf(0) }
+    var sourcesTab by rememberSaveable { mutableStateOf(0) }
     val libraryTracks by repository.observeTracks()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 

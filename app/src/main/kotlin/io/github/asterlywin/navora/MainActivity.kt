@@ -11,10 +11,13 @@ import android.util.Log
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -36,9 +40,11 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -56,6 +62,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -232,7 +240,35 @@ class AppContainer(context: Context) {
     val excludedFolders = MutableStateFlow<Set<String>>(emptySet())
 }
 
-private enum class Destination { LIBRARY, PLAYLISTS, FILES, NOW_PLAYING, SOUND, SETTINGS }
+internal enum class Destination { LIBRARY, PLAYLISTS, FILES, SOUND, SETTINGS }
+
+/**
+ * W1 navigation skeleton (AIMP audit G1): content destinations form a real
+ * back stack; now-playing is a layer over content, not a peer destination.
+ * Pure logic so back behaviour is unit-testable without a device.
+ */
+internal class NavBackStack {
+    private val stack = mutableListOf(Destination.LIBRARY)
+    val current: Destination get() = stack.last()
+    val canGoBack: Boolean get() = stack.size > 1
+    fun navigate(destination: Destination) {
+        if (destination == current) return
+        // Returning to a destination already in the stack pops back to it
+        // instead of growing duplicates (AIMP drawer behaviour).
+        val existing = stack.indexOf(destination)
+        if (existing >= 0) {
+            while (stack.size > existing + 1) stack.removeAt(stack.lastIndex)
+        } else {
+            stack.add(destination)
+        }
+    }
+    /** Returns true when a destination was popped. */
+    fun back(): Boolean {
+        if (!canGoBack) return false
+        stack.removeAt(stack.lastIndex)
+        return true
+    }
+}
 
 @Composable
 private fun NavoraApp(
@@ -249,7 +285,29 @@ private fun NavoraApp(
     val resources = androidx.compose.ui.platform.LocalResources.current
     val scope = rememberCoroutineScope()
     val settings by container.settingsStore.settings.collectAsStateWithLifecycle()
-    var destination by remember { mutableStateOf(Destination.LIBRARY) }
+    val backStack = remember { NavBackStack() }
+    var destination by remember { mutableStateOf(backStack.current) }
+    var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    // Mirrored as Compose state: reading backStack.canGoBack alone would not
+    // recompose this scope (destination is only read in Scaffold lambdas),
+    // leaving BackHandler disabled.
+    var canGoBack by remember { mutableStateOf(backStack.canGoBack) }
+    fun navigate(dest: Destination) {
+        nowPlayingOpen = false
+        backStack.navigate(dest)
+        destination = backStack.current
+        canGoBack = backStack.canGoBack
+    }
+    // System back: close the now-playing layer first, then pop the content
+    // stack; only at the root does back leave the app (audit G1).
+    BackHandler(enabled = nowPlayingOpen || canGoBack) {
+        if (nowPlayingOpen) {
+            nowPlayingOpen = false
+        } else if (backStack.back()) {
+            destination = backStack.current
+            canGoBack = backStack.canGoBack
+        }
+    }
     var scanning by remember { mutableStateOf(false) }
     var scanFailed by remember { mutableStateOf(false) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
@@ -370,7 +428,7 @@ private fun NavoraApp(
             try {
                 container.repository.upsertExternal(track)
                 container.controller.playQueue(listOf(track), 0)
-                destination = Destination.NOW_PLAYING
+                nowPlayingOpen = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -388,7 +446,7 @@ private fun NavoraApp(
         onShortcutConsumed()
         when (action) {
             MainActivity.SHORTCUT_RESUME -> container.controller.play()
-            MainActivity.SHORTCUT_NOW_PLAYING -> destination = Destination.NOW_PLAYING
+            MainActivity.SHORTCUT_NOW_PLAYING -> nowPlayingOpen = true
             MainActivity.SHORTCUT_SHUFFLE_ALL -> {
                 val tracks = withContext(Dispatchers.IO) {
                     runCatching { container.repository.allTracksOnce() }
@@ -397,7 +455,7 @@ private fun NavoraApp(
                 if (tracks.isNotEmpty()) {
                     container.controller.playQueue(tracks, 0)
                     container.controller.setShuffle(true)
-                    destination = Destination.NOW_PLAYING
+                    nowPlayingOpen = true
                 }
             }
             MainActivity.SHORTCUT_FAVORITES -> {
@@ -407,7 +465,7 @@ private fun NavoraApp(
                 }.filter { it.isFavorite }
                 if (tracks.isNotEmpty()) {
                     container.controller.playQueue(tracks, 0)
-                    destination = Destination.NOW_PLAYING
+                    nowPlayingOpen = true
                 }
             }
         }
@@ -433,7 +491,7 @@ private fun NavoraApp(
         }
         if (matches.isNotEmpty()) {
             container.controller.playQueue(matches, 0)
-            destination = Destination.NOW_PLAYING
+            nowPlayingOpen = true
         }
     }
 
@@ -661,7 +719,16 @@ private fun NavoraApp(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.size(24.dp))
-            Button(onClick = { permissionLauncher.launch(audioPermission) }) {
+            Button(
+                onClick = { permissionLauncher.launch(audioPermission) },
+                // Sharp identity corner + silver edge, not the soft M3 pill.
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
                 Text(stringResource(R.string.permission_grant))
             }
         }
@@ -674,7 +741,6 @@ private fun NavoraApp(
         Triple(Destination.LIBRARY, Icons.Filled.LibraryMusic, R.string.nav_library),
         Triple(Destination.PLAYLISTS, Icons.Filled.QueueMusic, R.string.nav_playlists),
         Triple(Destination.FILES, Icons.Filled.Folder, R.string.nav_files),
-        Triple(Destination.NOW_PLAYING, Icons.Filled.PlayArrow, R.string.nav_now_playing),
         Triple(Destination.SOUND, Icons.Filled.Equalizer, R.string.nav_sound),
         Triple(Destination.SETTINGS, Icons.Filled.Settings, R.string.nav_settings),
     )
@@ -683,10 +749,10 @@ private fun NavoraApp(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column {
-                if (destination != Destination.NOW_PLAYING && playback.currentTrack != null) {
+                if (!nowPlayingOpen && playback.currentTrack != null) {
                     MiniPlayer(
                         container = container,
-                        onOpen = { destination = Destination.NOW_PLAYING },
+                        onOpen = { nowPlayingOpen = true },
                     )
                     CrackDivider()
                 }
@@ -695,9 +761,9 @@ private fun NavoraApp(
                         destinations.forEach { (dest, icon, labelRes) ->
                             NavigationBarItem(
                                 selected = destination == dest,
-                                onClick = { destination = dest },
+                                onClick = { navigate(dest) },
                                 icon = { Icon(icon, contentDescription = null) },
-                                label = { Text(stringResource(labelRes)) },
+                                label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }
@@ -711,14 +777,41 @@ private fun NavoraApp(
                     destinations.forEach { (dest, icon, labelRes) ->
                         NavigationRailItem(
                             selected = destination == dest,
-                            onClick = { destination = dest },
+                            onClick = { navigate(dest) },
                             icon = { Icon(icon, contentDescription = null) },
-                            label = { Text(stringResource(labelRes)) },
+                            label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
             }
-        Box(Modifier.weight(1f).fillMaxSize()) {
+        Column(Modifier.weight(1f).fillMaxSize()) {
+            // Scan status lives in a header strip above the content, never
+            // floating over the search field (screenshot defect, audit G4).
+            if (scanning) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.scanning),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                    )
+                }
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else if (scanFailed) {
+                Text(
+                    text = stringResource(R.string.scan_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxSize()) {
+            val saveableStateHolder = rememberSaveableStateHolder()
+            saveableStateHolder.SaveableStateProvider(destination.name) {
             when (destination) {
                 Destination.LIBRARY -> {
                     val viewModel: LibraryViewModel = viewModel(
@@ -798,34 +891,6 @@ private fun NavoraApp(
                     onScanRoot = { root -> scanSafRoot(root) },
                     networkStore = container.networkStore,
                     networkTimeoutMs = settings.networkTimeoutSeconds * 1000,
-                )
-                Destination.NOW_PLAYING -> NowPlayingScreen(
-                    controller = container.controller,
-                    onToggleFavorite = { track ->
-                        scope.launch {
-                            runCatching {
-                                container.repository.setFavorite(track.id, !track.isFavorite)
-                            }.onFailure { Log.e("NavoraApp", "Favorite toggle failed", it) }
-                        }
-                    },
-                    onOpenEqualizer = { destination = Destination.SOUND },
-                    repository = container.repository,
-                    onSmartShuffleChanged = { enabled ->
-                        container.settingsStore.update { it.copy(smartShuffle = enabled) }
-                    },
-                    lyricsLoader = { track ->
-                        container.lyricsLoader.load(track, settings.preferSidecarLyrics)
-                    },
-                    showLyrics = settings.showLyrics,
-                    onOpenFileInfo = { infoTrack = it },
-                    onlineLyricsFetcher = { track ->
-                        container.onlineLyrics.fetch(track)
-                    },
-                    onlineLyricsAccept = { track, candidate ->
-                        container.onlineLyrics.accept(track, candidate)
-                    },
-                    onlineLyricsAuto = settings.onlineLyricsAuto,
-                    wordByWordLyrics = settings.wordByWordLyrics,
                 )
                 Destination.SOUND -> DspScreen(
                     settings = settings,
@@ -941,28 +1006,59 @@ private fun NavoraApp(
                     )
                 }
             }
-            if (scanFailed && !scanning) {
-                Text(
-                    text = stringResource(R.string.scan_failed),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
-                )
             }
-            if (scanning) {
-                Row(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = stringResource(R.string.scanning),
-                        style = MaterialTheme.typography.bodyMedium,
+            if (nowPlayingOpen) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { nowPlayingOpen = false }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.nav_now_playing),
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.nav_now_playing),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(Modifier.weight(1f).fillMaxSize()) {
+                    NowPlayingScreen(
+                    controller = container.controller,
+                    onToggleFavorite = { track ->
+                        scope.launch {
+                            runCatching {
+                                container.repository.setFavorite(track.id, !track.isFavorite)
+                            }.onFailure { Log.e("NavoraApp", "Favorite toggle failed", it) }
+                        }
+                    },
+                    onOpenEqualizer = { navigate(Destination.SOUND) },
+                    repository = container.repository,
+                    onSmartShuffleChanged = { enabled ->
+                        container.settingsStore.update { it.copy(smartShuffle = enabled) }
+                    },
+                    lyricsLoader = { track ->
+                        container.lyricsLoader.load(track, settings.preferSidecarLyrics)
+                    },
+                    showLyrics = settings.showLyrics,
+                    onOpenFileInfo = { infoTrack = it },
+                    onlineLyricsFetcher = { track ->
+                        container.onlineLyrics.fetch(track)
+                    },
+                    onlineLyricsAccept = { track, candidate ->
+                        container.onlineLyrics.accept(track, candidate)
+                    },
+                    onlineLyricsAuto = settings.onlineLyricsAuto,
+                    wordByWordLyrics = settings.wordByWordLyrics,
                     )
+                        }
+                    }
                 }
+            }
             }
         }
         }
