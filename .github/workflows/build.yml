@@ -31,3 +31,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :core:domain:test :core:dsp-math:test :core:playlist-format:test :core:settings-schema:test :player:api:test testDebugUnitTest lintDebug --stacktrace
+
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Desktop tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :desktop:test --stacktrace
