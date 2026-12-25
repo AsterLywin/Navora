@@ -113,6 +113,10 @@ fun FilesScreen(
     modifier: Modifier = Modifier,
     networkStore: NetworkSourceStore? = null,
     networkTimeoutMs: Int = 15_000,
+    /** W5: false hides dot-entries in the file browser. */
+    showHiddenFolders: Boolean = true,
+    /** W5: User-Agent for WebDAV/radio HTTP requests. */
+    userAgent: String = "Navora",
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -134,6 +138,11 @@ fun FilesScreen(
     ) { uri -> if (uri != null) onAddRoot(uri.toString()) }
 
     val level = stack.lastOrNull()
+    val visibleEntries = if (showHiddenFolders) {
+        entries
+    } else {
+        entries.filterNot { it.name.startsWith(".") }
+    }
     LaunchedEffect(level) {
         if (level == null) {
             entries = emptyList()
@@ -256,6 +265,7 @@ fun FilesScreen(
                     store = networkStore,
                     controller = controller,
                     timeoutMs = networkTimeoutMs,
+                    userAgent = userAgent,
                     showMessage = { message ->
                         scope.launch { snackbar.showSnackbar(message) }
                     },
@@ -266,6 +276,8 @@ fun FilesScreen(
                     controller = controller,
                     repository = repository,
                     timeoutMs = networkTimeoutMs,
+                    showHiddenFolders = showHiddenFolders,
+                    userAgent = userAgent,
                     showMessage = { message ->
                         scope.launch { snackbar.showSnackbar(message) }
                     },
@@ -370,13 +382,13 @@ fun FilesScreen(
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyLarge,
                     )
-                    entries.isEmpty() -> Text(
+                    visibleEntries.isEmpty() -> Text(
                         text = stringResource(R.string.files_empty_folder),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     else -> LazyColumn(Modifier.fillMaxSize()) {
-                        items(entries, key = { it.uri }) { entry ->
+                        items(visibleEntries, key = { it.uri }) { entry ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()

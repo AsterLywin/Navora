@@ -8,9 +8,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import androidx.annotation.OptIn
@@ -82,9 +86,16 @@ class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
     private var lastSearchQuery: String = ""
     private var lastWidgetSignature: String = ""
-    private var lastHeadsetPressAtMs: Long = 0L
+    private var headsetPressCount: Int = 0
     private var headsetPressJob: Job? = null
     private var wasPlayingBeforeDisconnect: Boolean = false
+    // W5: long-pause jump-back, mute pause/resume, idle auto-close.
+    private var pausedAtMs: Long = 0L
+    private var lastMusicVolume: Int = -1
+    private var wasPlayingBeforeMute: Boolean = false
+    private var muteActionInProgress: Boolean = false
+    private var idleCloseJob: Job? = null
+    private var lastAutoCloseIdleMinutes: Int = -1
 
     // One DSP chain per player: crossfade's helper must sound identical.
     private class DspChain(onLevel: (io.github.asterlywin.navora.core.dspmath.LevelReading) -> Unit) {
@@ -271,6 +282,17 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        registerVolumeObserver()
+        // Idle auto-close reacts live to its setting changing.
+        scope.launch {
+            ControlBus.settings.collect { settings ->
+                val minutes = settings.sanitized().autoCloseIdleMinutes
+                if (minutes != lastAutoCloseIdleMinutes) {
+                    lastAutoCloseIdleMinutes = minutes
+                    refreshIdleCloseTimer()
+                }
+            }
+        }
         registerDeviceReceiver()
         restoreQueue()
         instance.value = this
@@ -318,6 +340,100 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * W5 pause-on-mute / play-on-unmute: watch the music stream volume and
+     * act only on transitions to/from 0. Was-playing is remembered at mute
+     * time so the two toggles work independently.
+     */
+    private val volumeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            if (!::player.isInitialized) return
+            val audioManager = getSystemService(AudioManager::class.java) ?: return
+            val volume = runCatching {
+                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            }.getOrNull() ?: return
+            val previous = lastMusicVolume
+            if (volume == previous) return
+            lastMusicVolume = volume
+            if (previous < 0) return
+            val settings = ControlBus.settings.value.sanitized()
+            when {
+                previous > 0 && volume == 0 -> {
+                    wasPlayingBeforeMute = player.isPlaying
+                    if (settings.pauseOnMute && player.isPlaying) {
+                        muteActionInProgress = true
+                        try {
+                            pause()
+                        } finally {
+                            muteActionInProgress = false
+                        }
+                    }
+                }
+                previous == 0 && volume > 0 -> {
+                    val resume = settings.playOnUnmute && wasPlayingBeforeMute
+                    wasPlayingBeforeMute = false
+                    if (resume) {
+                        muteActionInProgress = true
+                        try {
+                            play()
+                        } finally {
+                            muteActionInProgress = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun registerVolumeObserver() {
+        runCatching {
+            lastMusicVolume = getSystemService(AudioManager::class.java)
+                ?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
+            contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                volumeObserver,
+            )
+        }.onFailure { Log.e(TAG, "Volume observer registration failed", it) }
+    }
+
+    /**
+     * W5 idle auto-close: while paused (or ended), stop the service after
+     * the configured minutes. Any playback or setting change re-arms it;
+     * the UI controller restarts the service on the next command.
+     */
+    private fun refreshIdleCloseTimer() {
+        idleCloseJob?.cancel()
+        idleCloseJob = null
+        if (!::player.isInitialized) return
+        val minutes = ControlBus.settings.value.sanitized().autoCloseIdleMinutes
+        val idle = !player.isPlaying &&
+            (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
+        if (minutes <= 0 || !idle) return
+        idleCloseJob = scope.launch {
+            delay(minutes * 60_000L)
+            if (::player.isInitialized && !player.isPlaying) {
+                flushItemStats(completed = false)
+                saveAutoBookmark()
+                persistQueue()
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    .onFailure { Log.e(TAG, "stopForeground failed", it) }
+                stopSelf()
+            }
+        }
+    }
+
+    /** W5 jump-back: after a >5 minute pause, rewind 10s on resume. */
+    private fun applyJumpBackIfNeeded() {
+        val pausedAt = pausedAtMs
+        pausedAtMs = 0L
+        if (pausedAt <= 0L || !::player.isInitialized) return
+        if (!ControlBus.settings.value.sanitized().jumpBackAfterLongPause) return
+        if (System.currentTimeMillis() - pausedAt <= LONG_PAUSE_MS) return
+        if (queueManager.isEmpty || player.currentPosition <= 0L) return
+        player.seekTo((player.currentPosition - JUMP_BACK_MS).coerceAtLeast(0L))
+    }
+
     private fun registerDeviceReceiver() {
         runCatching {
             val filter = IntentFilter().apply {
@@ -344,7 +460,9 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(deviceReceiver) }
+        runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
         headsetPressJob?.cancel()
+        idleCloseJob?.cancel()
         crossfader?.release()
         crossfader = null
         if (::outputMonitor.isInitialized) outputMonitor.clearBitPerfect()
@@ -507,14 +625,18 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         } else {
+            applyJumpBackIfNeeded()
             player.play()
         }
+        if (!muteActionInProgress) wasPlayingBeforeMute = false
     }
     fun pause() {
         reconnectJob?.cancel()
         reconnecting = false
         player.pause()
         persistQueue()
+        // A manual pause while muted cancels a pending unmute-resume.
+        if (!muteActionInProgress) wasPlayingBeforeMute = false
     }
 
     fun togglePlayPause() {
@@ -735,6 +857,7 @@ class PlaybackService : MediaLibraryService() {
     // Internals -----------------------------------------------------------------
 
     private fun loadQueueIntoPlayer(startIndex: Int, startPositionMs: Long, playWhenReady: Boolean) {
+        pausedAtMs = 0L
         player.setMediaItems(queueManager.queue.map { it.toMediaItem() }, startIndex, startPositionMs)
         player.repeatMode = when (queueManager.repeat) {
             RepeatMode.OFF -> Player.REPEAT_MODE_OFF
@@ -813,9 +936,16 @@ class PlaybackService : MediaLibraryService() {
         val track = queueManager.current ?: return
         val position = player.currentPosition.coerceAtLeast(0L)
         val duration = player.duration.takeIf { it > 0 } ?: track.durationMs
+        val thresholdMs =
+            ControlBus.settings.value.sanitized().autoBookmarkThresholdSeconds * 1_000L
         scope.launch {
             runCatching {
-                if (PlaybackStatsPolicy.shouldKeepAutoBookmark(position, duration)) {
+                // W5: only tracks longer than the threshold get a bookmark
+                // (threshold 0 keeps the old every-track behaviour).
+                val longEnough = thresholdMs == 0L || duration > thresholdMs
+                if (longEnough &&
+                    PlaybackStatsPolicy.shouldKeepAutoBookmark(position, duration)
+                ) {
                     repository.saveAutoBookmark(track.id, position)
                 } else if (duration > 0 && position >= duration - 10_000L) {
                     repository.clearAutoBookmark(track.id)
@@ -940,15 +1070,27 @@ class PlaybackService : MediaLibraryService() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                // Covers session/headset play that bypasses play() above;
+                // play() already cleared pausedAtMs when it applied the jump.
+                applyJumpBackIfNeeded()
+            } else if (!player.playWhenReady &&
+                player.playbackState != Player.STATE_ENDED
+            ) {
+                // A real pause, not buffering (playWhenReady stays true then).
+                pausedAtMs = System.currentTimeMillis()
+            }
             publishState()
             if (!isPlaying) {
                 flushItemStats(completed = false)
                 saveAutoBookmark()
                 persistQueue()
             }
+            refreshIdleCloseTimer()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            pausedAtMs = 0L
             abRepeatStartMs = null
             abRepeatEndMs = null
             streamTitle = null
@@ -981,6 +1123,7 @@ class PlaybackService : MediaLibraryService() {
             if (playbackState == Player.STATE_ENDED) {
                 flushItemStats(completed = true)
                 persistQueue()
+                refreshIdleCloseTimer()
             }
         }
 
@@ -1079,7 +1222,17 @@ class PlaybackService : MediaLibraryService() {
         playlists = getString(R.string.auto_playlists),
         favorites = getString(R.string.auto_favorites),
         appName = getString(R.string.auto_app_name),
+        folders = getString(R.string.auto_folders),
     )
+
+    private fun autoVisibility(): AutoBrowse.Visibility {
+        val settings = ControlBus.settings.value.sanitized()
+        return AutoBrowse.Visibility(
+            showLibrary = settings.showLibraryInAuto,
+            showFavorites = settings.showFavoritesInAuto,
+            showFolders = settings.showFoldersInAuto,
+        )
+    }
 
     private suspend fun librarySnapshot(): Triple<
         List<Track>,
@@ -1114,6 +1267,8 @@ class PlaybackService : MediaLibraryService() {
             AutoNode.Kind.ARTISTS -> MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS
             AutoNode.Kind.PLAYLISTS -> MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
             AutoNode.Kind.FAVORITES -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+            AutoNode.Kind.FOLDERS -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+            AutoNode.Kind.FOLDER -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
             AutoNode.Kind.ALBUM -> MediaMetadata.MEDIA_TYPE_ALBUM
             AutoNode.Kind.ARTIST -> MediaMetadata.MEDIA_TYPE_ARTIST
             AutoNode.Kind.PLAYLIST -> MediaMetadata.MEDIA_TYPE_PLAYLIST
@@ -1179,9 +1334,12 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             intent: Intent,
         ): Boolean {
-            // Headset double-press = next track (phase 5 setting). Single
-            // press keeps the platform behaviour after a short wait.
-            if (!ControlBus.settings.value.sanitized().headsetDoublePressNext) {
+            // Headset presses (phase 5 + W5): single = play/pause after a
+            // short wait, double = next, triple = previous track. With
+            // triple off, double still fires immediately as before; with
+            // triple on, the gesture resolves when the window expires.
+            val control = ControlBus.settings.value.sanitized()
+            if (!control.headsetDoublePressNext && !control.headsetTriplePressPrev) {
                 return super.onMediaButtonEvent(session, controller, intent)
             }
             val event = if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -1197,21 +1355,36 @@ class PlaybackService : MediaLibraryService() {
             ) {
                 return super.onMediaButtonEvent(session, controller, intent)
             }
-            val now = System.currentTimeMillis()
-            return if (now - lastHeadsetPressAtMs <= 400L) {
-                headsetPressJob?.cancel()
-                lastHeadsetPressAtMs = 0L
-                next()
-                true
-            } else {
-                lastHeadsetPressAtMs = now
-                headsetPressJob?.cancel()
-                headsetPressJob = scope.launch {
-                    delay(420)
-                    togglePlayPause()
+            headsetPressJob?.cancel()
+            headsetPressCount++
+            when {
+                control.headsetTriplePressPrev && headsetPressCount >= 3 -> {
+                    headsetPressCount = 0
+                    // Previous track itself, not previous()'s restart-if-deep.
+                    if (player.hasPreviousMediaItem()) {
+                        player.seekToPreviousMediaItem()
+                    } else {
+                        player.seekTo(0L)
+                    }
                 }
-                true
+                !control.headsetTriplePressPrev && headsetPressCount >= 2 -> {
+                    headsetPressCount = 0
+                    next()
+                }
+                else -> {
+                    headsetPressJob = scope.launch {
+                        delay(420)
+                        val count = headsetPressCount
+                        headsetPressCount = 0
+                        if (count >= 2 && control.headsetDoublePressNext) {
+                            next()
+                        } else {
+                            togglePlayPause()
+                        }
+                    }
+                }
             }
+            return true
         }
 
         override fun onGetLibraryRoot(
@@ -1234,6 +1407,7 @@ class PlaybackService : MediaLibraryService() {
             val (tracks, playlists, playlistTracks) = librarySnapshot()
             val children = AutoBrowse.children(
                 parentId, tracks, playlists, playlistTracks, autoTitles(),
+                autoVisibility(),
             )
             val paged = children.drop(page.coerceAtLeast(0) * pageSize.coerceAtLeast(1))
                 .take(pageSize.coerceAtLeast(1))
@@ -1246,7 +1420,10 @@ class PlaybackService : MediaLibraryService() {
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = future {
             val (tracks, playlists, playlistTracks) = librarySnapshot()
-            val node = AutoBrowse.item(mediaId, tracks, playlists, playlistTracks, autoTitles())
+            val node = AutoBrowse.item(
+                mediaId, tracks, playlists, playlistTracks, autoTitles(),
+                autoVisibility(),
+            )
             if (node == null) {
                 LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
             } else {
@@ -1302,6 +1479,7 @@ class PlaybackService : MediaLibraryService() {
             mediaItems.flatMap { item ->
                 val expanded = AutoBrowse.expandForPlayback(
                     item.mediaId, tracks, playlists, playlistTracks, autoTitles(),
+                    autoVisibility(),
                 )
                 expanded?.first?.map { it.toMediaItem() }
                     ?: listOfNotNull(
@@ -1341,6 +1519,7 @@ class PlaybackService : MediaLibraryService() {
             if (mediaItems.size == 1 && first != null) {
                 AutoBrowse.expandForPlayback(
                     first.mediaId, tracks, playlists, playlistTracks, autoTitles(),
+                    autoVisibility(),
                 )?.let { (queue, start) ->
                     // Keep our queue manager in sync with what Auto plays.
                     queueManager.setQueue(queue, start)
@@ -1373,6 +1552,8 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val TAG = "PlaybackService"
+        private const val LONG_PAUSE_MS = 5 * 60_000L
+        private const val JUMP_BACK_MS = 10_000L
 
         /** Broadcast the app widget/Tile receiver listens to. */
         const val ACTION_SURFACE_UPDATE =

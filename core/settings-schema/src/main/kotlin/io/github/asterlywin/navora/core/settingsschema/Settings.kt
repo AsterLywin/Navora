@@ -15,6 +15,12 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class AppLanguage { SYSTEM, PERSIAN, ENGLISH }
 
+/** W5: requested screen orientation; SYSTEM follows the device. */
+enum class ScreenOrientation { SYSTEM, PORTRAIT, LANDSCAPE }
+
+/** W5: User-Agent sent for radio/stream requests. */
+enum class UserAgentChoice { NAVORA, BROWSER }
+
 /** Ready-made phase 5 themes. SHADOW_MASK is the approved identity default. */
 enum class ReadyTheme { SHADOW_MASK, MIDNIGHT, CRIMSON, GRAPHITE, PORCELAIN }
 
@@ -130,6 +136,49 @@ data class NavoraSettings(
     val updateCheckOnStart: Boolean = false,
     /** Installed file-theme id in use; null = a ready theme is active. */
     val activeFileThemeId: String? = null,
+    // W5: appearance / library / playback / network / auto miscellany.
+    /** Keep the screen awake while Navora is in the foreground. */
+    val keepScreenOn: Boolean = false,
+    /** Hide the status bar while Navora is in the foreground. */
+    val hideStatusBar: Boolean = false,
+    val orientation: ScreenOrientation = ScreenOrientation.SYSTEM,
+    /** Apply the night theme on a daily schedule (see [isNightAt]). */
+    val nightScheduleEnabled: Boolean = false,
+    /** Night schedule start hour, 0..23. */
+    val nightStartHour: Int = 22,
+    /** Night schedule end hour (exclusive), 0..23. */
+    val nightEndHour: Int = 7,
+    /** Rescan the library when the system media store changes. */
+    val scanOnMediaChange: Boolean = true,
+    /** Skip tracks shorter than this many seconds, 0..120; 0 = off. */
+    val skipShortTracksSeconds: Int = 0,
+    /** Show hidden (dot-prefixed) folders in the folder browser. */
+    val showHiddenFolders: Boolean = false,
+    /** Show track numbers in playlists. */
+    val playlistShowNumbers: Boolean = false,
+    /** Ask for a name when creating a playlist. */
+    val askPlaylistName: Boolean = true,
+    /** Auto-bookmark only tracks at least this long, seconds 0..3600; 0 = always. */
+    val autoBookmarkThresholdSeconds: Int = 0,
+    /** Jump back a little when resuming after a long pause. */
+    val jumpBackAfterLongPause: Boolean = false,
+    /** Pause playback when the volume is muted. */
+    val pauseOnMute: Boolean = false,
+    /** Resume playback when the volume is unmuted. */
+    val playOnUnmute: Boolean = false,
+    /** Triple-press of the headset button goes to the previous track. */
+    val headsetTriplePressPrev: Boolean = true,
+    val userAgent: UserAgentChoice = UserAgentChoice.NAVORA,
+    /** Close the app after this many idle minutes, 0..240; 0 = never. */
+    val autoCloseIdleMinutes: Int = 0,
+    /** Start playing imported files immediately after import. */
+    val importPlayImmediately: Boolean = true,
+    /** Show the library root in Android Auto. */
+    val showLibraryInAuto: Boolean = true,
+    /** Show favorites in Android Auto. */
+    val showFavoritesInAuto: Boolean = true,
+    /** Show folders in Android Auto. */
+    val showFoldersInAuto: Boolean = true,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -176,6 +225,20 @@ data class NavoraSettings(
             crossfadeMs = safe.crossfadeMs,
             bitPerfect = safe.bitPerfect,
         )
+    }
+
+    /**
+     * Whether [hour] (0..23, normalized if outside) falls in the night
+     * schedule. The range wraps past midnight (22..7 covers 22, 23, 0..6);
+     * the end hour is exclusive and start == end means never night.
+     */
+    fun isNightAt(hour: Int): Boolean {
+        if (!nightScheduleEnabled) return false
+        val start = nightStartHour.coerceIn(0, 23)
+        val end = nightEndHour.coerceIn(0, 23)
+        if (start == end) return false
+        val h = ((hour % 24) + 24) % 24
+        return if (start < end) h in start until end else h >= start || h < end
     }
 
     fun toMap(): Map<String, String> = buildMap {
@@ -235,6 +298,28 @@ data class NavoraSettings(
         put(KEY_WORD_BY_WORD, wordByWordLyrics.toString())
         put(KEY_UPDATE_CHECK_START, updateCheckOnStart.toString())
         activeFileThemeId?.let { put(KEY_ACTIVE_FILE_THEME, it) }
+        put(KEY_KEEP_SCREEN_ON, keepScreenOn.toString())
+        put(KEY_HIDE_STATUS_BAR, hideStatusBar.toString())
+        put(KEY_ORIENTATION, orientation.name)
+        put(KEY_NIGHT_SCHEDULE_ENABLED, nightScheduleEnabled.toString())
+        put(KEY_NIGHT_START_HOUR, nightStartHour.toString())
+        put(KEY_NIGHT_END_HOUR, nightEndHour.toString())
+        put(KEY_SCAN_ON_MEDIA_CHANGE, scanOnMediaChange.toString())
+        put(KEY_SKIP_SHORT_TRACKS_SECONDS, skipShortTracksSeconds.toString())
+        put(KEY_SHOW_HIDDEN_FOLDERS, showHiddenFolders.toString())
+        put(KEY_PLAYLIST_SHOW_NUMBERS, playlistShowNumbers.toString())
+        put(KEY_ASK_PLAYLIST_NAME, askPlaylistName.toString())
+        put(KEY_AUTO_BOOKMARK_THRESHOLD_SECONDS, autoBookmarkThresholdSeconds.toString())
+        put(KEY_JUMP_BACK_AFTER_LONG_PAUSE, jumpBackAfterLongPause.toString())
+        put(KEY_PAUSE_ON_MUTE, pauseOnMute.toString())
+        put(KEY_PLAY_ON_UNMUTE, playOnUnmute.toString())
+        put(KEY_HEADSET_TRIPLE_PRESS_PREV, headsetTriplePressPrev.toString())
+        put(KEY_USER_AGENT, userAgent.name)
+        put(KEY_AUTO_CLOSE_IDLE_MINUTES, autoCloseIdleMinutes.toString())
+        put(KEY_IMPORT_PLAY_IMMEDIATELY, importPlayImmediately.toString())
+        put(KEY_SHOW_LIBRARY_IN_AUTO, showLibraryInAuto.toString())
+        put(KEY_SHOW_FAVORITES_IN_AUTO, showFavoritesInAuto.toString())
+        put(KEY_SHOW_FOLDERS_IN_AUTO, showFoldersInAuto.toString())
     }
 
     companion object {
@@ -294,6 +379,28 @@ data class NavoraSettings(
         const val KEY_WORD_BY_WORD = "word_by_word_lyrics"
         const val KEY_UPDATE_CHECK_START = "update_check_on_start"
         const val KEY_ACTIVE_FILE_THEME = "active_file_theme_id"
+        const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        const val KEY_HIDE_STATUS_BAR = "hide_status_bar"
+        const val KEY_ORIENTATION = "orientation"
+        const val KEY_NIGHT_SCHEDULE_ENABLED = "night_schedule_enabled"
+        const val KEY_NIGHT_START_HOUR = "night_start_hour"
+        const val KEY_NIGHT_END_HOUR = "night_end_hour"
+        const val KEY_SCAN_ON_MEDIA_CHANGE = "scan_on_media_change"
+        const val KEY_SKIP_SHORT_TRACKS_SECONDS = "skip_short_tracks_seconds"
+        const val KEY_SHOW_HIDDEN_FOLDERS = "show_hidden_folders"
+        const val KEY_PLAYLIST_SHOW_NUMBERS = "playlist_show_numbers"
+        const val KEY_ASK_PLAYLIST_NAME = "ask_playlist_name"
+        const val KEY_AUTO_BOOKMARK_THRESHOLD_SECONDS = "auto_bookmark_threshold_seconds"
+        const val KEY_JUMP_BACK_AFTER_LONG_PAUSE = "jump_back_after_long_pause"
+        const val KEY_PAUSE_ON_MUTE = "pause_on_mute"
+        const val KEY_PLAY_ON_UNMUTE = "play_on_unmute"
+        const val KEY_HEADSET_TRIPLE_PRESS_PREV = "headset_triple_press_prev"
+        const val KEY_USER_AGENT = "user_agent"
+        const val KEY_AUTO_CLOSE_IDLE_MINUTES = "auto_close_idle_minutes"
+        const val KEY_IMPORT_PLAY_IMMEDIATELY = "import_play_immediately"
+        const val KEY_SHOW_LIBRARY_IN_AUTO = "show_library_in_auto"
+        const val KEY_SHOW_FAVORITES_IN_AUTO = "show_favorites_in_auto"
+        const val KEY_SHOW_FOLDERS_IN_AUTO = "show_folders_in_auto"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -431,6 +538,49 @@ data class NavoraSettings(
                 activeFileThemeId = map[KEY_ACTIVE_FILE_THEME]
                     ?.trim()?.take(48)
                     ?.takeIf { it.matches(Regex("[a-z0-9][a-z0-9-]*")) },
+                keepScreenOn = map[KEY_KEEP_SCREEN_ON]?.toBooleanStrictOrNull()
+                    ?: defaults.keepScreenOn,
+                hideStatusBar = map[KEY_HIDE_STATUS_BAR]?.toBooleanStrictOrNull()
+                    ?: defaults.hideStatusBar,
+                orientation = enumOrDefault(map[KEY_ORIENTATION], defaults.orientation),
+                nightScheduleEnabled = map[KEY_NIGHT_SCHEDULE_ENABLED]
+                    ?.toBooleanStrictOrNull() ?: defaults.nightScheduleEnabled,
+                nightStartHour = (map[KEY_NIGHT_START_HOUR]?.toIntOrNull()
+                    ?: defaults.nightStartHour).coerceIn(0, 23),
+                nightEndHour = (map[KEY_NIGHT_END_HOUR]?.toIntOrNull()
+                    ?: defaults.nightEndHour).coerceIn(0, 23),
+                scanOnMediaChange = map[KEY_SCAN_ON_MEDIA_CHANGE]?.toBooleanStrictOrNull()
+                    ?: defaults.scanOnMediaChange,
+                skipShortTracksSeconds = (map[KEY_SKIP_SHORT_TRACKS_SECONDS]?.toIntOrNull()
+                    ?: defaults.skipShortTracksSeconds).coerceIn(0, 120),
+                showHiddenFolders = map[KEY_SHOW_HIDDEN_FOLDERS]?.toBooleanStrictOrNull()
+                    ?: defaults.showHiddenFolders,
+                playlistShowNumbers = map[KEY_PLAYLIST_SHOW_NUMBERS]?.toBooleanStrictOrNull()
+                    ?: defaults.playlistShowNumbers,
+                askPlaylistName = map[KEY_ASK_PLAYLIST_NAME]?.toBooleanStrictOrNull()
+                    ?: defaults.askPlaylistName,
+                autoBookmarkThresholdSeconds =
+                    (map[KEY_AUTO_BOOKMARK_THRESHOLD_SECONDS]?.toIntOrNull()
+                        ?: defaults.autoBookmarkThresholdSeconds).coerceIn(0, 3600),
+                jumpBackAfterLongPause = map[KEY_JUMP_BACK_AFTER_LONG_PAUSE]
+                    ?.toBooleanStrictOrNull() ?: defaults.jumpBackAfterLongPause,
+                pauseOnMute = map[KEY_PAUSE_ON_MUTE]?.toBooleanStrictOrNull()
+                    ?: defaults.pauseOnMute,
+                playOnUnmute = map[KEY_PLAY_ON_UNMUTE]?.toBooleanStrictOrNull()
+                    ?: defaults.playOnUnmute,
+                headsetTriplePressPrev = map[KEY_HEADSET_TRIPLE_PRESS_PREV]
+                    ?.toBooleanStrictOrNull() ?: defaults.headsetTriplePressPrev,
+                userAgent = enumOrDefault(map[KEY_USER_AGENT], defaults.userAgent),
+                autoCloseIdleMinutes = (map[KEY_AUTO_CLOSE_IDLE_MINUTES]?.toIntOrNull()
+                    ?: defaults.autoCloseIdleMinutes).coerceIn(0, 240),
+                importPlayImmediately = map[KEY_IMPORT_PLAY_IMMEDIATELY]
+                    ?.toBooleanStrictOrNull() ?: defaults.importPlayImmediately,
+                showLibraryInAuto = map[KEY_SHOW_LIBRARY_IN_AUTO]?.toBooleanStrictOrNull()
+                    ?: defaults.showLibraryInAuto,
+                showFavoritesInAuto = map[KEY_SHOW_FAVORITES_IN_AUTO]?.toBooleanStrictOrNull()
+                    ?: defaults.showFavoritesInAuto,
+                showFoldersInAuto = map[KEY_SHOW_FOLDERS_IN_AUTO]?.toBooleanStrictOrNull()
+                    ?: defaults.showFoldersInAuto,
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

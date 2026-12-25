@@ -5,5 +5,6 @@
   <string name="auto_artists">Artists</string>
   <string name="auto_playlists">Playlists</string>
   <string name="auto_favorites">Favorites</string>
+  <string name="auto_folders">Folders</string>
   <string name="auto_app_name">Navora</string>
 </resources>

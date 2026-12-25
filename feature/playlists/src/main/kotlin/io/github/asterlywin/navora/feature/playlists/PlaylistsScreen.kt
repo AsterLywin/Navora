@@ -91,6 +91,10 @@ fun PlaylistsScreen(
     modifier: Modifier = Modifier,
     smartAutoUpdateDefault: Boolean = true,
     trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
+    /** W5: false creates directly with an auto name, no name dialog. */
+    askPlaylistName: Boolean = true,
+    /** W5: number tracks in the playlist detail list. */
+    showNumbers: Boolean = false,
 ) {
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -114,6 +118,7 @@ fun PlaylistsScreen(
     val exportDoneMessage = stringResource(R.string.export_done)
     val exportFailedMessage = stringResource(R.string.export_failed)
     val copySuffix = stringResource(R.string.copy_suffix)
+    val createLabel = stringResource(R.string.playlists_create)
     var pendingExport by remember { mutableStateOf<Pair<Playlist, Boolean>?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -186,6 +191,7 @@ fun PlaylistsScreen(
             currentTrackId = playback.currentTrack?.id,
             onBack = { openPlaylist = null },
             trackActions = trackActions,
+            showNumbers = showNumbers,
             modifier = modifier,
         )
         return
@@ -208,7 +214,25 @@ fun PlaylistsScreen(
                 ) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.playlists_create)) },
-                        onClick = { createOpen = true; createMenuOpen = false },
+                        onClick = {
+                            createMenuOpen = false
+                            if (askPlaylistName) {
+                                createOpen = true
+                            } else {
+                                // Auto name: "<New playlist> N", N from the
+                                // existing count, bumped past name collisions.
+                                var number = playlists.size + 1
+                                val existing = playlists.map { it.name }.toSet()
+                                while ("$createLabel $number" in existing) number++
+                                val name = "$createLabel $number"
+                                scope.launch {
+                                    runCatching { repository.createPlaylist(name) }
+                                        .onFailure {
+                                            Log.e(TAG, "Create playlist failed", it)
+                                        }
+                                }
+                            }
+                        },
                         leadingIcon = { Icon(Icons.Filled.QueueMusic, contentDescription = null) },
                     )
                     DropdownMenuItem(
@@ -599,6 +623,7 @@ private fun PlaylistDetail(
     currentTrackId: Long?,
     onBack: () -> Unit,
     trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
+    showNumbers: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val tracks by repository.observePlaylistTracks(playlist.id)
@@ -738,6 +763,7 @@ private fun PlaylistDetail(
             Box(Modifier.weight(1f)) {
                 ProfessionalTrackList(
                     tracks = shown,
+                    showQueueNumbers = showNumbers,
                     currentTrackId = currentTrackId,
                     mode = mode,
                     selection = selection,

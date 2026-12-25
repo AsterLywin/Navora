@@ -34,8 +34,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import io.github.asterlywin.navora.core.model.Track
+
+/** W5 flush cover cache: clear Coil's memory + disk caches (call off main). */
+fun clearArtworkCache(context: Context) {
+    val loader = SingletonImageLoader.get(context)
+    loader.memoryCache?.clear()
+    loader.diskCache?.clear()
+}
 
 /** Which emblem stands in for missing cover art. */
 enum class ArtworkPlaceholder {

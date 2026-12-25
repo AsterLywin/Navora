@@ -1,5 +1,7 @@
 package io.github.asterlywin.navora.feature.settings
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,19 +16,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,29 +45,139 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.github.asterlywin.navora.core.domain.UpdateRelease
+import io.github.asterlywin.navora.core.dspmath.EqQuality
+import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.model.LibraryLayout
+import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.AppFont
+import io.github.asterlywin.navora.core.settingsschema.AppLanguage
+import io.github.asterlywin.navora.core.settingsschema.FileTheme
+import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
+import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
+import io.github.asterlywin.navora.core.settingsschema.ThemeMode
+import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
-import io.github.asterlywin.navora.core.settingsschema.AppLanguage
-import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
-import io.github.asterlywin.navora.core.settingsschema.ThemeMode
-import io.github.asterlywin.navora.core.domain.UpdateRelease
-import io.github.asterlywin.navora.core.settingsschema.FileTheme
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.TextButton
 
-@OptIn(ExperimentalLayoutApi::class)
+// ---------------------------------------------------------------------------
+// Settings tree model (W5): pages hold groups (subsection headers) of leaves.
+// The same tree drives rendering and the search registry, so a leaf can never
+// exist on a page without being searchable, or the other way round.
+// ---------------------------------------------------------------------------
+
+private sealed interface Leaf {
+    val id: String
+    val titleRes: Int
+    val titleText: String
+    val summaryText: String
+}
+
+private data class SwitchLeaf(
+    override val id: String,
+    override val titleRes: Int,
+    override val titleText: String,
+    override val summaryText: String,
+    val checked: Boolean,
+    val onChange: (Boolean) -> Unit,
+) : Leaf
+
+private data class ChoiceOption(
+    val labelText: String,
+    val selected: Boolean,
+    val onSelect: () -> Unit,
+)
+
+private data class ChoiceLeaf(
+    override val id: String,
+    override val titleRes: Int,
+    override val titleText: String,
+    override val summaryText: String,
+    val options: List<ChoiceOption>,
+) : Leaf
+
+private data class SliderLeaf(
+    override val id: String,
+    override val titleRes: Int,
+    override val titleText: String,
+    override val summaryText: String,
+    val valueText: String,
+    val value: Float,
+    val range: ClosedFloatingPointRange<Float>,
+    val steps: Int,
+    val onChange: (Float) -> Unit,
+) : Leaf
+
+private data class ActionLeaf(
+    override val id: String,
+    override val titleRes: Int,
+    override val titleText: String,
+    override val summaryText: String,
+    val onClick: () -> Unit,
+) : Leaf
+
+private data class InfoLeaf(
+    override val id: String,
+    override val titleRes: Int,
+    override val titleText: String,
+    override val summaryText: String,
+) : Leaf
+
+/** Leaf rendered by a dedicated block (folders, file themes, update, about…). */
+private data class CustomLeaf(
+    override val id: String,
+    override val titleRes: Int,
+    override val titleText: String,
+    override val summaryText: String,
+) : Leaf
+
+/** Row that drills into a child page (Sound sub-pages, the AIMP way). */
+private data class NavLeaf(
+    override val id: String,
+    override val titleRes: Int,
+    override val titleText: String,
+    override val summaryText: String,
+    val targetPageId: String,
+) : Leaf
+
+private data class SettingsGroup(
+    val titleRes: Int?,
+    val titleText: String?,
+    val leaves: List<Leaf>,
+)
+
+private data class SettingsPage(
+    val id: String,
+    val titleRes: Int,
+    val titleText: String,
+    val descText: String,
+    val groups: List<SettingsGroup>,
+    val children: List<SettingsPage> = emptyList(),
+)
+
+/** One searchable leaf plus where it lives. */
+private data class RegistryEntry(
+    val leaf: Leaf,
+    val pagePath: List<String>,
+    val breadcrumbText: String,
+)
+
 /**
- * Phase 1 settings, sectioned the AIMP way (playback / library / appearance /
- * language / about). Each later phase deepens its own section.
+ * W5 settings: an AIMP-like deep tree. Root lists the 12 sections plus About
+ * under a search field that filters every leaf in the tree; tapping a result
+ * (or a section) drills down an internal back stack, and system Back pops one
+ * page before leaving settings. Mask identity: sharp 6dp corners, flat 1dp
+ * bordered cards, crack dividers under group headers, mono numbers.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: NavoraSettings,
@@ -79,566 +199,1540 @@ fun SettingsScreen(
     onCheckUpdate: () -> Unit = {},
     onDownloadUpdate: (UpdateRelease) -> Unit = {},
     onInstallUpdate: () -> Unit = {},
+    // W5 wiring: deep links / one-shot actions owned by the app layer.
+    onOpenSound: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
+    onOpenPermissions: () -> Unit = {},
+    onOpenBatterySettings: () -> Unit = {},
+    onRemoveMissing: () -> Unit = {},
+    onFlushCoverCache: () -> Unit = {},
 ) {
+    fun set(next: NavoraSettings) = onSettingsChange(next)
+
+    // Internal drill-down stack of page ids; empty = root.
+    // List<String> is Serializable, so the default saver persists the stack.
+    var path by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    // Settings search (phase 5): a section shows when the query matches its
-    // title or any of its item titles, in the current language.
-    val query = searchQuery.trim().lowercase()
-    @Composable
-    fun sectionVisible(titleRes: Int, vararg itemRes: Int): Boolean {
-        if (query.isEmpty()) return true
-        val haystacks = listOf(titleRes) + itemRes.toList()
-        return haystacks.any { stringResource(it).lowercase().contains(query) }
+    var choiceLeafId by rememberSaveable { mutableStateOf<String?>(null) }
+    var highlightLeafId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = path.isNotEmpty()) {
+        path = path.dropLast(1)
+        highlightLeafId = null
     }
-    Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.settings_title),
-            style = MaterialTheme.typography.titleLarge,
-        )
-        Spacer(Modifier.size(12.dp))
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text(stringResource(R.string.settings_search_hint)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
 
-        if (sectionVisible(R.string.settings_section_appearance, R.string.settings_theme, R.string.settings_accent, R.string.settings_ready_theme, R.string.settings_font, R.string.settings_text_size)) {
-        SectionTitle(R.string.settings_section_appearance)
-        Text(
-            text = stringResource(R.string.settings_theme),
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Spacer(Modifier.size(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = settings.themeMode == ThemeMode.SYSTEM,
-                onClick = { onSettingsChange(settings.copy(themeMode = ThemeMode.SYSTEM)) },
-                label = { Text(stringResource(R.string.settings_theme_system)) },
-            )
-            FilterChip(
-                selected = settings.themeMode == ThemeMode.LIGHT,
-                onClick = { onSettingsChange(settings.copy(themeMode = ThemeMode.LIGHT)) },
-                label = { Text(stringResource(R.string.settings_theme_light)) },
-            )
-            FilterChip(
-                selected = settings.themeMode == ThemeMode.DARK,
-                onClick = { onSettingsChange(settings.copy(themeMode = ThemeMode.DARK)) },
-                label = { Text(stringResource(R.string.settings_theme_dark)) },
-            )
+    // -- Leaf/page constructors: resolve texts once, here in composition. ----
+    @Composable
+    fun sw(
+        id: String,
+        titleRes: Int,
+        descRes: Int?,
+        checked: Boolean,
+        onChange: (Boolean) -> Unit,
+    ): Leaf = SwitchLeaf(
+        id = id,
+        titleRes = titleRes,
+        titleText = stringResource(titleRes),
+        summaryText = if (descRes != null) {
+            stringResource(descRes)
+        } else {
+            stringResource(if (checked) R.string.settings_on else R.string.settings_off)
+        },
+        checked = checked,
+        onChange = onChange,
+    )
+
+    @Composable
+    fun <T> choice(
+        id: String,
+        titleRes: Int,
+        values: List<T>,
+        selected: T,
+        labelRes: (T) -> Int,
+        onSelect: (T) -> Unit,
+    ): Leaf {
+        val options = mutableListOf<ChoiceOption>()
+        for (value in values) {
+            options += ChoiceOption(
+                labelText = stringResource(labelRes(value)),
+                selected = value == selected,
+            ) { onSelect(value) }
         }
-        Spacer(Modifier.size(16.dp))
-        Text(
-            text = stringResource(R.string.settings_accent),
-            style = MaterialTheme.typography.bodyLarge,
+        return ChoiceLeaf(
+            id = id,
+            titleRes = titleRes,
+            titleText = stringResource(titleRes),
+            summaryText = stringResource(labelRes(selected)),
+            options = options,
         )
-        Spacer(Modifier.size(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AccentColor.entries.forEach { accent ->
-                val selected = settings.accent == accent
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                        .background(Color(accent.argb))
-                        .border(
-                            width = if (selected) 3.dp else 0.dp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
-                        )
-                        .clickable { onSettingsChange(settings.copy(accent = accent)) },
-                )
-            }
-        }
+    }
 
+    @Composable
+    fun slider(
+        id: String,
+        titleRes: Int,
+        descRes: Int?,
+        valueText: String,
+        value: Float,
+        range: ClosedFloatingPointRange<Float>,
+        steps: Int,
+        onChange: (Float) -> Unit,
+    ): Leaf = SliderLeaf(
+        id = id,
+        titleRes = titleRes,
+        titleText = stringResource(titleRes),
+        summaryText = descRes?.let { stringResource(it) } ?: "",
+        valueText = valueText,
+        value = value.coerceIn(range.start, range.endInclusive),
+        range = range,
+        steps = steps,
+        onChange = onChange,
+    )
 
-        Spacer(Modifier.size(16.dp))
-        Text(
-            text = stringResource(R.string.settings_ready_theme),
-            style = MaterialTheme.typography.bodyLarge,
+    @Composable
+    fun action(id: String, titleRes: Int, descRes: Int, onClick: () -> Unit): Leaf =
+        ActionLeaf(
+            id = id,
+            titleRes = titleRes,
+            titleText = stringResource(titleRes),
+            summaryText = stringResource(descRes),
+            onClick = onClick,
         )
-        Spacer(Modifier.size(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ReadyTheme.entries.forEach { theme ->
-                FilterChip(
-                    selected = settings.readyTheme == theme,
-                    onClick = { onSettingsChange(settings.copy(readyTheme = theme)) },
-                    label = {
-                        Text(
-                            stringResource(
-                                when (theme) {
-                                    ReadyTheme.SHADOW_MASK -> R.string.ready_theme_shadow
-                                    ReadyTheme.MIDNIGHT -> R.string.ready_theme_midnight
-                                    ReadyTheme.CRIMSON -> R.string.ready_theme_crimson
-                                    ReadyTheme.GRAPHITE -> R.string.ready_theme_graphite
-                                    ReadyTheme.PORCELAIN -> R.string.ready_theme_porcelain
+
+    @Composable
+    fun info(id: String, titleRes: Int, summaryText: String): Leaf = InfoLeaf(
+        id = id,
+        titleRes = titleRes,
+        titleText = stringResource(titleRes),
+        summaryText = summaryText,
+    )
+
+    @Composable
+    fun custom(id: String, titleRes: Int, summaryRes: Int): Leaf = CustomLeaf(
+        id = id,
+        titleRes = titleRes,
+        titleText = stringResource(titleRes),
+        summaryText = stringResource(summaryRes),
+    )
+
+    @Composable
+    fun nav(id: String, titleRes: Int, descRes: Int, targetPageId: String): Leaf =
+        NavLeaf(
+            id = id,
+            titleRes = titleRes,
+            titleText = stringResource(titleRes),
+            summaryText = stringResource(descRes),
+            targetPageId = targetPageId,
+        )
+
+    @Composable
+    fun grp(titleRes: Int?, vararg leaves: Leaf): SettingsGroup = SettingsGroup(
+        titleRes = titleRes,
+        titleText = titleRes?.let { stringResource(it) },
+        leaves = leaves.toList(),
+    )
+
+    @Composable
+    fun page(
+        id: String,
+        titleRes: Int,
+        descRes: Int,
+        groups: List<SettingsGroup>,
+        children: List<SettingsPage> = emptyList(),
+    ): SettingsPage = SettingsPage(
+        id = id,
+        titleRes = titleRes,
+        titleText = stringResource(titleRes),
+        descText = stringResource(descRes),
+        groups = groups,
+        children = children,
+    )
+
+    // -- The tree: 12 AIMP sections + About. --------------------------------
+    val roots: List<SettingsPage> = listOf(
+        page(
+            id = "interface",
+            titleRes = R.string.settings_section_interface,
+            descRes = R.string.settings_section_interface_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_section_language,
+                    choice(
+                        "language", R.string.settings_section_language,
+                        AppLanguage.entries, settings.language,
+                        labelRes = {
+                            when (it) {
+                                AppLanguage.SYSTEM -> R.string.settings_language_system
+                                AppLanguage.PERSIAN -> R.string.settings_language_persian
+                                AppLanguage.ENGLISH -> R.string.settings_language_english
+                            }
+                        },
+                    ) { set(settings.copy(language = it)) },
+                ),
+                grp(
+                    R.string.settings_section_appearance,
+                    choice(
+                        "theme_mode", R.string.settings_theme,
+                        ThemeMode.entries, settings.themeMode,
+                        labelRes = {
+                            when (it) {
+                                ThemeMode.SYSTEM -> R.string.settings_theme_system
+                                ThemeMode.LIGHT -> R.string.settings_theme_light
+                                ThemeMode.DARK -> R.string.settings_theme_dark
+                            }
+                        },
+                    ) { set(settings.copy(themeMode = it)) },
+                    choice(
+                        "ready_theme", R.string.settings_ready_theme,
+                        ReadyTheme.entries, settings.readyTheme,
+                        labelRes = {
+                            when (it) {
+                                ReadyTheme.SHADOW_MASK -> R.string.ready_theme_shadow
+                                ReadyTheme.MIDNIGHT -> R.string.ready_theme_midnight
+                                ReadyTheme.CRIMSON -> R.string.ready_theme_crimson
+                                ReadyTheme.GRAPHITE -> R.string.ready_theme_graphite
+                                ReadyTheme.PORCELAIN -> R.string.ready_theme_porcelain
+                            }
+                        },
+                    ) { set(settings.copy(readyTheme = it)) },
+                    custom("accent", R.string.settings_accent, R.string.settings_accent_desc),
+                    choice(
+                        "font", R.string.settings_font,
+                        AppFont.entries, settings.fontChoice,
+                        labelRes = {
+                            when (it) {
+                                AppFont.SYSTEM -> R.string.font_system
+                                AppFont.SANS -> R.string.font_sans
+                                AppFont.SERIF -> R.string.font_serif
+                                AppFont.MONOSPACE -> R.string.font_mono
+                            }
+                        },
+                    ) { set(settings.copy(fontChoice = it)) },
+                    slider(
+                        "text_size", R.string.settings_text_size, null,
+                        valueText = stringResource(
+                            R.string.settings_value_percent, settings.textScalePercent,
+                        ),
+                        value = settings.textScalePercent.toFloat(),
+                        range = 85f..130f, steps = 8,
+                    ) { set(settings.copy(textScalePercent = it.toInt())) },
+                ),
+                grp(
+                    R.string.settings_group_night,
+                    sw(
+                        "night_schedule", R.string.settings_night_schedule,
+                        R.string.settings_night_schedule_desc,
+                        settings.nightScheduleEnabled,
+                    ) { set(settings.copy(nightScheduleEnabled = it)) },
+                    slider(
+                        "night_start", R.string.settings_night_start, null,
+                        valueText = stringResource(
+                            R.string.settings_hour_value, settings.nightStartHour,
+                        ),
+                        value = settings.nightStartHour.toFloat(),
+                        range = 0f..23f, steps = 22,
+                    ) { set(settings.copy(nightStartHour = it.toInt())) },
+                    slider(
+                        "night_end", R.string.settings_night_end, null,
+                        valueText = stringResource(
+                            R.string.settings_hour_value, settings.nightEndHour,
+                        ),
+                        value = settings.nightEndHour.toFloat(),
+                        range = 0f..23f, steps = 22,
+                    ) { set(settings.copy(nightEndHour = it.toInt())) },
+                ),
+                grp(
+                    R.string.settings_group_misc,
+                    choice(
+                        "orientation", R.string.settings_orientation,
+                        ScreenOrientation.entries, settings.orientation,
+                        labelRes = {
+                            when (it) {
+                                ScreenOrientation.SYSTEM -> R.string.settings_theme_system
+                                ScreenOrientation.PORTRAIT -> R.string.orientation_portrait
+                                ScreenOrientation.LANDSCAPE -> R.string.orientation_landscape
+                            }
+                        },
+                    ) { set(settings.copy(orientation = it)) },
+                    sw(
+                        "hide_status_bar", R.string.settings_hide_status_bar,
+                        R.string.settings_hide_status_bar_desc, settings.hideStatusBar,
+                    ) { set(settings.copy(hideStatusBar = it)) },
+                ),
+                grp(
+                    R.string.settings_section_file_themes,
+                    custom(
+                        "file_themes", R.string.settings_section_file_themes,
+                        R.string.theme_file_desc,
+                    ),
+                ),
+            ),
+        ),
+        page(
+            id = "sound",
+            titleRes = R.string.settings_section_sound,
+            descRes = R.string.settings_section_sound_desc,
+            groups = listOf(
+                grp(
+                    null,
+                    nav(
+                        "nav_sound_output", R.string.settings_group_output,
+                        R.string.settings_mono_desc, "sound_output",
+                    ),
+                    nav(
+                        "nav_sound_equalizer", R.string.settings_group_equalizer,
+                        R.string.settings_eq_enabled_desc, "sound_equalizer",
+                    ),
+                    nav(
+                        "nav_sound_volume", R.string.settings_group_volume,
+                        R.string.settings_replay_gain_mode, "sound_volume",
+                    ),
+                    nav(
+                        "nav_sound_mixing", R.string.settings_group_mixing_tempo,
+                        R.string.settings_crossfade_desc, "sound_mixing",
+                    ),
+                ),
+            ),
+            children = listOf(
+                page(
+                    id = "sound_output",
+                    titleRes = R.string.settings_group_output,
+                    descRes = R.string.settings_mono_desc,
+                    groups = listOf(
+                        grp(
+                            null,
+                            sw(
+                                "mono", R.string.settings_mono,
+                                R.string.settings_mono_desc, settings.mono,
+                            ) { set(settings.copy(mono = it)) },
+                            slider(
+                                "balance", R.string.settings_balance, null,
+                                valueText = when {
+                                    settings.balance < -0.01f -> stringResource(
+                                        R.string.balance_left,
+                                        (-settings.balance * 100).toInt(),
+                                    )
+                                    settings.balance > 0.01f -> stringResource(
+                                        R.string.balance_right,
+                                        (settings.balance * 100).toInt(),
+                                    )
+                                    else -> stringResource(R.string.balance_center)
                                 },
-                            ),
-                        )
-                    },
-                )
-            }
-        }
-        Spacer(Modifier.size(16.dp))
-        Text(
-            text = stringResource(R.string.settings_font),
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Spacer(Modifier.size(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppFont.entries.forEach { font ->
-                FilterChip(
-                    selected = settings.fontChoice == font,
-                    onClick = { onSettingsChange(settings.copy(fontChoice = font)) },
-                    label = {
-                        Text(
-                            stringResource(
-                                when (font) {
-                                    AppFont.SYSTEM -> R.string.font_system
-                                    AppFont.SANS -> R.string.font_sans
-                                    AppFont.SERIF -> R.string.font_serif
-                                    AppFont.MONOSPACE -> R.string.font_mono
+                                value = settings.balance,
+                                range = -1f..1f, steps = 39,
+                            ) { set(settings.copy(balance = it)) },
+                            sw(
+                                "bit_perfect", R.string.settings_bit_perfect,
+                                R.string.settings_bit_perfect_desc, settings.bitPerfect,
+                            ) { set(settings.copy(bitPerfect = it)) },
+                        ),
+                    ),
+                ),
+                page(
+                    id = "sound_equalizer",
+                    titleRes = R.string.settings_group_equalizer,
+                    descRes = R.string.settings_eq_enabled_desc,
+                    groups = listOf(
+                        grp(
+                            null,
+                            sw(
+                                "eq_enabled", R.string.settings_group_equalizer,
+                                R.string.settings_eq_enabled_desc,
+                                settings.equalizer.enabled,
+                            ) {
+                                set(
+                                    settings.copy(
+                                        equalizer = settings.equalizer.copy(enabled = it),
+                                    ),
+                                )
+                            },
+                            choice(
+                                "eq_quality", R.string.settings_eq_quality,
+                                EqQuality.entries, settings.eqQuality,
+                                labelRes = {
+                                    when (it) {
+                                        EqQuality.ECONOMY -> R.string.eq_quality_economy
+                                        EqQuality.STANDARD -> R.string.eq_quality_standard
+                                        EqQuality.HIGH -> R.string.eq_quality_high
+                                        EqQuality.ULTRA -> R.string.eq_quality_ultra
+                                    }
                                 },
+                            ) { set(settings.copy(eqQuality = it)) },
+                            action(
+                                "open_sound", R.string.settings_open_sound,
+                                R.string.settings_open_sound_desc, onOpenSound,
                             ),
-                        )
-                    },
-                )
-            }
-        }
-        Spacer(Modifier.size(16.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_text_size),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = settings.textScalePercent.toString() + "%",
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-        Slider(
-            value = settings.textScalePercent.toFloat(),
-            onValueChange = {
-                onSettingsChange(settings.copy(textScalePercent = it.toInt()))
-            },
-            valueRange = 85f..130f,
-            steps = 8,
-        )
-        }
-        if (sectionVisible(R.string.settings_section_language)) {
-        SectionTitle(R.string.settings_section_language)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = settings.language == AppLanguage.SYSTEM,
-                onClick = { onSettingsChange(settings.copy(language = AppLanguage.SYSTEM)) },
-                label = { Text(stringResource(R.string.settings_language_system)) },
-            )
-            FilterChip(
-                selected = settings.language == AppLanguage.PERSIAN,
-                onClick = { onSettingsChange(settings.copy(language = AppLanguage.PERSIAN)) },
-                label = { Text(stringResource(R.string.settings_language_persian)) },
-            )
-            FilterChip(
-                selected = settings.language == AppLanguage.ENGLISH,
-                onClick = { onSettingsChange(settings.copy(language = AppLanguage.ENGLISH)) },
-                label = { Text(stringResource(R.string.settings_language_english)) },
-            )
-        }
+                        ),
+                    ),
+                ),
+                page(
+                    id = "sound_volume",
+                    titleRes = R.string.settings_group_volume,
+                    descRes = R.string.settings_replay_gain_mode,
+                    groups = listOf(
+                        grp(
+                            R.string.settings_group_replay_gain,
+                            choice(
+                                "replay_gain_mode", R.string.settings_replay_gain_mode,
+                                ReplayGainMode.entries, settings.replayGainMode,
+                                labelRes = {
+                                    when (it) {
+                                        ReplayGainMode.OFF -> R.string.rg_off
+                                        ReplayGainMode.TRACK -> R.string.rg_track
+                                        ReplayGainMode.ALBUM -> R.string.rg_album
+                                    }
+                                },
+                            ) { set(settings.copy(replayGainMode = it)) },
+                            slider(
+                                "replay_gain_preamp", R.string.settings_rg_preamp, null,
+                                valueText = stringResource(
+                                    R.string.settings_value_db_signed,
+                                    settings.replayGainPreampDb,
+                                ),
+                                value = settings.replayGainPreampDb,
+                                range = -15f..15f, steps = 59,
+                            ) { set(settings.copy(replayGainPreampDb = it)) },
+                            sw(
+                                "replay_gain_clip", R.string.settings_rg_clip,
+                                R.string.settings_rg_clip_desc,
+                                settings.replayGainPreventClipping,
+                            ) { set(settings.copy(replayGainPreventClipping = it)) },
+                        ),
+                        grp(
+                            R.string.settings_group_normalizer,
+                            sw(
+                                "normalizer", R.string.settings_normalizer,
+                                R.string.settings_normalizer_desc,
+                                settings.normalizerEnabled,
+                            ) { set(settings.copy(normalizerEnabled = it)) },
+                            slider(
+                                "normalizer_target", R.string.settings_normalizer_target,
+                                null,
+                                valueText = stringResource(
+                                    R.string.settings_value_db,
+                                    settings.normalizerTargetDb,
+                                ),
+                                value = settings.normalizerTargetDb,
+                                range = -24f..0f, steps = 47,
+                            ) { set(settings.copy(normalizerTargetDb = it)) },
+                        ),
+                        grp(
+                            R.string.settings_group_limiter,
+                            sw(
+                                "limiter", R.string.settings_limiter,
+                                R.string.settings_limiter_desc, settings.limiterEnabled,
+                            ) { set(settings.copy(limiterEnabled = it)) },
+                            slider(
+                                "limiter_ceiling", R.string.settings_limiter_ceiling,
+                                null,
+                                valueText = stringResource(
+                                    R.string.settings_value_db, settings.limiterCeilingDb,
+                                ),
+                                value = settings.limiterCeilingDb,
+                                range = -12f..0f, steps = 47,
+                            ) { set(settings.copy(limiterCeilingDb = it)) },
+                        ),
+                    ),
+                ),
+                page(
+                    id = "sound_mixing",
+                    titleRes = R.string.settings_group_mixing_tempo,
+                    descRes = R.string.settings_crossfade_desc,
+                    groups = listOf(
+                        grp(
+                            null,
+                            slider(
+                                "crossfade", R.string.settings_crossfade,
+                                R.string.settings_crossfade_desc,
+                                valueText = if (settings.crossfadeMs <= 0L) {
+                                    stringResource(R.string.settings_off)
+                                } else {
+                                    stringResource(
+                                        R.string.settings_value_seconds_decimal,
+                                        settings.crossfadeMs / 1000f,
+                                    )
+                                },
+                                value = settings.crossfadeMs.toFloat(),
+                                range = 0f..12_000f, steps = 23,
+                            ) { set(settings.copy(crossfadeMs = it.toLong())) },
+                            slider(
+                                "speed", R.string.settings_speed, null,
+                                valueText = stringResource(
+                                    R.string.settings_value_speed, settings.speed,
+                                ),
+                                value = settings.speed,
+                                range = 0.25f..3f, steps = 54,
+                            ) { set(settings.copy(speed = it)) },
+                            slider(
+                                "pitch", R.string.settings_pitch, null,
+                                valueText = stringResource(
+                                    R.string.settings_value_semitones,
+                                    settings.pitchSemitones,
+                                ),
+                                value = settings.pitchSemitones,
+                                range = -12f..12f, steps = 47,
+                            ) { set(settings.copy(pitchSemitones = it)) },
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        page(
+            id = "playback",
+            titleRes = R.string.settings_section_playback,
+            descRes = R.string.settings_section_playback_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_group_startup,
+                    sw(
+                        "resume_on_start", R.string.settings_resume,
+                        R.string.settings_resume_hint, settings.resumeOnStart,
+                    ) { set(settings.copy(resumeOnStart = it)) },
+                    slider(
+                        "sleep_timer", R.string.settings_sleep_timer,
+                        R.string.settings_sleep_timer_desc,
+                        valueText = if (settings.sleepTimerMinutes <= 0) {
+                            stringResource(R.string.settings_off)
+                        } else {
+                            stringResource(
+                                R.string.settings_value_minutes, settings.sleepTimerMinutes,
+                            )
+                        },
+                        value = settings.sleepTimerMinutes.toFloat(),
+                        range = 0f..180f, steps = 35,
+                    ) { set(settings.copy(sleepTimerMinutes = it.toInt())) },
+                ),
+                grp(
+                    R.string.settings_group_navigation,
+                    sw(
+                        "jump_back", R.string.settings_jump_back,
+                        R.string.settings_jump_back_desc,
+                        settings.jumpBackAfterLongPause,
+                    ) { set(settings.copy(jumpBackAfterLongPause = it)) },
+                    sw(
+                        "smart_shuffle", R.string.smart_shuffle,
+                        R.string.smart_shuffle_desc, settings.smartShuffle,
+                    ) { set(settings.copy(smartShuffle = it)) },
+                    slider(
+                        "seek_step", R.string.controls_seek_step,
+                        R.string.controls_seek_step_desc,
+                        valueText = stringResource(
+                            R.string.controls_seek_step_value, settings.seekStepSeconds,
+                        ),
+                        value = settings.seekStepSeconds.toFloat(),
+                        range = 5f..60f, steps = 10,
+                    ) { set(settings.copy(seekStepSeconds = it.toInt())) },
+                ),
+                grp(
+                    R.string.settings_group_lyrics,
+                    sw(
+                        "show_lyrics", R.string.settings_show_lyrics,
+                        R.string.settings_show_lyrics_desc, settings.showLyrics,
+                    ) { set(settings.copy(showLyrics = it)) },
+                    sw(
+                        "prefer_sidecar", R.string.settings_prefer_sidecar,
+                        R.string.settings_prefer_sidecar_desc,
+                        settings.preferSidecarLyrics,
+                    ) { set(settings.copy(preferSidecarLyrics = it)) },
+                    sw(
+                        "online_lyrics", R.string.settings_online_lyrics,
+                        R.string.settings_online_lyrics_desc, settings.onlineLyricsAuto,
+                    ) { set(settings.copy(onlineLyricsAuto = it)) },
+                    sw(
+                        "word_by_word", R.string.settings_word_by_word,
+                        R.string.settings_word_by_word_desc, settings.wordByWordLyrics,
+                    ) { set(settings.copy(wordByWordLyrics = it)) },
+                ),
+            ),
+        ),
+        page(
+            id = "adding_files",
+            titleRes = R.string.settings_section_adding_files,
+            descRes = R.string.settings_section_adding_files_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_group_import,
+                    sw(
+                        "import_play", R.string.settings_import_play,
+                        R.string.settings_import_play_desc,
+                        settings.importPlayImmediately,
+                    ) { set(settings.copy(importPlayImmediately = it)) },
+                ),
+                grp(
+                    R.string.settings_group_file_dialog,
+                    sw(
+                        "show_hidden_folders", R.string.settings_show_hidden_folders,
+                        R.string.settings_show_hidden_folders_desc,
+                        settings.showHiddenFolders,
+                    ) { set(settings.copy(showHiddenFolders = it)) },
+                    sw(
+                        "show_folders_auto", R.string.settings_show_folders_auto,
+                        R.string.settings_show_auto_desc, settings.showFoldersInAuto,
+                    ) { set(settings.copy(showFoldersInAuto = it)) },
+                ),
+            ),
+        ),
+        page(
+            id = "playlists",
+            titleRes = R.string.settings_section_playlists,
+            descRes = R.string.settings_section_playlists_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_section_appearance,
+                    sw(
+                        "playlist_numbers", R.string.settings_playlist_numbers,
+                        R.string.settings_playlist_numbers_desc,
+                        settings.playlistShowNumbers,
+                    ) { set(settings.copy(playlistShowNumbers = it)) },
+                ),
+                grp(
+                    R.string.settings_group_smart,
+                    sw(
+                        "smart_auto_update", R.string.smart_auto_update,
+                        R.string.smart_auto_update_desc,
+                        settings.smartPlaylistAutoUpdate,
+                    ) { set(settings.copy(smartPlaylistAutoUpdate = it)) },
+                ),
+                grp(
+                    R.string.settings_group_favorites,
+                    sw(
+                        "show_favorites_auto", R.string.settings_show_favorites_auto,
+                        R.string.settings_show_auto_desc, settings.showFavoritesInAuto,
+                    ) { set(settings.copy(showFavoritesInAuto = it)) },
+                ),
+                grp(
+                    R.string.settings_group_misc,
+                    sw(
+                        "ask_playlist_name", R.string.settings_ask_playlist_name,
+                        R.string.settings_ask_playlist_name_desc,
+                        settings.askPlaylistName,
+                    ) { set(settings.copy(askPlaylistName = it)) },
+                ),
+            ),
+        ),
+        page(
+            id = "library",
+            titleRes = R.string.settings_section_library,
+            descRes = R.string.settings_section_library_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_folders,
+                    custom("folders", R.string.settings_folders, R.string.settings_folders_hint),
+                    info(
+                        "pinned_folders", R.string.settings_pinned_folders,
+                        summaryText = if (settings.pinnedFolders.isEmpty()) {
+                            stringResource(R.string.settings_pinned_none)
+                        } else {
+                            stringResource(
+                                R.string.settings_pinned_count, settings.pinnedFolders.size,
+                            ) + stringResource(R.string.settings_path_separator) +
+                                settings.pinnedFolders.sorted().joinToString(
+                                    stringResource(R.string.settings_path_separator),
+                                )
+                        },
+                    ),
+                ),
+                grp(
+                    R.string.settings_group_scan,
+                    sw(
+                        "auto_scan_saf", R.string.settings_auto_scan_saf,
+                        R.string.settings_auto_scan_saf_desc, settings.autoScanSaf,
+                    ) { set(settings.copy(autoScanSaf = it)) },
+                    sw(
+                        "scan_subfolders", R.string.settings_scan_subfolders,
+                        R.string.settings_scan_subfolders_desc, settings.scanSubfolders,
+                    ) { set(settings.copy(scanSubfolders = it)) },
+                    sw(
+                        "scan_on_media_change", R.string.settings_scan_on_media_change,
+                        R.string.settings_scan_on_media_change_desc,
+                        settings.scanOnMediaChange,
+                    ) { set(settings.copy(scanOnMediaChange = it)) },
+                    action(
+                        "rescan", R.string.settings_rescan,
+                        R.string.settings_rescan_desc, onRescan,
+                    ),
+                    action(
+                        "remove_missing", R.string.settings_remove_missing,
+                        R.string.settings_remove_missing_desc, onRemoveMissing,
+                    ),
+                ),
+                grp(
+                    R.string.settings_group_skip,
+                    slider(
+                        "skip_short", R.string.settings_skip_short,
+                        R.string.settings_skip_short_desc,
+                        valueText = if (settings.skipShortTracksSeconds <= 0) {
+                            stringResource(R.string.settings_off)
+                        } else {
+                            stringResource(
+                                R.string.settings_stream_buffer_value,
+                                settings.skipShortTracksSeconds,
+                            )
+                        },
+                        value = settings.skipShortTracksSeconds.toFloat(),
+                        range = 0f..60f, steps = 11,
+                    ) { set(settings.copy(skipShortTracksSeconds = it.toInt())) },
+                ),
+                grp(
+                    R.string.settings_section_appearance,
+                    choice(
+                        "library_sort", R.string.library_default_sort,
+                        TrackSort.entries, settings.librarySort,
+                        labelRes = {
+                            when (it) {
+                                TrackSort.TITLE -> R.string.sort_title
+                                TrackSort.ARTIST -> R.string.sort_artist
+                                TrackSort.ALBUM -> R.string.sort_album
+                                TrackSort.YEAR -> R.string.sort_year
+                                TrackSort.DURATION -> R.string.sort_duration
+                                TrackSort.DATE_ADDED -> R.string.sort_date_added
+                                TrackSort.RATING -> R.string.sort_rating
+                                TrackSort.PLAY_COUNT -> R.string.sort_play_count
+                            }
+                        },
+                    ) { set(settings.copy(librarySort = it)) },
+                    sw(
+                        "library_sort_ascending", R.string.settings_sort_ascending,
+                        R.string.settings_sort_ascending_desc,
+                        settings.librarySortAscending,
+                    ) { set(settings.copy(librarySortAscending = it)) },
+                    choice(
+                        "library_layout", R.string.settings_library_layout,
+                        LibraryLayout.entries, settings.libraryLayout,
+                        labelRes = {
+                            when (it) {
+                                LibraryLayout.ROWS -> R.string.layout_rows
+                                LibraryLayout.CARDS -> R.string.layout_cards
+                                LibraryLayout.THUMBNAILS -> R.string.layout_thumbnails
+                            }
+                        },
+                    ) { set(settings.copy(libraryLayout = it)) },
+                    slider(
+                        "library_grid_columns", R.string.settings_grid_columns,
+                        R.string.settings_grid_columns_desc,
+                        valueText = settings.libraryGridColumns.toString(),
+                        value = settings.libraryGridColumns.toFloat(),
+                        range = 2f..6f, steps = 3,
+                    ) { set(settings.copy(libraryGridColumns = it.toInt())) },
+                    sw(
+                        "show_library_auto", R.string.settings_show_library_auto,
+                        R.string.settings_show_auto_desc, settings.showLibraryInAuto,
+                    ) { set(settings.copy(showLibraryInAuto = it)) },
+                ),
+            ),
+        ),
+        page(
+            id = "bookmarks",
+            titleRes = R.string.settings_section_bookmarks,
+            descRes = R.string.settings_section_bookmarks_desc,
+            groups = listOf(
+                grp(
+                    null,
+                    sw(
+                        "auto_bookmark", R.string.auto_bookmark,
+                        R.string.auto_bookmark_desc, settings.autoBookmark,
+                    ) { set(settings.copy(autoBookmark = it)) },
+                    slider(
+                        "auto_bookmark_threshold",
+                        R.string.settings_auto_bookmark_threshold,
+                        R.string.settings_auto_bookmark_threshold_desc,
+                        valueText = if (settings.autoBookmarkThresholdSeconds <= 0) {
+                            stringResource(R.string.settings_off)
+                        } else {
+                            stringResource(
+                                R.string.settings_value_minutes,
+                                settings.autoBookmarkThresholdSeconds / 60,
+                            )
+                        },
+                        value = settings.autoBookmarkThresholdSeconds.toFloat(),
+                        range = 0f..1800f, steps = 29,
+                    ) { set(settings.copy(autoBookmarkThresholdSeconds = it.toInt())) },
+                ),
+            ),
+        ),
+        page(
+            id = "album_arts",
+            titleRes = R.string.settings_section_album_arts,
+            descRes = R.string.settings_section_album_arts_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_group_cache,
+                    info(
+                        "cover_cache_info", R.string.settings_group_cache,
+                        summaryText = stringResource(R.string.settings_cover_cache_desc),
+                    ),
+                    action(
+                        "flush_cover_cache", R.string.settings_flush_cover_cache,
+                        R.string.settings_flush_cover_cache_desc, onFlushCoverCache,
+                    ),
+                ),
+            ),
+        ),
+        page(
+            id = "control",
+            titleRes = R.string.settings_section_controls,
+            descRes = R.string.settings_section_controls_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_group_volume_buttons,
+                    sw(
+                        "pause_on_mute", R.string.settings_pause_on_mute,
+                        R.string.settings_pause_on_mute_desc, settings.pauseOnMute,
+                    ) { set(settings.copy(pauseOnMute = it)) },
+                    sw(
+                        "play_on_unmute", R.string.settings_play_on_unmute,
+                        R.string.settings_play_on_unmute_desc, settings.playOnUnmute,
+                    ) { set(settings.copy(playOnUnmute = it)) },
+                ),
+                grp(
+                    R.string.settings_group_headset,
+                    sw(
+                        "resume_headset", R.string.controls_resume_headset,
+                        R.string.controls_resume_headset_desc,
+                        settings.resumeOnHeadsetConnect,
+                    ) { set(settings.copy(resumeOnHeadsetConnect = it)) },
+                    sw(
+                        "pause_headset", R.string.controls_pause_headset,
+                        R.string.controls_pause_headset_desc,
+                        settings.pauseOnHeadsetDisconnect,
+                    ) { set(settings.copy(pauseOnHeadsetDisconnect = it)) },
+                    sw(
+                        "headset_double", R.string.controls_headset_double,
+                        R.string.controls_headset_double_desc,
+                        settings.headsetDoublePressNext,
+                    ) { set(settings.copy(headsetDoublePressNext = it)) },
+                    sw(
+                        "headset_triple", R.string.settings_headset_triple,
+                        R.string.settings_headset_triple_desc,
+                        settings.headsetTriplePressPrev,
+                    ) { set(settings.copy(headsetTriplePressPrev = it)) },
+                ),
+                grp(
+                    R.string.settings_group_bluetooth,
+                    sw(
+                        "resume_bluetooth", R.string.controls_resume_bluetooth,
+                        R.string.controls_resume_bluetooth_desc,
+                        settings.resumeOnBluetoothConnect,
+                    ) { set(settings.copy(resumeOnBluetoothConnect = it)) },
+                    sw(
+                        "pause_bluetooth", R.string.controls_pause_bluetooth,
+                        R.string.controls_pause_bluetooth_desc,
+                        settings.pauseOnBluetoothDisconnect,
+                    ) { set(settings.copy(pauseOnBluetoothDisconnect = it)) },
+                ),
+                grp(
+                    R.string.settings_group_misc,
+                    info(
+                        "widget_hint", R.string.settings_group_misc,
+                        summaryText = stringResource(R.string.controls_widget_hint),
+                    ),
+                ),
+            ),
+        ),
+        page(
+            id = "integration",
+            titleRes = R.string.settings_section_integration,
+            descRes = R.string.settings_section_integration_desc,
+            groups = listOf(
+                grp(
+                    null,
+                    sw(
+                        "keep_screen_on", R.string.settings_keep_screen_on,
+                        R.string.settings_keep_screen_on_desc, settings.keepScreenOn,
+                    ) { set(settings.copy(keepScreenOn = it)) },
+                    slider(
+                        "auto_close_idle", R.string.settings_auto_close,
+                        R.string.settings_auto_close_desc,
+                        valueText = if (settings.autoCloseIdleMinutes <= 0) {
+                            stringResource(R.string.settings_value_never)
+                        } else {
+                            stringResource(
+                                R.string.settings_value_minutes,
+                                settings.autoCloseIdleMinutes,
+                            )
+                        },
+                        value = settings.autoCloseIdleMinutes.toFloat(),
+                        range = 0f..240f, steps = 15,
+                    ) { set(settings.copy(autoCloseIdleMinutes = it.toInt())) },
+                ),
+                grp(
+                    R.string.settings_group_system,
+                    action(
+                        "notification_settings", R.string.settings_notification_settings,
+                        R.string.settings_notification_settings_desc,
+                        onOpenNotificationSettings,
+                    ),
+                    action(
+                        "permissions", R.string.settings_permissions,
+                        R.string.settings_permissions_desc, onOpenPermissions,
+                    ),
+                    action(
+                        "battery_settings", R.string.settings_battery_settings,
+                        R.string.settings_battery_settings_desc, onOpenBatterySettings,
+                    ),
+                ),
+            ),
+        ),
+        page(
+            id = "network",
+            titleRes = R.string.settings_section_network,
+            descRes = R.string.settings_section_network_desc,
+            groups = listOf(
+                grp(
+                    null,
+                    choice(
+                        "user_agent", R.string.settings_user_agent,
+                        UserAgentChoice.entries, settings.userAgent,
+                        labelRes = {
+                            when (it) {
+                                UserAgentChoice.NAVORA -> R.string.user_agent_navora
+                                UserAgentChoice.BROWSER -> R.string.user_agent_browser
+                            }
+                        },
+                    ) { set(settings.copy(userAgent = it)) },
+                ),
+                grp(
+                    R.string.settings_group_stream,
+                    slider(
+                        "stream_buffer", R.string.settings_stream_buffer,
+                        R.string.settings_stream_buffer_desc,
+                        valueText = stringResource(
+                            R.string.settings_stream_buffer_value,
+                            settings.streamBufferSeconds,
+                        ),
+                        value = settings.streamBufferSeconds.toFloat(),
+                        range = 2f..60f, steps = 28,
+                    ) { set(settings.copy(streamBufferSeconds = it.toInt())) },
+                    sw(
+                        "stream_reconnect", R.string.settings_stream_reconnect,
+                        R.string.settings_stream_reconnect_desc, settings.streamReconnect,
+                    ) { set(settings.copy(streamReconnect = it)) },
+                    slider(
+                        "stream_attempts", R.string.settings_stream_attempts, null,
+                        valueText = stringResource(
+                            R.string.settings_stream_attempts_value,
+                            settings.streamReconnectAttempts,
+                        ),
+                        value = settings.streamReconnectAttempts.toFloat(),
+                        range = 0f..10f, steps = 9,
+                    ) { set(settings.copy(streamReconnectAttempts = it.toInt())) },
+                    slider(
+                        "network_timeout", R.string.settings_network_timeout, null,
+                        valueText = stringResource(
+                            R.string.settings_network_timeout_value,
+                            settings.networkTimeoutSeconds,
+                        ),
+                        value = settings.networkTimeoutSeconds.toFloat(),
+                        range = 3f..60f, steps = 18,
+                    ) { set(settings.copy(networkTimeoutSeconds = it.toInt())) },
+                ),
+            ),
+        ),
+        page(
+            id = "backup",
+            titleRes = R.string.settings_section_backup,
+            descRes = R.string.settings_section_backup_desc,
+            groups = listOf(
+                grp(
+                    R.string.settings_section_backup,
+                    action(
+                        "backup_create", R.string.backup_create,
+                        R.string.backup_create_desc, onCreateBackup,
+                    ),
+                    action(
+                        "backup_restore", R.string.backup_restore,
+                        R.string.backup_restore_desc, onRestoreBackup,
+                    ),
+                    action(
+                        "settings_export", R.string.settings_export,
+                        R.string.settings_export_desc, onExportSettings,
+                    ),
+                    action(
+                        "settings_import", R.string.settings_import,
+                        R.string.settings_import_desc, onImportSettings,
+                    ),
+                ),
+                grp(
+                    R.string.settings_section_updates,
+                    sw(
+                        "update_on_start", R.string.settings_update_on_start,
+                        R.string.settings_update_on_start_desc,
+                        settings.updateCheckOnStart,
+                    ) { set(settings.copy(updateCheckOnStart = it)) },
+                    custom("update", R.string.update_check, R.string.settings_update_desc),
+                ),
+            ),
+        ),
+        page(
+            id = "about",
+            titleRes = R.string.settings_section_about,
+            descRes = R.string.settings_section_about_desc,
+            groups = listOf(
+                grp(
+                    null,
+                    CustomLeaf(
+                        id = "about",
+                        titleRes = R.string.settings_section_about,
+                        titleText = stringResource(R.string.settings_section_about),
+                        summaryText = stringResource(
+                            R.string.settings_about_version, versionName,
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
 
+    // -- Flatten pages + build the search registry from the same tree. ------
+    val pagesById = remember(roots) {
+        val map = mutableMapOf<String, SettingsPage>()
+        fun walk(page: SettingsPage) {
+            map[page.id] = page
+            page.children.forEach(::walk)
         }
-        if (sectionVisible(R.string.settings_section_playback, R.string.settings_resume)) {
-        SectionTitle(R.string.settings_section_playback)
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
+        roots.forEach(::walk)
+        map
+    }
+    val separator = stringResource(R.string.settings_path_separator)
+    val settingsTitle = stringResource(R.string.settings_title)
+    val registry: List<RegistryEntry> = remember(roots, separator, settingsTitle) {
+        val entries = mutableListOf<RegistryEntry>()
+        fun walk(page: SettingsPage, pagePath: List<String>, titles: List<String>) {
+            val here = pagePath + page.id
+            val hereTitles = titles + page.titleText
+            for (group in page.groups) {
+                val crumbTitles =
+                    if (group.titleText != null) hereTitles + group.titleText else hereTitles
+                for (leaf in group.leaves) {
+                    entries += RegistryEntry(
+                        leaf = leaf,
+                        pagePath = here,
+                        breadcrumbText = (listOf(settingsTitle) + crumbTitles)
+                            .joinToString(separator),
+                    )
+                }
+            }
+            page.children.forEach { walk(it, here, hereTitles) }
+        }
+        roots.forEach { walk(it, emptyList(), emptyList()) }
+        entries
+    }
+
+    // -- Row rendering -------------------------------------------------------
+    @Composable
+    fun RowTexts(title: String, summary: String, modifier: Modifier = Modifier) {
+        Column(modifier) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            if (summary.isNotBlank()) {
                 Text(
-                    text = stringResource(R.string.settings_resume),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = stringResource(R.string.settings_resume_hint),
+                    text = summary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(
-                checked = settings.resumeOnStart,
-                onCheckedChange = { onSettingsChange(settings.copy(resumeOnStart = it)) },
+        }
+    }
+
+    @Composable
+    fun LeafRow(leaf: Leaf) {
+        val highlighted = leaf.id == highlightLeafId
+        val rowModifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (highlighted) {
+                    Modifier.border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(6.dp),
+                    )
+                } else {
+                    Modifier
+                },
             )
-        }
-
-        }
-        if (sectionVisible(R.string.section_playlists, R.string.auto_bookmark, R.string.smart_auto_update, R.string.smart_shuffle)) {
-        SectionTitle(R.string.section_playlists)
-        SwitchRow(
-            titleRes = R.string.auto_bookmark,
-            hintRes = R.string.auto_bookmark_desc,
-            checked = settings.autoBookmark,
-            onCheckedChange = { onSettingsChange(settings.copy(autoBookmark = it)) },
-        )
-        SwitchRow(
-            titleRes = R.string.smart_auto_update,
-            hintRes = R.string.smart_auto_update_desc,
-            checked = settings.smartPlaylistAutoUpdate,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(smartPlaylistAutoUpdate = it))
-            },
-        )
-        SwitchRow(
-            titleRes = R.string.smart_shuffle,
-            hintRes = R.string.smart_shuffle_desc,
-            checked = settings.smartShuffle,
-            onCheckedChange = { onSettingsChange(settings.copy(smartShuffle = it)) },
-        )
-
-        }
-        if (sectionVisible(R.string.settings_section_library, R.string.settings_rescan, R.string.settings_folders)) {
-        SectionTitle(R.string.settings_section_library)
-        Button(onClick = onRescan) {
-            Text(stringResource(R.string.settings_rescan))
-        }
-        Spacer(Modifier.size(8.dp))
-        Text(
-            text = stringResource(R.string.settings_folders),
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Text(
-            text = stringResource(R.string.settings_folders_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        folders.forEach { folder ->
-            val included = folder !in settings.excludedFolders
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        val excluded = settings.excludedFolders.toMutableSet()
-                        if (included) excluded.add(folder) else excluded.remove(folder)
-                        onSettingsChange(settings.copy(excludedFolders = excluded))
-                    }
-                    .padding(vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+        when (leaf) {
+            is SwitchLeaf -> Row(
+                rowModifier,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Checkbox(
-                    checked = included,
-                    onCheckedChange = { checked ->
-                        val excluded = settings.excludedFolders.toMutableSet()
-                        if (checked) excluded.remove(folder) else excluded.add(folder)
-                        onSettingsChange(settings.copy(excludedFolders = excluded))
+                RowTexts(leaf.titleText, leaf.summaryText, Modifier.weight(1f))
+                Spacer(Modifier.size(12.dp))
+                Switch(
+                    checked = leaf.checked,
+                    onCheckedChange = leaf.onChange,
+                    modifier = Modifier.testTag("settings_switch_" + leaf.id),
+                )
+            }
+            is ChoiceLeaf -> Row(
+                rowModifier.clickable { choiceLeafId = leaf.id },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RowTexts(leaf.titleText, leaf.summaryText, Modifier.weight(1f))
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            is SliderLeaf -> Column(rowModifier) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = leaf.titleText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = leaf.valueText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (leaf.summaryText.isNotBlank()) {
+                    Text(
+                        text = leaf.summaryText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Slider(
+                    value = leaf.value,
+                    onValueChange = leaf.onChange,
+                    valueRange = leaf.range,
+                    steps = leaf.steps,
+                )
+            }
+            is ActionLeaf -> Row(
+                rowModifier.clickable { leaf.onClick() },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RowTexts(leaf.titleText, leaf.summaryText, Modifier.weight(1f))
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            is NavLeaf -> Row(
+                rowModifier.clickable {
+                    path = path + leaf.targetPageId
+                    highlightLeafId = null
+                },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RowTexts(leaf.titleText, leaf.summaryText, Modifier.weight(1f))
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            is InfoLeaf -> Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
+                RowTexts(leaf.titleText, leaf.summaryText, Modifier.weight(1f))
+            }
+            is CustomLeaf -> Column(rowModifier) {
+                RowTexts(leaf.titleText, leaf.summaryText)
+                Spacer(Modifier.size(12.dp))
+                when (leaf.id) {
+                    "accent" -> FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AccentColor.entries.forEach { accent ->
+                            val selected = settings.accent == accent
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(accent.argb))
+                                    .border(
+                                        width = if (selected) 3.dp else 1.dp,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.outline
+                                        },
+                                        shape = RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable { set(settings.copy(accent = accent)) },
+                            )
+                        }
+                    }
+                    "folders" -> Column {
+                        if (folders.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.settings_folders_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        folders.forEach { folder ->
+                            val included = folder !in settings.excludedFolders
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val excluded =
+                                            settings.excludedFolders.toMutableSet()
+                                        if (included) {
+                                            excluded.add(folder)
+                                        } else {
+                                            excluded.remove(folder)
+                                        }
+                                        set(settings.copy(excludedFolders = excluded))
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = included,
+                                    onCheckedChange = { checked ->
+                                        val excluded =
+                                            settings.excludedFolders.toMutableSet()
+                                        if (checked) {
+                                            excluded.remove(folder)
+                                        } else {
+                                            excluded.add(folder)
+                                        }
+                                        set(settings.copy(excludedFolders = excluded))
+                                    },
+                                )
+                                Text(
+                                    text = folder.ifBlank {
+                                        stringResource(R.string.settings_folder_root)
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                    "file_themes" -> FileThemesBlock(
+                        settings = settings,
+                        onSettingsChange = onSettingsChange,
+                        installedThemes = installedThemes,
+                        onImportTheme = onImportTheme,
+                        onExportTheme = onExportTheme,
+                        onDeleteTheme = onDeleteTheme,
+                    )
+                    "update" -> UpdateBlock(
+                        updateState = updateState,
+                        onCheckUpdate = onCheckUpdate,
+                        onDownloadUpdate = onDownloadUpdate,
+                        onInstallUpdate = onInstallUpdate,
+                    )
+                    "about" -> Column {
+                        MaskEmblem(Modifier.size(72.dp))
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.settings_about_version, versionName,
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_about_license),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_about_credits),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            text = stringResource(R.string.settings_about_formats),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun GroupCard(group: SettingsGroup) {
+        if (group.titleText != null) {
+            Spacer(Modifier.size(20.dp))
+            Text(
+                text = group.titleText,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.size(6.dp))
+            CrackDivider()
+            Spacer(Modifier.size(10.dp))
+        } else {
+            Spacer(Modifier.size(12.dp))
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outline,
+                    shape = RoundedCornerShape(6.dp),
+                ),
+        ) {
+            group.leaves.forEachIndexed { index, leaf ->
+                if (index > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                }
+                LeafRow(leaf)
+            }
+        }
+    }
+
+    // -- Screen --------------------------------------------------------------
+    val currentPage = path.lastOrNull()?.let { pagesById[it] }
+    val scrollState = remember(path) { ScrollState(0) }
+    Column(
+        modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+    ) {
+        Spacer(Modifier.size(16.dp))
+        if (currentPage == null) {
+            Text(
+                text = settingsTitle,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Spacer(Modifier.size(12.dp))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(stringResource(R.string.settings_search_hint)) },
+                leadingIcon = {
+                    Icon(Icons.Filled.Search, contentDescription = null)
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(
+                                    R.string.settings_clear_search,
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.fillMaxWidth().testTag("settings_search"),
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        path = path.dropLast(1)
+                        highlightLeafId = null
                     },
-                )
-                Text(
-                    text = folder.ifBlank { stringResource(R.string.settings_folder_root) },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.settings_back),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = currentPage.titleText,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        text = (listOf(settingsTitle) + path.mapNotNull {
+                            pagesById[it]?.titleText
+                        }).joinToString(separator),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
-
-        }
-        if (sectionVisible(R.string.settings_section_files, R.string.settings_auto_scan_saf, R.string.settings_scan_subfolders, R.string.settings_prefer_sidecar, R.string.settings_show_lyrics)) {
-        SectionTitle(R.string.settings_section_files)
-        SwitchRow(
-            titleRes = R.string.settings_auto_scan_saf,
-            hintRes = R.string.settings_auto_scan_saf_desc,
-            checked = settings.autoScanSaf,
-            onCheckedChange = { onSettingsChange(settings.copy(autoScanSaf = it)) },
-        )
-        SwitchRow(
-            titleRes = R.string.settings_scan_subfolders,
-            hintRes = R.string.settings_scan_subfolders_desc,
-            checked = settings.scanSubfolders,
-            onCheckedChange = { onSettingsChange(settings.copy(scanSubfolders = it)) },
-        )
-        SwitchRow(
-            titleRes = R.string.settings_prefer_sidecar,
-            hintRes = R.string.settings_prefer_sidecar_desc,
-            checked = settings.preferSidecarLyrics,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(preferSidecarLyrics = it))
-            },
-        )
-        SwitchRow(
-            titleRes = R.string.settings_show_lyrics,
-            hintRes = R.string.settings_show_lyrics_desc,
-            checked = settings.showLyrics,
-            onCheckedChange = { onSettingsChange(settings.copy(showLyrics = it)) },
-        )
-
-        }
-
-        if (sectionVisible(
-                R.string.settings_section_network,
-                R.string.settings_stream_buffer,
-                R.string.settings_stream_reconnect,
-                R.string.settings_stream_attempts,
-                R.string.settings_network_timeout,
-            )
-        ) {
-        SectionTitle(R.string.settings_section_network)
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_stream_buffer),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = stringResource(
-                    R.string.settings_stream_buffer_value,
-                    settings.streamBufferSeconds,
-                ),
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-        Slider(
-            value = settings.streamBufferSeconds.toFloat(),
-            onValueChange = {
-                onSettingsChange(settings.copy(streamBufferSeconds = it.toInt()))
-            },
-            valueRange = 2f..60f,
-            steps = 28,
-        )
-        Text(
-            text = stringResource(R.string.settings_stream_buffer_desc),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        SwitchRow(
-            titleRes = R.string.settings_stream_reconnect,
-            hintRes = R.string.settings_stream_reconnect_desc,
-            checked = settings.streamReconnect,
-            onCheckedChange = { onSettingsChange(settings.copy(streamReconnect = it)) },
-        )
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_stream_attempts),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = stringResource(
-                    R.string.settings_stream_attempts_value,
-                    settings.streamReconnectAttempts,
-                ),
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-        Slider(
-            value = settings.streamReconnectAttempts.toFloat(),
-            onValueChange = {
-                onSettingsChange(settings.copy(streamReconnectAttempts = it.toInt()))
-            },
-            valueRange = 0f..10f,
-            steps = 9,
-        )
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_network_timeout),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = stringResource(
-                    R.string.settings_network_timeout_value,
-                    settings.networkTimeoutSeconds,
-                ),
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-        Slider(
-            value = settings.networkTimeoutSeconds.toFloat(),
-            onValueChange = {
-                onSettingsChange(settings.copy(networkTimeoutSeconds = it.toInt()))
-            },
-            valueRange = 3f..60f,
-            steps = 18,
-        )
-        }
-
-        if (sectionVisible(
-                R.string.settings_section_controls,
-                R.string.controls_resume_headset,
-                R.string.controls_pause_headset,
-                R.string.controls_resume_bluetooth,
-                R.string.controls_pause_bluetooth,
-                R.string.controls_headset_double,
-                R.string.controls_seek_step,
-            )
-        ) {
-        SectionTitle(R.string.settings_section_controls)
-        SwitchRow(
-            titleRes = R.string.controls_resume_headset,
-            hintRes = R.string.controls_resume_headset_desc,
-            checked = settings.resumeOnHeadsetConnect,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(resumeOnHeadsetConnect = it))
-            },
-        )
-        SwitchRow(
-            titleRes = R.string.controls_pause_headset,
-            hintRes = R.string.controls_pause_headset_desc,
-            checked = settings.pauseOnHeadsetDisconnect,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(pauseOnHeadsetDisconnect = it))
-            },
-        )
-        SwitchRow(
-            titleRes = R.string.controls_resume_bluetooth,
-            hintRes = R.string.controls_resume_bluetooth_desc,
-            checked = settings.resumeOnBluetoothConnect,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(resumeOnBluetoothConnect = it))
-            },
-        )
-        SwitchRow(
-            titleRes = R.string.controls_pause_bluetooth,
-            hintRes = R.string.controls_pause_bluetooth_desc,
-            checked = settings.pauseOnBluetoothDisconnect,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(pauseOnBluetoothDisconnect = it))
-            },
-        )
-        SwitchRow(
-            titleRes = R.string.controls_headset_double,
-            hintRes = R.string.controls_headset_double_desc,
-            checked = settings.headsetDoublePressNext,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(headsetDoublePressNext = it))
-            },
-        )
         Spacer(Modifier.size(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(scrollState),
         ) {
-            Text(
-                text = stringResource(R.string.controls_seek_step),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = stringResource(
-                    R.string.controls_seek_step_value,
-                    settings.seekStepSeconds,
-                ),
-                style = MaterialTheme.typography.labelMedium,
-            )
+            when {
+                currentPage != null -> {
+                    currentPage.groups.forEach { GroupCard(it) }
+                    Spacer(Modifier.size(24.dp))
+                }
+                searchQuery.isNotBlank() -> {
+                    // Search filters every leaf in the tree by title, summary
+                    // and section path; tapping a result navigates to its
+                    // page (never toggles from search).
+                    val query = searchQuery.trim().lowercase()
+                    val results = registry.filter { entry ->
+                        entry.leaf.titleText.lowercase().contains(query) ||
+                            entry.leaf.summaryText.lowercase().contains(query) ||
+                            entry.breadcrumbText.lowercase().contains(query)
+                    }
+                    if (results.isEmpty()) {
+                        Spacer(Modifier.size(16.dp))
+                        Text(
+                            text = stringResource(R.string.settings_search_no_results),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    results.forEach { entry ->
+                        Spacer(Modifier.size(8.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .clickable {
+                                    path = entry.pagePath
+                                    highlightLeafId = entry.leaf.id
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.leaf.titleText,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = entry.breadcrumbText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.size(24.dp))
+                }
+                else -> {
+                    roots.forEach { section ->
+                        Spacer(Modifier.size(8.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .clickable {
+                                    path = listOf(section.id)
+                                    highlightLeafId = null
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RowTexts(
+                                section.titleText, section.descText, Modifier.weight(1f),
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.size(24.dp))
+                }
+            }
         }
-        Slider(
-            value = settings.seekStepSeconds.toFloat(),
-            onValueChange = {
-                onSettingsChange(settings.copy(seekStepSeconds = it.toInt()))
+    }
+
+    // Choice dialog for the tapped choice leaf (radio list).
+    val choiceLeaf = choiceLeafId?.let { id ->
+        registry.firstOrNull { it.leaf.id == id }?.leaf as? ChoiceLeaf
+    }
+    if (choiceLeaf != null) {
+        AlertDialog(
+            onDismissRequest = { choiceLeafId = null },
+            title = { Text(choiceLeaf.titleText) },
+            text = {
+                Column(Modifier.verticalScroll(remember { ScrollState(0) })) {
+                    choiceLeaf.options.forEach { option ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    option.onSelect()
+                                    choiceLeafId = null
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = option.selected,
+                                onClick = {
+                                    option.onSelect()
+                                    choiceLeafId = null
+                                },
+                            )
+                            Text(
+                                text = option.labelText,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
             },
-            valueRange = 5f..60f,
-            steps = 10,
+            confirmButton = {
+                TextButton(onClick = { choiceLeafId = null }) {
+                    Text(stringResource(R.string.theme_cancel))
+                }
+            },
         )
-        Text(
-            text = stringResource(R.string.controls_widget_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        }
+    }
+}
 
-        if (sectionVisible(
-                R.string.settings_section_backup,
-                R.string.backup_create,
-                R.string.backup_restore,
-                R.string.settings_export,
-                R.string.settings_import,
-            )
-        ) {
-        SectionTitle(R.string.settings_section_backup)
-        Button(onClick = onCreateBackup, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.backup_create))
-        }
-        Text(
-            text = stringResource(R.string.backup_create_desc),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.size(12.dp))
-        Button(onClick = onRestoreBackup, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.backup_restore))
-        }
-        Text(
-            text = stringResource(R.string.backup_restore_desc),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.size(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onExportSettings, modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.settings_export))
-            }
-            Button(onClick = onImportSettings, modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.settings_import))
-            }
-        }
-        }
-
-        if (sectionVisible(
-                R.string.settings_section_lyrics_online,
-                R.string.settings_online_lyrics,
-                R.string.settings_word_by_word,
-            )
-        ) {
-        SectionTitle(R.string.settings_section_lyrics_online)
-        SwitchRow(
-            titleRes = R.string.settings_online_lyrics,
-            hintRes = R.string.settings_online_lyrics_desc,
-            checked = settings.onlineLyricsAuto,
-            onCheckedChange = { onSettingsChange(settings.copy(onlineLyricsAuto = it)) },
-        )
-        SwitchRow(
-            titleRes = R.string.settings_word_by_word,
-            hintRes = R.string.settings_word_by_word_desc,
-            checked = settings.wordByWordLyrics,
-            onCheckedChange = { onSettingsChange(settings.copy(wordByWordLyrics = it)) },
-        )
-        }
-
-        if (sectionVisible(
-                R.string.settings_section_file_themes,
-                R.string.theme_import,
-                R.string.theme_export_current,
-            )
-        ) {
-        SectionTitle(R.string.settings_section_file_themes)
-        Text(
-            text = stringResource(R.string.theme_file_desc),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.size(12.dp))
+/** Installed file themes: preview dialog, apply, import/export/delete. */
+@Composable
+private fun FileThemesBlock(
+    settings: NavoraSettings,
+    onSettingsChange: (NavoraSettings) -> Unit,
+    installedThemes: List<FileTheme>,
+    onImportTheme: () -> Unit,
+    onExportTheme: (FileTheme?) -> Unit,
+    onDeleteTheme: (FileTheme) -> Unit,
+) {
+    Column {
         if (installedThemes.isEmpty()) {
             Text(
                 text = stringResource(R.string.theme_none_installed),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.size(12.dp))
         }
         var previewTheme by remember { mutableStateOf<FileTheme?>(null) }
         installedThemes.forEach { theme ->
@@ -653,7 +1747,7 @@ fun SettingsScreen(
                         } else {
                             MaterialTheme.colorScheme.outline
                         },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(6.dp),
                     )
                     .clickable { previewTheme = theme }
                     .padding(12.dp),
@@ -666,26 +1760,19 @@ fun SettingsScreen(
                             Box(
                                 Modifier
                                     .size(22.dp)
-                                    .clip(
-                                        androidx.compose.foundation.shape
-                                            .RoundedCornerShape(4.dp),
-                                    )
+                                    .clip(RoundedCornerShape(4.dp))
                                     .background(Color(argb))
                                     .border(
                                         1.dp,
                                         MaterialTheme.colorScheme.outline,
-                                        androidx.compose.foundation.shape
-                                            .RoundedCornerShape(4.dp),
+                                        RoundedCornerShape(4.dp),
                                     ),
                             )
                         }
                 }
                 Spacer(Modifier.size(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = theme.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+                    Text(text = theme.name, style = MaterialTheme.typography.bodyLarge)
                     if (theme.author.isNotBlank()) {
                         Text(
                             text = theme.author,
@@ -720,16 +1807,12 @@ fun SettingsScreen(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(
-                                    androidx.compose.foundation.shape
-                                        .RoundedCornerShape(theme.cornerRadiusDp.dp),
-                                )
+                                .clip(RoundedCornerShape(theme.cornerRadiusDp.dp))
                                 .background(Color(theme.background))
                                 .border(
                                     1.dp,
                                     Color(theme.border),
-                                    androidx.compose.foundation.shape
-                                        .RoundedCornerShape(theme.cornerRadiusDp.dp),
+                                    RoundedCornerShape(theme.cornerRadiusDp.dp),
                                 )
                                 .padding(16.dp),
                         ) {
@@ -748,16 +1831,12 @@ fun SettingsScreen(
                                 Box(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(
-                                            androidx.compose.foundation.shape
-                                                .RoundedCornerShape(6.dp),
-                                        )
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(Color(theme.card))
                                         .border(
                                             1.dp,
                                             Color(theme.border),
-                                            androidx.compose.foundation.shape
-                                                .RoundedCornerShape(6.dp),
+                                            RoundedCornerShape(6.dp),
                                         )
                                         .padding(12.dp),
                                 ) {
@@ -773,8 +1852,7 @@ fun SettingsScreen(
                             Spacer(Modifier.size(8.dp))
                             Text(
                                 text = stringResource(
-                                    R.string.theme_by_author,
-                                    theme.author,
+                                    R.string.theme_by_author, theme.author,
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -785,9 +1863,7 @@ fun SettingsScreen(
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            onSettingsChange(
-                                settings.copy(activeFileThemeId = theme.id),
-                            )
+                            onSettingsChange(settings.copy(activeFileThemeId = theme.id))
                             previewTheme = null
                         },
                     ) { Text(stringResource(R.string.theme_apply)) }
@@ -803,191 +1879,103 @@ fun SettingsScreen(
             Button(onClick = onImportTheme, modifier = Modifier.weight(1f)) {
                 Text(stringResource(R.string.theme_import))
             }
-            Button(
-                onClick = { onExportTheme(null) },
-                modifier = Modifier.weight(1f),
-            ) {
+            Button(onClick = { onExportTheme(null) }, modifier = Modifier.weight(1f)) {
                 Text(stringResource(R.string.theme_export_current))
             }
         }
         if (settings.activeFileThemeId != null) {
             Spacer(Modifier.size(8.dp))
             Button(
-                onClick = {
-                    onSettingsChange(settings.copy(activeFileThemeId = null))
-                },
+                onClick = { onSettingsChange(settings.copy(activeFileThemeId = null)) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.theme_use_ready))
             }
         }
-        }
+    }
+}
 
-        if (sectionVisible(
-                R.string.settings_section_updates,
-                R.string.update_check,
-                R.string.settings_update_on_start,
+/** Update flow states, driven by the app layer (unchanged from phase 7). */
+@Composable
+private fun UpdateBlock(
+    updateState: UpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: (UpdateRelease) -> Unit,
+    onInstallUpdate: () -> Unit,
+) {
+    when (val state = updateState) {
+        UpdateUiState.Idle -> Button(
+            onClick = onCheckUpdate,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(stringResource(R.string.update_check)) }
+        UpdateUiState.Checking -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text(stringResource(R.string.update_checking))
+        }
+        UpdateUiState.UpToDate -> Column {
+            Text(
+                text = stringResource(R.string.update_up_to_date),
+                style = MaterialTheme.typography.bodyLarge,
             )
-        ) {
-        SectionTitle(R.string.settings_section_updates)
-        SwitchRow(
-            titleRes = R.string.settings_update_on_start,
-            hintRes = R.string.settings_update_on_start_desc,
-            checked = settings.updateCheckOnStart,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(updateCheckOnStart = it))
-            },
-        )
-        when (val state = updateState) {
-            UpdateUiState.Idle -> Button(
-                onClick = onCheckUpdate,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.update_check)) }
-            UpdateUiState.Checking -> Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.size(18.dp))
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.update_checking))
+            Spacer(Modifier.size(8.dp))
+            Button(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.update_check))
             }
-            UpdateUiState.UpToDate -> Column {
-                Text(
-                    text = stringResource(R.string.update_up_to_date),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+        }
+        is UpdateUiState.Available -> Column {
+            Text(
+                text = stringResource(
+                    R.string.update_available, state.release.versionName,
+                ),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            if (state.release.notes.isNotBlank()) {
                 Spacer(Modifier.size(8.dp))
-                Button(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.update_check))
-                }
-            }
-            is UpdateUiState.Available -> Column {
                 Text(
-                    text = stringResource(
-                        R.string.update_available,
-                        state.release.versionName,
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                if (state.release.notes.isNotBlank()) {
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = state.release.notes.take(1000),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.size(12.dp))
-                Button(
-                    onClick = { onDownloadUpdate(state.release) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(stringResource(R.string.update_download)) }
-                Text(
-                    text = stringResource(R.string.update_verify_hint),
-                    style = MaterialTheme.typography.bodySmall,
+                    text = state.release.notes.take(1000),
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            UpdateUiState.Downloading -> Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.size(18.dp))
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.update_downloading))
-            }
-            is UpdateUiState.Ready -> Column {
-                Text(
-                    text = stringResource(
-                        R.string.update_ready,
-                        state.release.versionName,
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Spacer(Modifier.size(12.dp))
-                Button(onClick = onInstallUpdate, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.update_install))
-                }
-            }
-            is UpdateUiState.Failed -> Column {
-                Text(
-                    text = stringResource(state.messageRes),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.update_check))
-                }
-            }
-        }
-        }
-
-        if (sectionVisible(R.string.settings_section_about)) {
-        SectionTitle(R.string.settings_section_about)
-        MaskEmblem(Modifier.size(72.dp))
-        Spacer(Modifier.size(12.dp))
-        Text(
-            text = stringResource(R.string.settings_about_version, versionName),
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Text(
-            text = stringResource(R.string.settings_about_license),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = stringResource(R.string.settings_about_credits),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.size(8.dp))
-        Text(
-            text = stringResource(R.string.settings_about_formats),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.size(24.dp))
-        }
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    titleRes: Int,
-    hintRes: Int,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
+            Spacer(Modifier.size(12.dp))
+            Button(
+                onClick = { onDownloadUpdate(state.release) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(stringResource(R.string.update_download)) }
             Text(
-                text = stringResource(titleRes),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = stringResource(hintRes),
-                style = MaterialTheme.typography.bodyMedium,
+                text = stringResource(R.string.update_verify_hint),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        UpdateUiState.Downloading -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text(stringResource(R.string.update_downloading))
+        }
+        is UpdateUiState.Ready -> Column {
+            Text(
+                text = stringResource(R.string.update_ready, state.release.versionName),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Spacer(Modifier.size(12.dp))
+            Button(onClick = onInstallUpdate, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.update_install))
+            }
+        }
+        is UpdateUiState.Failed -> Column {
+            Text(
+                text = stringResource(state.messageRes),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Spacer(Modifier.size(8.dp))
+            Button(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.update_check))
+            }
+        }
     }
-}
-
-@Composable
-private fun SectionTitle(labelRes: Int) {
-    Spacer(Modifier.size(24.dp))
-    Text(
-        text = stringResource(labelRes),
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.primary,
-    )
-    Spacer(Modifier.size(8.dp))
-    CrackDivider()
-    Spacer(Modifier.size(12.dp))
 }
 
 /** Update flow state shown in settings; driven by the app layer. */

@@ -97,6 +97,7 @@ fun RadioContent(
     controller: PlaybackController,
     timeoutMs: Int,
     showMessage: (String) -> Unit,
+    userAgent: String = "Navora",
 ) {
     val stations by store.stations.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -250,7 +251,7 @@ fun RadioContent(
                     importOpen = false
                     importing = true
                     scope.launch {
-                        fetchRadioPlaylist(url, timeoutMs)
+                        fetchRadioPlaylist(url, timeoutMs, userAgent)
                             .onSuccess { imported ->
                                 val added = store.importStations(imported)
                                 showMessage(
@@ -290,8 +291,10 @@ fun NetworkContent(
     repository: LibraryRepository,
     timeoutMs: Int,
     showMessage: (String) -> Unit,
+    showHiddenFolders: Boolean = true,
+    userAgent: String = "Navora",
     clientFactory: (NetworkSourceConfig, String?) -> NetworkClient =
-        { config, password -> networkClient(config, password, timeoutMs) },
+        { config, password -> networkClient(config, password, timeoutMs, userAgent) },
 ) {
     val sources by store.sources.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -308,6 +311,12 @@ fun NetworkContent(
 
     fun clientFor(config: NetworkSourceConfig): NetworkClient =
         clientFactory(config, store.passwordFor(config.id))
+
+    val visibleEntries = if (showHiddenFolders) {
+        entries
+    } else {
+        entries.filterNot { it.name.startsWith(".") }
+    }
 
     val level = stack.lastOrNull()
     LaunchedEffect(browsing, level) {
@@ -466,7 +475,7 @@ fun NetworkContent(
                     }
                 }
                 IconButton(onClick = {
-                    val audio = entries.filter { it.isAudio }
+                    val audio = visibleEntries.filter { it.isAudio }
                     if (audio.isNotEmpty()) {
                         controller.playQueue(audio.map { it.toTrack(config) }, 0)
                     }
@@ -482,13 +491,13 @@ fun NetworkContent(
                 loading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     CircularProgressIndicator()
                 }
-                entries.isEmpty() -> Text(
+                visibleEntries.isEmpty() -> Text(
                     text = stringResource(R.string.files_empty_folder),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 else -> LazyColumn(Modifier.fillMaxSize()) {
-                    items(entries, key = { it.path }) { entry ->
+                    items(visibleEntries, key = { it.path }) { entry ->
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -497,7 +506,7 @@ fun NetworkContent(
                                         entry.isDirectory ->
                                             stack = stack + NetBrowseLevel(entry.path, entry.name)
                                         entry.isAudio -> {
-                                            val audio = entries.filter { it.isAudio }
+                                            val audio = visibleEntries.filter { it.isAudio }
                                             val index = audio.indexOf(entry).coerceAtLeast(0)
                                             controller.playQueue(
                                                 audio.map { it.toTrack(config) },

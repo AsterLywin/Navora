@@ -83,11 +83,13 @@ fun networkClient(
     config: NetworkSourceConfig,
     password: String?,
     timeoutMs: Int,
+    userAgent: String = "Navora",
 ): NetworkClient {
     val clean = config.sanitized()
     val timeout = timeoutMs.coerceIn(3_000, 60_000)
     return when (clean.kind) {
-        NetworkKind.WEBDAV -> WebDavClient(clean, password, timeout)
+        // Only WebDAV speaks HTTP; FTP/SMB have no User-Agent to send.
+        NetworkKind.WEBDAV -> WebDavClient(clean, password, timeout, userAgent)
         NetworkKind.FTP -> FtpClient(clean, password, timeout)
         NetworkKind.SMB -> SmbNetworkClient(clean, password, timeout)
     }
@@ -140,7 +142,13 @@ class WebDavClient(
     override val config: NetworkSourceConfig,
     private val password: String?,
     private val timeoutMs: Int,
+    userAgent: String = "Navora",
 ) : NetworkClient {
+
+    // A header value must never carry CR/LF (request splitting) or be blank.
+    private val userAgent: String =
+        userAgent.filter { it >= ' ' && it != '\u007F' }.trim().take(256)
+            .ifBlank { "Navora" }
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
@@ -156,7 +164,7 @@ class WebDavClient(
                 .url(url)
                 .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
                 .header("Depth", "1")
-                .header("User-Agent", "Navora")
+                .header("User-Agent", userAgent)
                 .applyAuth(url)
                 .build()
         }
@@ -170,7 +178,7 @@ class WebDavClient(
         while (true) {
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Navora")
+                .header("User-Agent", userAgent)
                 .apply { if (offset > 0) header("Range", "bytes=$offset-") }
                 .applyAuth(url)
                 .build()
@@ -421,7 +429,11 @@ class WebDavClient(
 }
 
 /** Fetches a radio playlist (m3u/pls) from a user-entered URL, size-capped. */
-suspend fun fetchRadioPlaylist(url: String, timeoutMs: Int): Result<List<Pair<String, String>>> {
+suspend fun fetchRadioPlaylist(
+    url: String,
+    timeoutMs: Int,
+    userAgent: String = "Navora",
+): Result<List<Pair<String, String>>> {
     if (!RadioStation.isStreamUrl(url)) {
         return Result.failure(NetworkException(NetworkErrorKind.INVALID, "Invalid URL"))
     }
@@ -430,7 +442,10 @@ suspend fun fetchRadioPlaylist(url: String, timeoutMs: Int): Result<List<Pair<St
             .connectTimeout(timeoutMs.coerceIn(3_000, 60_000).toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs.coerceIn(3_000, 60_000).toLong(), TimeUnit.MILLISECONDS)
             .build()
-        val request = Request.Builder().url(url).header("User-Agent", "Navora").build()
+        val cleanUserAgent = userAgent.filter { it >= ' ' && it != '\u007F' }
+            .trim().take(256).ifBlank { "Navora" }
+        val request = Request.Builder().url(url)
+            .header("User-Agent", cleanUserAgent).build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw NetworkException(

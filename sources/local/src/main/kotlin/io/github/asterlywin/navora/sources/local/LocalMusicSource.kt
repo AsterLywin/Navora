@@ -19,6 +19,8 @@ import kotlinx.coroutines.sync.withLock
 class LocalMusicSource(
     private val scanner: MediaStoreScanner,
     private val repository: LibraryRepository,
+    /** W5 skip-short-tracks: read live at scan time; 0 = keep everything. */
+    private val skipShortTracksSeconds: () -> Int = { 0 },
 ) : MusicSource {
 
     override val id: String = "local"
@@ -34,8 +36,15 @@ class LocalMusicSource(
     override suspend fun refresh(): Result<Int> = refreshMutex.withLock {
         try {
             val scanned = scanner.scan()
-            repository.applyScan(scanned)
-            Result.success(scanned.size)
+            // Unknown duration (0) is kept: only a known-short track is skipped.
+            val skipMs = skipShortTracksSeconds().coerceAtLeast(0) * 1_000L
+            val kept = if (skipMs == 0L) {
+                scanned
+            } else {
+                scanned.filter { it.durationMs <= 0L || it.durationMs >= skipMs }
+            }
+            repository.applyScan(kept)
+            Result.success(kept.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

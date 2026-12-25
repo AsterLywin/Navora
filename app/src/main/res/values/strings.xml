@@ -74,6 +74,7 @@
     <string name="delete_device_body">%1$d file(s) will be deleted from the device. This cannot be undone.</string>
     <string name="delete_device_confirm">Delete</string>
     <string name="bookmark_added">Bookmark added</string>
+    <string name="external_added_to_library">Added to library</string>
     <string name="ringtone_set">Ringtone set</string>
     <string name="ringtone_permission">Allow modifying system settings to set the ringtone</string>
     <string name="copy_done">Copied</string>

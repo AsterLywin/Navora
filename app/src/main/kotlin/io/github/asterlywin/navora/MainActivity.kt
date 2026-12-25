@@ -4,8 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.MediaMetadataRetriever
+import android.view.WindowManager
 import android.net.Uri
 import android.util.Log
 import android.os.Build
@@ -79,6 +81,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.asterlywin.navora.core.database.LibraryRepository
@@ -93,7 +98,11 @@ import io.github.asterlywin.navora.core.settingsschema.BackupCodec
 import io.github.asterlywin.navora.core.settingsschema.BackupError
 import io.github.asterlywin.navora.core.settingsschema.BackupResult
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
+import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
+import io.github.asterlywin.navora.core.settingsschema.ThemeMode
+import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
@@ -118,6 +127,7 @@ import io.github.asterlywin.navora.sources.local.LocalMusicSource
 import io.github.asterlywin.navora.sources.local.SafLibrary
 import io.github.asterlywin.navora.sources.network.CredentialStore
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
+import java.util.Calendar
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -160,13 +170,52 @@ class MainActivity : ComponentActivity() {
         pendingVoiceQuery = extractVoiceQuery(intent)
         setContent {
             val settings by container.settingsStore.settings.collectAsStateWithLifecycle()
+            // W5 window behaviour, re-applied whenever the settings change.
+            LaunchedEffect(
+                settings.keepScreenOn,
+                settings.hideStatusBar,
+                settings.orientation,
+            ) {
+                if (settings.keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                val insetsController =
+                    WindowCompat.getInsetsController(window, window.decorView)
+                if (settings.hideStatusBar) {
+                    insetsController.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    insetsController.hide(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    insetsController.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                    insetsController.show(WindowInsetsCompat.Type.statusBars())
+                }
+                requestedOrientation = when (settings.orientation) {
+                    ScreenOrientation.SYSTEM -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    ScreenOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    ScreenOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+            }
+            // W5 night schedule: dark inside the night window. Recomputed on
+            // settings change/recomposition; crossing the boundary while the
+            // app sits open flips on the next settings change, not by clock.
+            val effectiveThemeMode =
+                if (settings.nightScheduleEnabled &&
+                    settings.isNightAt(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+                ) {
+                    ThemeMode.DARK
+                } else {
+                    settings.themeMode
+                }
             // A corrupt/missing installed theme falls back to the ready
             // theme; it can never break the app (phase 7 acceptance).
             val fileTheme = remember(settings.activeFileThemeId) {
                 container.themeStore.get(settings.activeFileThemeId)
             }
             NavoraTheme(
-                themeMode = settings.themeMode,
+                themeMode = effectiveThemeMode,
                 accent = settings.accent,
                 readyTheme = settings.readyTheme,
                 fontChoice = settings.fontChoice,
@@ -206,6 +255,10 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** W5 UserAgentChoice.BROWSER: a common mobile browser UA string. */
+        const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         const val EXTRA_SHORTCUT = "shortcut"
         const val SHORTCUT_RESUME = "resume"
         const val SHORTCUT_SHUFFLE_ALL = "shuffle_all"
@@ -233,12 +286,14 @@ class MainActivity : ComponentActivity() {
 class AppContainer(context: Context) {
     val repository = LibraryRepository(NavoraDatabase.get(context))
     val scanner = MediaStoreScanner(context.contentResolver)
-    val localSource = LocalMusicSource(scanner, repository)
+    val settingsStore = SettingsStore(context)
+    val localSource = LocalMusicSource(scanner, repository) {
+        settingsStore.settings.value.skipShortTracksSeconds
+    }
     val safLibrary = SafLibrary(context.applicationContext)
     val tagEditor = TagEditor(context.contentResolver, context.cacheDir)
     val lyricsLoader = LyricsLoader(context.contentResolver, tagEditor)
     val controller = ServicePlaybackController(context)
-    val settingsStore = SettingsStore(context)
     val networkStore = NetworkSourceStore(context, CredentialStore(context))
     // Phase 7: online lyrics, GitHub updates, installed file themes.
     val httpFetcher = UrlConnectionFetcher(UpdateManager.userAgent(context))
@@ -411,9 +466,10 @@ private fun NavoraApp(
     LaunchedEffect(settings.smartShuffle) {
         container.controller.setSmartShuffle(settings.smartShuffle)
     }
-    // Rescan when the media store changes under us.
-    LaunchedEffect(hasPermission) {
-        if (hasPermission) {
+    // Rescan when the media store changes under us (W5: setting can stop
+    // the observer; toggling it cancels/restarts this effect).
+    LaunchedEffect(hasPermission, settings.scanOnMediaChange) {
+        if (hasPermission && settings.scanOnMediaChange) {
             // Debounce: MediaStore can fire bursts of changes; one rescan
             // after the burst, and an observer failure must not crash the UI.
             try {
@@ -435,8 +491,18 @@ private fun NavoraApp(
         if (track != null) {
             try {
                 container.repository.upsertExternal(track)
-                container.controller.playQueue(listOf(track), 0)
-                nowPlayingOpen = true
+                if (settings.importPlayImmediately) {
+                    container.controller.playQueue(listOf(track), 0)
+                    nowPlayingOpen = true
+                } else {
+                    // W5: add to the library and show it, without playing.
+                    navigate(Destination.LIBRARY)
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            resources.getString(R.string.external_added_to_library),
+                        )
+                    }
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -881,6 +947,8 @@ private fun NavoraApp(
                     controller = container.controller,
                     smartAutoUpdateDefault = settings.smartPlaylistAutoUpdate,
                     trackActions = trackActions,
+                    askPlaylistName = settings.askPlaylistName,
+                    showNumbers = settings.playlistShowNumbers,
                 )
                 Destination.FILES -> FilesScreen(
                     roots = settings.safRoots,
@@ -932,6 +1000,11 @@ private fun NavoraApp(
                     onScanRoot = { root -> scanSafRoot(root) },
                     networkStore = container.networkStore,
                     networkTimeoutMs = settings.networkTimeoutSeconds * 1000,
+                    showHiddenFolders = settings.showHiddenFolders,
+                    userAgent = when (settings.userAgent) {
+                        UserAgentChoice.BROWSER -> MainActivity.BROWSER_USER_AGENT
+                        UserAgentChoice.NAVORA -> "Navora"
+                    },
                 )
                 Destination.SOUND -> DspScreen(
                     settings = settings,
@@ -1042,6 +1115,68 @@ private fun NavoraApp(
                                         )
                                     }
                                 }
+                            }
+                        },
+                        // W5 settings actions.
+                        onOpenSound = { navigate(Destination.SOUND) },
+                        onOpenNotificationSettings = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        android.provider.Settings
+                                            .ACTION_APP_NOTIFICATION_SETTINGS,
+                                    ).putExtra(
+                                        android.provider.Settings.EXTRA_APP_PACKAGE,
+                                        context.packageName,
+                                    ),
+                                )
+                            }.onFailure {
+                                Log.e("NavoraApp", "Notification settings failed", it)
+                            }
+                        },
+                        onOpenPermissions = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        android.provider.Settings
+                                            .ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:" + context.packageName),
+                                    ),
+                                )
+                            }.onFailure {
+                                Log.e("NavoraApp", "App permissions failed", it)
+                            }
+                        },
+                        onOpenBatterySettings = {
+                            // The per-app request intent needs a manifest
+                            // permission Navora does not declare; the system
+                            // battery-optimization list needs none.
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        android.provider.Settings
+                                            .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                                    ),
+                                )
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            android.provider.Settings
+                                                .ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:" + context.packageName),
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                        onRemoveMissing = { rescan() },
+                        onFlushCoverCache = {
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { clearArtworkCache(context) }
+                                    .onFailure {
+                                        Log.e("NavoraApp", "Cover cache flush failed", it)
+                                    }
                             }
                         },
                     )

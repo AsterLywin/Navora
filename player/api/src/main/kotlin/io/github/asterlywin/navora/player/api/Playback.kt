@@ -134,9 +134,24 @@ data class ControlSettings(
     val pauseOnBluetoothDisconnect: Boolean = true,
     val headsetDoublePressNext: Boolean = true,
     val seekStepSeconds: Int = 15,
+    // W5 control behaviour; defaults match NavoraSettings (mirrored by SettingsStore).
+    val pauseOnMute: Boolean = false,
+    val playOnUnmute: Boolean = false,
+    val headsetTriplePressPrev: Boolean = true,
+    val jumpBackAfterLongPause: Boolean = false,
+    /** Auto-bookmark only tracks longer than this; 0 = every track. */
+    val autoBookmarkThresholdSeconds: Int = 0,
+    /** Stop the service after this many paused minutes; 0 = never. */
+    val autoCloseIdleMinutes: Int = 0,
+    val showLibraryInAuto: Boolean = true,
+    val showFavoritesInAuto: Boolean = true,
+    val showFoldersInAuto: Boolean = true,
 ) {
-    fun sanitized(): ControlSettings =
-        copy(seekStepSeconds = seekStepSeconds.coerceIn(5, 60))
+    fun sanitized(): ControlSettings = copy(
+        seekStepSeconds = seekStepSeconds.coerceIn(5, 60),
+        autoBookmarkThresholdSeconds = autoBookmarkThresholdSeconds.coerceIn(0, 24 * 60 * 60),
+        autoCloseIdleMinutes = autoCloseIdleMinutes.coerceIn(0, 24 * 60),
+    )
 }
 
 object ControlBus {

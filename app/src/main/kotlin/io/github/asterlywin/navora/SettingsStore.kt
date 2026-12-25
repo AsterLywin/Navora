@@ -60,6 +60,15 @@ class SettingsStore(private val context: Context) {
             pauseOnBluetoothDisconnect = settings.pauseOnBluetoothDisconnect,
             headsetDoublePressNext = settings.headsetDoublePressNext,
             seekStepSeconds = settings.seekStepSeconds,
+            pauseOnMute = settings.pauseOnMute,
+            playOnUnmute = settings.playOnUnmute,
+            headsetTriplePressPrev = settings.headsetTriplePressPrev,
+            jumpBackAfterLongPause = settings.jumpBackAfterLongPause,
+            autoBookmarkThresholdSeconds = settings.autoBookmarkThresholdSeconds,
+            autoCloseIdleMinutes = settings.autoCloseIdleMinutes,
+            showLibraryInAuto = settings.showLibraryInAuto,
+            showFavoritesInAuto = settings.showFavoritesInAuto,
+            showFoldersInAuto = settings.showFoldersInAuto,
         ).sanitized()
         StreamBus.settings.value = StreamSettings(
             bufferSeconds = settings.streamBufferSeconds,

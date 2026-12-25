@@ -74,6 +74,7 @@
     <string name="delete_device_body">%1$d فایل از دستگاه حذف می‌شود. این کار برگشت‌پذیر نیست.</string>
     <string name="delete_device_confirm">حذف</string>
     <string name="bookmark_added">نشانک افزوده شد</string>
+    <string name="external_added_to_library">به کتابخانه اضافه شد</string>
     <string name="ringtone_set">زنگ تماس تنظیم شد</string>
     <string name="ringtone_permission">برای تنظیم زنگ تماس، اجازه تغییر تنظیمات سیستم را بدهید</string>
     <string name="copy_done">کپی شد</string>
