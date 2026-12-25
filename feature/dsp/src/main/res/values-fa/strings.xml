@@ -67,4 +67,6 @@
     <string name="dsp_output_format">%1$s · %2$d هرتز · %3$d کانال</string>
     <string name="dsp_output_bitrate">%1$d کیلوبیت‌برثانیه</string>
     <string name="dsp_meter">سطح صدا</string>
+    <string name="dsp_eq_curve">منحنی پاسخ</string>
+    <string name="dsp_eq_curve_hint">نقطه را بکش تا باندش تنظیم شود؛ اسلایدرها و پریست‌ها هم‌گام می‌مانند.</string>
 </resources>

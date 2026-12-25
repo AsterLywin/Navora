@@ -60,6 +60,8 @@ import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.AppFont
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
+import io.github.asterlywin.navora.core.settingsschema.GestureAction
+import io.github.asterlywin.navora.core.settingsschema.GestureSlot
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
 import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
@@ -1019,6 +1021,155 @@ fun SettingsScreen(
                         R.string.controls_pause_bluetooth_desc,
                         settings.pauseOnBluetoothDisconnect,
                     ) { set(settings.copy(pauseOnBluetoothDisconnect = it)) },
+                ),
+                grp(
+                    R.string.settings_group_gestures,
+                    sw(
+                        "gestures_enabled", R.string.settings_gestures_enabled,
+                        R.string.settings_gestures_enabled_desc,
+                        settings.gesturesEnabled,
+                    ) { set(settings.copy(gesturesEnabled = it)) },
+                    choice(
+                        "gesture_swipe_ltr", R.string.settings_gesture_swipe_ltr,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.SWIPE_LEFT_TO_RIGHT]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.SWIPE_LEFT_TO_RIGHT to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_swipe_rtl", R.string.settings_gesture_swipe_rtl,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.SWIPE_RIGHT_TO_LEFT]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.SWIPE_RIGHT_TO_LEFT to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_swipe_ttb", R.string.settings_gesture_swipe_ttb,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.SWIPE_TOP_TO_BOTTOM]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.SWIPE_TOP_TO_BOTTOM to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_swipe_btt", R.string.settings_gesture_swipe_btt,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.SWIPE_BOTTOM_TO_TOP]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.SWIPE_BOTTOM_TO_TOP to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_dbl_left", R.string.settings_gesture_dbl_left,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.DOUBLE_TAP_LEFT]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.DOUBLE_TAP_LEFT to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_dbl_right", R.string.settings_gesture_dbl_right,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.DOUBLE_TAP_RIGHT]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.DOUBLE_TAP_RIGHT to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_dbl_top", R.string.settings_gesture_dbl_top,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.DOUBLE_TAP_TOP]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.DOUBLE_TAP_TOP to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_dbl_bottom", R.string.settings_gesture_dbl_bottom,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.DOUBLE_TAP_BOTTOM]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.DOUBLE_TAP_BOTTOM to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_scroll", R.string.settings_gesture_scroll,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.SCROLL_VERTICALLY]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.SCROLL_VERTICALLY to action),
+                            ),
+                        )
+                    },
+                ),
+                grp(
+                    R.string.settings_group_shake,
+                    sw(
+                        "shake_enabled", R.string.settings_shake_enabled,
+                        R.string.settings_shake_enabled_desc,
+                        settings.shakeEnabled,
+                    ) { set(settings.copy(shakeEnabled = it)) },
+                    slider(
+                        "shake_sensitivity", R.string.settings_shake_sensitivity,
+                        R.string.settings_shake_sensitivity_desc,
+                        valueText = settings.shakeSensitivity.toString(),
+                        value = settings.shakeSensitivity.toFloat(),
+                        range = 1f..10f, steps = 8,
+                    ) { set(settings.copy(shakeSensitivity = it.toInt())) },
                 ),
                 grp(
                     R.string.settings_group_misc,
@@ -1987,4 +2138,27 @@ sealed interface UpdateUiState {
     data object Downloading : UpdateUiState
     data class Ready(val release: UpdateRelease) : UpdateUiState
     data class Failed(val messageRes: Int) : UpdateUiState
+}
+
+
+/** W6 gesture action labels (settings Control > Gestures). */
+private fun GestureAction.labelRes(): Int = when (this) {
+    GestureAction.NONE -> R.string.gesture_action_none
+    GestureAction.PLAY_PAUSE -> R.string.gesture_action_play_pause
+    GestureAction.NEXT_TRACK -> R.string.gesture_action_next
+    GestureAction.PREVIOUS_TRACK -> R.string.gesture_action_previous
+    GestureAction.NEXT_ALBUM -> R.string.gesture_action_next_album
+    GestureAction.PREVIOUS_ALBUM -> R.string.gesture_action_previous_album
+    GestureAction.SEEK_FORWARD -> R.string.gesture_action_seek_forward
+    GestureAction.SEEK_BACKWARD -> R.string.gesture_action_seek_backward
+    GestureAction.RESTART_TRACK -> R.string.gesture_action_restart
+    GestureAction.TOGGLE_SHUFFLE -> R.string.gesture_action_shuffle
+    GestureAction.CYCLE_REPEAT -> R.string.gesture_action_repeat
+    GestureAction.ADD_BOOKMARK -> R.string.gesture_action_bookmark
+    GestureAction.TOGGLE_FAVORITE -> R.string.gesture_action_favorite
+    GestureAction.SEND_TO_PLAYLIST -> R.string.gesture_action_send_playlist
+    GestureAction.GO_TO_LIBRARY -> R.string.gesture_action_go_library
+    GestureAction.GO_TO_PLAYLISTS -> R.string.gesture_action_go_playlists
+    GestureAction.STOP -> R.string.gesture_action_stop
+    GestureAction.VOLUME -> R.string.gesture_action_volume
 }

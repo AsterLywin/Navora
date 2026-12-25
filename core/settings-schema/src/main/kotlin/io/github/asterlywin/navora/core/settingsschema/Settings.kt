@@ -179,6 +179,15 @@ data class NavoraSettings(
     val showFavoritesInAuto: Boolean = true,
     /** Show folders in Android Auto. */
     val showFoldersInAuto: Boolean = true,
+    // W6: configurable cover gestures + shake (audit §4-6).
+    /** Master switch for cover/mini-player gestures. */
+    val gesturesEnabled: Boolean = true,
+    /** Slot -> action assignment; missing slots use AIMP defaults. */
+    val gestureActions: Map<GestureSlot, GestureAction> = DEFAULT_GESTURE_ACTIONS,
+    /** Shake the phone for the next track (off by default). */
+    val shakeEnabled: Boolean = false,
+    /** Shake sensitivity 1..10; higher = easier to trigger. */
+    val shakeSensitivity: Int = 5,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -320,6 +329,10 @@ data class NavoraSettings(
         put(KEY_SHOW_LIBRARY_IN_AUTO, showLibraryInAuto.toString())
         put(KEY_SHOW_FAVORITES_IN_AUTO, showFavoritesInAuto.toString())
         put(KEY_SHOW_FOLDERS_IN_AUTO, showFoldersInAuto.toString())
+        put(KEY_GESTURES_ENABLED, gesturesEnabled.toString())
+        put(KEY_GESTURE_ACTIONS, encodeGestureActions(gestureActions))
+        put(KEY_SHAKE_ENABLED, shakeEnabled.toString())
+        put(KEY_SHAKE_SENSITIVITY, shakeSensitivity.coerceIn(1, 10).toString())
     }
 
     companion object {
@@ -401,6 +414,10 @@ data class NavoraSettings(
         const val KEY_SHOW_LIBRARY_IN_AUTO = "show_library_in_auto"
         const val KEY_SHOW_FAVORITES_IN_AUTO = "show_favorites_in_auto"
         const val KEY_SHOW_FOLDERS_IN_AUTO = "show_folders_in_auto"
+        const val KEY_GESTURES_ENABLED = "gestures_enabled"
+        const val KEY_GESTURE_ACTIONS = "gesture_actions"
+        const val KEY_SHAKE_ENABLED = "shake_enabled"
+        const val KEY_SHAKE_SENSITIVITY = "shake_sensitivity"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -581,6 +598,13 @@ data class NavoraSettings(
                     ?: defaults.showFavoritesInAuto,
                 showFoldersInAuto = map[KEY_SHOW_FOLDERS_IN_AUTO]?.toBooleanStrictOrNull()
                     ?: defaults.showFoldersInAuto,
+                gesturesEnabled = map[KEY_GESTURES_ENABLED]?.toBooleanStrictOrNull()
+                    ?: defaults.gesturesEnabled,
+                gestureActions = decodeGestureActions(map[KEY_GESTURE_ACTIONS]),
+                shakeEnabled = map[KEY_SHAKE_ENABLED]?.toBooleanStrictOrNull()
+                    ?: defaults.shakeEnabled,
+                shakeSensitivity = (map[KEY_SHAKE_SENSITIVITY]?.toIntOrNull()
+                    ?: defaults.shakeSensitivity).coerceIn(1, 10),
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

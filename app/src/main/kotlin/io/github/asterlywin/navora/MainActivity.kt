@@ -6,7 +6,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.view.WindowManager
 import android.net.Uri
 import android.util.Log
@@ -61,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +106,7 @@ import io.github.asterlywin.navora.core.settingsschema.BackupResult
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
 import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
+import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
@@ -107,6 +114,8 @@ import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.LinearSeekBar
+import io.github.asterlywin.navora.core.ui.ShakeDetector
+import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.feature.dsp.DspScreen
 import io.github.asterlywin.navora.feature.library.LibraryScreen
@@ -371,9 +380,90 @@ private fun NavoraApp(
             canGoBack = backStack.canGoBack
         }
     }
+    var addToPlaylistTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    // W6 gestures + shake (audit §4-6). Every action is a real capability.
+    fun volumeSteps(steps: Int) {
+        if (steps == 0) return
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return
+        repeat(kotlin.math.abs(steps)) {
+            audio.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                if (steps > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                0,
+            )
+        }
+    }
+    fun gestureAction(action: GestureAction) {
+        val controller = container.controller
+        val track = controller.state.value.currentTrack
+        when (action) {
+            GestureAction.NONE -> Unit
+            GestureAction.PLAY_PAUSE -> controller.togglePlayPause()
+            GestureAction.NEXT_TRACK -> controller.next()
+            GestureAction.PREVIOUS_TRACK -> controller.previous()
+            GestureAction.NEXT_ALBUM -> controller.nextAlbum()
+            GestureAction.PREVIOUS_ALBUM -> controller.previousAlbum()
+            GestureAction.SEEK_FORWARD -> controller.seekForward()
+            GestureAction.SEEK_BACKWARD -> controller.seekBackward()
+            GestureAction.RESTART_TRACK -> controller.seekTo(0L)
+            GestureAction.TOGGLE_SHUFFLE -> controller.toggleShuffle()
+            GestureAction.CYCLE_REPEAT -> controller.cycleRepeat()
+            GestureAction.ADD_BOOKMARK -> if (track != null) {
+                val position = controller.state.value.positionMs
+                scope.launch {
+                    runCatching { container.repository.addBookmark(track.id, position) }
+                }
+            }
+            GestureAction.TOGGLE_FAVORITE -> if (track != null) {
+                scope.launch {
+                    runCatching {
+                        container.repository.setFavorite(track.id, !track.isFavorite)
+                    }
+                }
+            }
+            GestureAction.SEND_TO_PLAYLIST -> if (track != null) {
+                addToPlaylistTracks = listOf(track)
+            }
+            GestureAction.GO_TO_LIBRARY -> navigate(Destination.LIBRARY)
+            GestureAction.GO_TO_PLAYLISTS -> navigate(Destination.PLAYLISTS)
+            GestureAction.STOP -> controller.stop()
+            GestureAction.VOLUME -> volumeSteps(1)
+        }
+    }
+    // Shake for next track; sensor only registered while enabled.
+    DisposableEffect(settings.shakeEnabled, settings.shakeSensitivity) {
+        if (!settings.shakeEnabled) {
+            onDispose { }
+        } else {
+            val sensorManager =
+                context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val accelerometer =
+                sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            val detector = ShakeDetector(settings.shakeSensitivity)
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    if (detector.feed(
+                            event.values[0], event.values[1], event.values[2],
+                            event.timestamp / 1_000_000L,
+                        )
+                    ) {
+                        container.controller.next()
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+            if (sensorManager != null && accelerometer != null) {
+                sensorManager.registerListener(
+                    listener, accelerometer, SensorManager.SENSOR_DELAY_GAME,
+                )
+            }
+            onDispose { sensorManager?.unregisterListener(listener) }
+        }
+    }
     var scanning by remember { mutableStateOf(false) }
     var scanFailed by remember { mutableStateOf(false) }
-    var addToPlaylistTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     var pendingRestore by remember { mutableStateOf<NavoraBackup?>(null) }
     var installedThemes by remember { mutableStateOf(container.themeStore.list()) }
@@ -842,6 +932,10 @@ private fun NavoraApp(
                         onPrevious = { container.controller.previous() },
                         onNext = { container.controller.next() },
                         onSeek = { container.controller.seekTo(it) },
+                        gesturesEnabled = settings.gesturesEnabled,
+                        gestureActions = settings.gestureActions,
+                        onGestureAction = { gestureAction(it) },
+                        onVolumeSteps = { volumeSteps(it) },
                     )
                     CrackDivider()
                 }
@@ -1235,6 +1329,10 @@ private fun NavoraApp(
                     onSpeedChange = { newSpeed ->
                         container.settingsStore.update { it.copy(speed = newSpeed) }
                     },
+                    gesturesEnabled = settings.gesturesEnabled,
+                    gestureActions = settings.gestureActions,
+                    onGestureAction = { gestureAction(it) },
+                    onVolumeSteps = { volumeSteps(it) },
                     )
                         }
                     }
@@ -1356,6 +1454,13 @@ internal fun MiniPlayer(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
+    gesturesEnabled: Boolean = false,
+    gestureActions: Map<
+        io.github.asterlywin.navora.core.settingsschema.GestureSlot,
+        GestureAction,
+        > = io.github.asterlywin.navora.core.settingsschema.DEFAULT_GESTURE_ACTIONS,
+    onGestureAction: (GestureAction) -> Unit = {},
+    onVolumeSteps: (Int) -> Unit = {},
 ) {
     val track = playback.currentTrack ?: return
     val seekLabel = stringResource(R.string.mini_seek)
@@ -1387,6 +1492,13 @@ internal fun MiniPlayer(
             Column(
                 Modifier
                     .weight(1f)
+                    // Horizontal swipe = assigned swipe action; tap still opens.
+                    .coverGestures(
+                        enabled = gesturesEnabled,
+                        actions = gestureActions,
+                        onAction = onGestureAction,
+                        onVolumeSteps = onVolumeSteps,
+                    )
                     .clickable(onClick = onOpen)
                     .padding(horizontal = 10.dp),
             ) {

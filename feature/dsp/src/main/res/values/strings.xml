@@ -67,4 +67,6 @@
     <string name="dsp_output_format">%1$s · %2$d Hz · %3$d ch</string>
     <string name="dsp_output_bitrate">%1$d kbps</string>
     <string name="dsp_meter">Level</string>
+    <string name="dsp_eq_curve">Response curve</string>
+    <string name="dsp_eq_curve_hint">Drag a point to set its band; sliders and presets stay in sync.</string>
 </resources>

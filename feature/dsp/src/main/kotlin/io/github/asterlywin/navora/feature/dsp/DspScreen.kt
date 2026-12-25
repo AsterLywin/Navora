@@ -94,6 +94,21 @@ fun DspScreen(
         )
         PresetRow(settings, dsp, onSettingsChange)
         Spacer(Modifier.size(8.dp))
+        // W6 curve EQ: same gains store as the sliders below (audit §4-3).
+        Text(
+            text = stringResource(R.string.dsp_eq_curve),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Hint(stringResource(R.string.dsp_eq_curve_hint))
+        Spacer(Modifier.size(4.dp))
+        EqCurve(
+            gainsDb = eq.gainsDb,
+            contentDescription = stringResource(R.string.dsp_eq_curve),
+            onGainChange = { band, gain ->
+                update { it.copy(equalizer = eq.withGain(band, gain).copy(enabled = true)) }
+            },
+        )
+        Spacer(Modifier.size(8.dp))
         EqualizerSettings.BANDS_HZ.forEachIndexed { band, hz ->
             Row(
                 Modifier.fillMaxWidth(),

@@ -62,6 +62,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
@@ -85,6 +87,10 @@ import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.WaveformSeekBar
+import io.github.asterlywin.navora.core.ui.coverGestures
+import io.github.asterlywin.navora.core.settingsschema.DEFAULT_GESTURE_ACTIONS
+import io.github.asterlywin.navora.core.settingsschema.GestureAction
+import io.github.asterlywin.navora.core.settingsschema.GestureSlot
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
 import io.github.asterlywin.navora.core.ui.TrackListMode
@@ -104,7 +110,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun NowPlayingScreen(
     controller: PlaybackController,
@@ -129,6 +135,11 @@ fun NowPlayingScreen(
     /** Playback speed (settings-owned; W3 speed row cycles presets). */
     speed: Float = 1f,
     onSpeedChange: (Float) -> Unit = {},
+    /** W6 cover gestures (audit §4-6); disabled = plain cover. */
+    gesturesEnabled: Boolean = false,
+    gestureActions: Map<GestureSlot, GestureAction> = DEFAULT_GESTURE_ACTIONS,
+    onGestureAction: (GestureAction) -> Unit = {},
+    onVolumeSteps: (Int) -> Unit = {},
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
@@ -289,7 +300,13 @@ fun NowPlayingScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 21.3.dp)
                     .aspectRatio(1f)
-                    .border(1.dp, MaterialTheme.colorScheme.outline),
+                    .border(1.dp, MaterialTheme.colorScheme.outline)
+                    .coverGestures(
+                        enabled = gesturesEnabled,
+                        actions = gestureActions,
+                        onAction = onGestureAction,
+                        onVolumeSteps = onVolumeSteps,
+                    ),
                 placeholder = ArtworkPlaceholder.MaskDisc,
             )
             Spacer(Modifier.size(12.dp))
@@ -480,15 +497,17 @@ fun NowPlayingScreen(
                             },
                         )
                     }
-                    IconButton(
-                        onClick = { controller.previous() },
-                        modifier = Modifier.size(53.3.dp),
+                    // Long-press = seek step (audit transport hold).
+                    Box(
+                        Modifier.size(53.3.dp).combinedClickable(
+                            onClick = { controller.previous() },
+                            onLongClick = { controller.seekBackward() },
+                        ),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.SkipPrevious,
-                            contentDescription = stringResource(
-                                R.string.nowplaying_previous,
-                            ),
+                            contentDescription = stringResource(R.string.nowplaying_previous),
                             modifier = Modifier.size(36.dp),
                         )
                     }
@@ -506,7 +525,10 @@ fun NowPlayingScreen(
                                 },
                                 shape = CircleShape,
                             )
-                            .clickable { controller.togglePlayPause() },
+                            .combinedClickable(
+                                onClick = { controller.togglePlayPause() },
+                                onLongClick = { controller.stop() },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -520,9 +542,13 @@ fun NowPlayingScreen(
                             modifier = Modifier.size(40.dp),
                         )
                     }
-                    IconButton(
-                        onClick = { controller.next() },
-                        modifier = Modifier.size(53.3.dp),
+                    // Long-press = seek step (audit transport hold).
+                    Box(
+                        Modifier.size(53.3.dp).combinedClickable(
+                            onClick = { controller.next() },
+                            onLongClick = { controller.seekForward() },
+                        ),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.SkipNext,
