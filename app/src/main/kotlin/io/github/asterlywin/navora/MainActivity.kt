@@ -851,6 +851,22 @@ private fun NavoraApp(
                                     )
                                 }
                             },
+                            initialLayout = settings.libraryLayout,
+                            initialGridColumns = settings.libraryGridColumns,
+                            initialPinnedFolders = settings.pinnedFolders,
+                            onLayoutChanged = { layout, columns ->
+                                container.settingsStore.update {
+                                    it.copy(
+                                        libraryLayout = layout,
+                                        libraryGridColumns = columns,
+                                    )
+                                }
+                            },
+                            onPinnedFoldersChanged = { pinned ->
+                                container.settingsStore.update {
+                                    it.copy(pinnedFolders = pinned)
+                                }
+                            },
                         ),
                     )
                     LibraryScreen(

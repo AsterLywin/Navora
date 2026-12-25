@@ -389,6 +389,8 @@ fun ProfessionalTrackList(
     showQueueNumbers: Boolean = false,
     onReorder: ((List<Track>) -> Unit)? = null,
     onReorderEnd: ((List<Track>) -> Unit)? = null,
+    /** W4 grouping headers: section label per track; header shows on change. */
+    sectionLabel: ((Track) -> String)? = null,
 ) {
     BackHandler(enabled = mode == TrackListMode.SELECTION || mode == TrackListMode.SORTING) {
         selection.clear()
@@ -406,6 +408,26 @@ fun ProfessionalTrackList(
     Box(modifier) {
         LazyColumn(state = listState, userScrollEnabled = mode != TrackListMode.SORTING, modifier = Modifier.fillMaxWidth()) {
             itemsIndexed(shown, key = { _, t -> t.id }) { index, track ->
+                if (sectionLabel != null && mode != TrackListMode.SORTING) {
+                    val label = sectionLabel(track)
+                    val prev = shown.getOrNull(index - 1)?.let(sectionLabel)
+                    if (label.isNotBlank() && label != prev) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 val isDragging = index == draggingIndex
                 Box(
                     Modifier

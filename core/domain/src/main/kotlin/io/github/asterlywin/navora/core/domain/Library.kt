@@ -137,3 +137,76 @@ object LibraryGrouping {
         }
     }
 }
+
+/** AIMP Tracks sub-views (audit appendix 2 §3-6). */
+enum class TrackSubView { ALL, NEW, NOT_PLAYED, RECENTLY_PLAYED, FORGOTTEN, TOP_100 }
+
+object LibrarySubViews {
+    const val NEW_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
+    const val FORGOTTEN_WINDOW_MS = 90L * 24 * 60 * 60 * 1000
+    const val TOP_LIMIT = 100
+
+    /**
+     * Sub-view membership + its natural order (audit: per-view sort not fully
+     * extracted, so each view uses the order its name implies; ALL keeps the
+     * caller's sort). [nowMs] is injected for tests.
+     */
+    fun tracks(tracks: List<Track>, view: TrackSubView, nowMs: Long): List<Track> =
+        when (view) {
+            TrackSubView.ALL -> tracks
+            TrackSubView.NEW -> tracks
+                .filter {
+                    it.dateAddedSec > 0 &&
+                        (nowMs - it.dateAddedSec * 1000) in 0..NEW_WINDOW_MS
+                }
+                .sortedByDescending { it.dateAddedSec }
+            TrackSubView.NOT_PLAYED -> tracks
+                .filter { it.playCount <= 0 && it.lastPlayedAtMs <= 0 }
+            TrackSubView.RECENTLY_PLAYED -> tracks
+                .filter { it.lastPlayedAtMs > 0 }
+                .sortedByDescending { it.lastPlayedAtMs }
+            TrackSubView.FORGOTTEN -> tracks
+                .filter {
+                    it.lastPlayedAtMs > 0 && nowMs - it.lastPlayedAtMs >= FORGOTTEN_WINDOW_MS
+                }
+                .sortedBy { it.lastPlayedAtMs }
+            TrackSubView.TOP_100 -> tracks
+                .filter { it.playCount > 0 }
+                .sortedWith(
+                    compareByDescending<Track> { it.playCount }
+                        .thenByDescending { it.lastPlayedAtMs }
+                        .thenBy { LibraryGrouping.sortKey(it.title) },
+                )
+                .take(TOP_LIMIT)
+        }
+
+    fun counts(tracks: List<Track>, nowMs: Long): Map<TrackSubView, Int> =
+        TrackSubView.entries.associateWith { tracks(tracks, it, nowMs).size }
+}
+
+/** Library / group statistics (audit: Statistics… in page and group menus). */
+data class LibraryStats(
+    val trackCount: Int = 0,
+    val albumCount: Int = 0,
+    val artistCount: Int = 0,
+    val totalDurationMs: Long = 0L,
+    val totalSizeBytes: Long = 0L,
+    val favoriteCount: Int = 0,
+    val playedCount: Int = 0,
+    val totalPlays: Int = 0,
+    val totalListenedMs: Long = 0L,
+)
+
+object LibraryStatistics {
+    fun of(tracks: List<Track>): LibraryStats = LibraryStats(
+        trackCount = tracks.size,
+        albumCount = tracks.map { it.album to it.albumArtist }.distinct().size,
+        artistCount = tracks.map { it.artistDisplay }.distinct().size,
+        totalDurationMs = tracks.sumOf { it.durationMs.coerceAtLeast(0L) },
+        totalSizeBytes = tracks.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+        favoriteCount = tracks.count { it.isFavorite },
+        playedCount = tracks.count { it.playCount > 0 },
+        totalPlays = tracks.sumOf { it.playCount.coerceAtLeast(0) },
+        totalListenedMs = tracks.sumOf { it.totalListenedMs.coerceAtLeast(0L) },
+    )
+}

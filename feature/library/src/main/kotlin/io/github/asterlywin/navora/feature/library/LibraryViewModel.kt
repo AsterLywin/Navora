@@ -6,6 +6,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.domain.LibraryGrouping
+import io.github.asterlywin.navora.core.domain.LibraryStatistics
+import io.github.asterlywin.navora.core.domain.LibraryStats
+import io.github.asterlywin.navora.core.domain.LibrarySubViews
+import io.github.asterlywin.navora.core.domain.TrackSubView
+import io.github.asterlywin.navora.core.model.LibraryLayout
 import io.github.asterlywin.navora.core.model.Album
 import io.github.asterlywin.navora.core.model.Artist
 import io.github.asterlywin.navora.core.model.FolderGroup
@@ -39,6 +44,15 @@ data class LibraryUiState(
     val favorites: List<Track> = emptyList(),
     val totalCount: Int = 0,
     val isLoading: Boolean = true,
+    /** W4: Tracks sub-view (audit §3-6) applied to [tracks] on the songs tab. */
+    val subView: TrackSubView = TrackSubView.ALL,
+    val subViewCounts: Map<TrackSubView, Int> = emptyMap(),
+    /** Every visible track before the sub-view filter (detail lookup, stats). */
+    val allTracks: List<Track> = emptyList(),
+    val stats: LibraryStats = LibraryStats(),
+    val layout: LibraryLayout = LibraryLayout.ROWS,
+    val gridColumns: Int = 3,
+    val pinnedFolders: Set<String> = emptySet(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -48,12 +62,21 @@ class LibraryViewModel(
     initialSort: TrackSort = TrackSort.TITLE,
     initialAscending: Boolean = true,
     private val onSortChanged: (TrackSort, Boolean) -> Unit = { _, _ -> },
+    initialLayout: LibraryLayout = LibraryLayout.ROWS,
+    initialGridColumns: Int = 3,
+    initialPinnedFolders: Set<String> = emptySet(),
+    private val onLayoutChanged: (LibraryLayout, Int) -> Unit = { _, _ -> },
+    private val onPinnedFoldersChanged: (Set<String>) -> Unit = {},
 ) : ViewModel() {
 
     private val tab = MutableStateFlow(LibraryTab.SONGS)
     private val query = MutableStateFlow("")
     private val sort = MutableStateFlow(initialSort)
     private val sortAscending = MutableStateFlow(initialAscending)
+    private val subView = MutableStateFlow(TrackSubView.ALL)
+    private val layout = MutableStateFlow(initialLayout)
+    private val gridColumns = MutableStateFlow(initialGridColumns.coerceIn(2, 6))
+    private val pinnedFolders = MutableStateFlow(initialPinnedFolders)
 
     private val visibleTracks = combine(
         query.flatMapLatest { q -> repository.search(q) },
@@ -64,7 +87,12 @@ class LibraryViewModel(
     }
 
     val uiState: StateFlow<LibraryUiState> = combine(
-        combine(tab, query, sort, sortAscending) { t, q, s, asc -> listOf(t, q, s, asc) },
+        combine(
+            combine(tab, query, sort, sortAscending) { t, q, s, asc -> listOf(t, q, s, asc) },
+            combine(subView, layout, gridColumns, pinnedFolders) { sv, l, c, pf ->
+                listOf(sv, l, c, pf)
+            },
+        ) { a, b -> a + b },
         visibleTracks,
         repository.observeFavorites(),
     ) { head, tracks, favorites ->
@@ -73,17 +101,32 @@ class LibraryViewModel(
         val queryValue = head[1] as String
         val sortValue = head[2] as TrackSort
         val ascending = head[3] as Boolean
+        val subViewValue = head[4] as TrackSubView
+        val layoutValue = head[5] as LibraryLayout
+        val columnsValue = head[6] as Int
+        @Suppress("UNCHECKED_CAST")
+        val pinnedValue = head[7] as Set<String>
+        val nowMs = System.currentTimeMillis()
+        val sortedAll = LibraryGrouping.sortTracks(tracks, sortValue, ascending)
         LibraryUiState(
             tab = tabValue,
             query = queryValue,
             sort = sortValue,
             sortAscending = ascending,
-            tracks = LibraryGrouping.sortTracks(tracks, sortValue, ascending),
+            tracks = if (subViewValue == TrackSubView.ALL) {
+                sortedAll
+            } else {
+                LibrarySubViews.tracks(sortedAll, subViewValue, nowMs)
+            },
             albums = LibraryGrouping.albums(tracks),
             artists = LibraryGrouping.artists(tracks),
             genres = LibraryGrouping.genres(tracks),
             years = LibraryGrouping.years(tracks),
-            folders = LibraryGrouping.folders(tracks),
+            folders = LibraryGrouping.folders(tracks)
+                .sortedWith(
+                    compareByDescending<FolderGroup> { it.path in pinnedValue }
+                        .thenBy { LibraryGrouping.sortKey(it.path) },
+                ),
             favorites = LibraryGrouping.sortTracks(
                 favorites.filter { fav -> tracks.any { it.id == fav.id } },
                 sortValue,
@@ -91,6 +134,13 @@ class LibraryViewModel(
             ),
             totalCount = tracks.size,
             isLoading = false,
+            subView = subViewValue,
+            subViewCounts = LibrarySubViews.counts(tracks, nowMs),
+            allTracks = sortedAll,
+            stats = LibraryStatistics.of(tracks),
+            layout = layoutValue,
+            gridColumns = columnsValue,
+            pinnedFolders = pinnedValue,
         )
     }.catch { e ->
         if (e is kotlinx.coroutines.CancellationException) throw e
@@ -109,6 +159,27 @@ class LibraryViewModel(
     fun setSort(value: TrackSort) {
         sort.value = value
         onSortChanged(value, sortAscending.value)
+    }
+
+    fun setSubView(value: TrackSubView) {
+        subView.value = value
+    }
+
+    fun setLayout(value: LibraryLayout) {
+        layout.value = value
+        onLayoutChanged(value, gridColumns.value)
+    }
+
+    fun setGridColumns(value: Int) {
+        gridColumns.value = value.coerceIn(2, 6)
+        onLayoutChanged(layout.value, gridColumns.value)
+    }
+
+    fun togglePinnedFolder(path: String) {
+        pinnedFolders.value =
+            if (path in pinnedFolders.value) pinnedFolders.value - path
+            else pinnedFolders.value + path
+        onPinnedFoldersChanged(pinnedFolders.value)
     }
 
     fun setSortAscending(value: Boolean) {
@@ -139,6 +210,11 @@ class LibraryViewModel(
             initialSort: TrackSort = TrackSort.TITLE,
             initialAscending: Boolean = true,
             onSortChanged: (TrackSort, Boolean) -> Unit = { _, _ -> },
+            initialLayout: LibraryLayout = LibraryLayout.ROWS,
+            initialGridColumns: Int = 3,
+            initialPinnedFolders: Set<String> = emptySet(),
+            onLayoutChanged: (LibraryLayout, Int) -> Unit = { _, _ -> },
+            onPinnedFoldersChanged: (Set<String>) -> Unit = {},
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -148,6 +224,11 @@ class LibraryViewModel(
                     initialSort,
                     initialAscending,
                     onSortChanged,
+                    initialLayout,
+                    initialGridColumns,
+                    initialPinnedFolders,
+                    onLayoutChanged,
+                    onPinnedFoldersChanged,
                 ) as T
         }
     }

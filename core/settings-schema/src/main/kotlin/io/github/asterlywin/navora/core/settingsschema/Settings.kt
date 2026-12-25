@@ -8,6 +8,7 @@ import io.github.asterlywin.navora.core.dspmath.PeakLimiter
 import io.github.asterlywin.navora.core.dspmath.PeakNormalizer
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import io.github.asterlywin.navora.core.dspmath.UserEqPreset
+import io.github.asterlywin.navora.core.model.LibraryLayout
 import io.github.asterlywin.navora.core.model.TrackSort
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -53,6 +54,11 @@ data class NavoraSettings(
     // Phase 2: library / playlist / queue behaviour.
     val librarySort: TrackSort = TrackSort.TITLE,
     val librarySortAscending: Boolean = true,
+    /** W4 library layout + thumbnail grid columns (2..6, audit §3-6). */
+    val libraryLayout: LibraryLayout = LibraryLayout.ROWS,
+    val libraryGridColumns: Int = 3,
+    /** Folder paths pinned to the top of the library folders view. */
+    val pinnedFolders: Set<String> = emptySet(),
     /** Automatic resume bookmark per track (long audiobooks). */
     val autoBookmark: Boolean = true,
     /** Default for new smart playlists: refresh when the library changes. */
@@ -187,6 +193,9 @@ data class NavoraSettings(
         put(KEY_SLEEP_MINUTES, sleepTimerMinutes.toString())
         put(KEY_LIBRARY_SORT, librarySort.name)
         put(KEY_LIBRARY_SORT_ASC, librarySortAscending.toString())
+        put(KEY_LIBRARY_LAYOUT, libraryLayout.name)
+        put(KEY_LIBRARY_GRID_COLUMNS, libraryGridColumns.coerceIn(2, 6).toString())
+        put(KEY_PINNED_FOLDERS, pinnedFolders.joinToString("\n"))
         put(KEY_AUTO_BOOKMARK, autoBookmark.toString())
         put(KEY_SMART_AUTO_UPDATE, smartPlaylistAutoUpdate.toString())
         put(KEY_SMART_SHUFFLE, smartShuffle.toString())
@@ -243,6 +252,9 @@ data class NavoraSettings(
         const val KEY_SLEEP_MINUTES = "sleep_timer_minutes"
         const val KEY_LIBRARY_SORT = "library_sort"
         const val KEY_LIBRARY_SORT_ASC = "library_sort_ascending"
+        const val KEY_LIBRARY_LAYOUT = "library_layout"
+        const val KEY_LIBRARY_GRID_COLUMNS = "library_grid_columns"
+        const val KEY_PINNED_FOLDERS = "pinned_folders"
         const val KEY_AUTO_BOOKMARK = "auto_bookmark"
         const val KEY_SMART_AUTO_UPDATE = "smart_playlist_auto_update"
         const val KEY_SMART_SHUFFLE = "smart_shuffle"
@@ -333,6 +345,12 @@ data class NavoraSettings(
                 librarySort = enumOrDefault(map[KEY_LIBRARY_SORT], defaults.librarySort),
                 librarySortAscending = map[KEY_LIBRARY_SORT_ASC]?.toBooleanStrictOrNull()
                     ?: defaults.librarySortAscending,
+                libraryLayout = enumOrDefault(map[KEY_LIBRARY_LAYOUT], defaults.libraryLayout),
+                libraryGridColumns = (map[KEY_LIBRARY_GRID_COLUMNS]?.toIntOrNull()
+                    ?: defaults.libraryGridColumns).coerceIn(2, 6),
+                pinnedFolders = map[KEY_PINNED_FOLDERS]
+                    ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                    ?: defaults.pinnedFolders,
                 autoBookmark = map[KEY_AUTO_BOOKMARK]?.toBooleanStrictOrNull()
                     ?: defaults.autoBookmark,
                 smartPlaylistAutoUpdate = map[KEY_SMART_AUTO_UPDATE]?.toBooleanStrictOrNull()

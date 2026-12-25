@@ -11,6 +11,9 @@ enum class TrackSource {
     RADIO,
 }
 
+/** AIMP library layouts (audit appendix 2 §3-6): rows, cards, thumbnails grid. */
+enum class LibraryLayout { ROWS, CARDS, THUMBNAILS }
+
 /** Every library sort order in the phase 2 (AIMP-breadth) set. */
 enum class TrackSort {
     TITLE,
