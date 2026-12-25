@@ -114,6 +114,16 @@ data class NavoraSettings(
     val streamReconnectAttempts: Int = 5,
     /** Connect/read timeout for network sources, seconds. */
     val networkTimeoutSeconds: Int = 15,
+    // Phase 7: online lyrics, updates, file themes. Internet stays opt-in:
+    // nothing is fetched until the user enables it or taps the action.
+    /** Fetch online lyrics (LRCLIB) automatically when local lyrics are missing. */
+    val onlineLyricsAuto: Boolean = false,
+    /** Highlight lyrics word by word while a line is sung. */
+    val wordByWordLyrics: Boolean = true,
+    /** Check GitHub for a Navora update when the app starts. */
+    val updateCheckOnStart: Boolean = false,
+    /** Installed file-theme id in use; null = a ready theme is active. */
+    val activeFileThemeId: String? = null,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -212,6 +222,10 @@ data class NavoraSettings(
         put(KEY_STREAM_RECONNECT, streamReconnect.toString())
         put(KEY_STREAM_RECONNECT_ATTEMPTS, streamReconnectAttempts.toString())
         put(KEY_NETWORK_TIMEOUT, networkTimeoutSeconds.toString())
+        put(KEY_ONLINE_LYRICS_AUTO, onlineLyricsAuto.toString())
+        put(KEY_WORD_BY_WORD, wordByWordLyrics.toString())
+        put(KEY_UPDATE_CHECK_START, updateCheckOnStart.toString())
+        activeFileThemeId?.let { put(KEY_ACTIVE_FILE_THEME, it) }
     }
 
     companion object {
@@ -264,6 +278,10 @@ data class NavoraSettings(
         const val KEY_STREAM_RECONNECT = "stream_reconnect"
         const val KEY_STREAM_RECONNECT_ATTEMPTS = "stream_reconnect_attempts"
         const val KEY_NETWORK_TIMEOUT = "network_timeout_seconds"
+        const val KEY_ONLINE_LYRICS_AUTO = "online_lyrics_auto"
+        const val KEY_WORD_BY_WORD = "word_by_word_lyrics"
+        const val KEY_UPDATE_CHECK_START = "update_check_on_start"
+        const val KEY_ACTIVE_FILE_THEME = "active_file_theme_id"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -385,6 +403,16 @@ data class NavoraSettings(
                     ?: defaults.streamReconnectAttempts).coerceIn(0, 10),
                 networkTimeoutSeconds = (map[KEY_NETWORK_TIMEOUT]?.toIntOrNull()
                     ?: defaults.networkTimeoutSeconds).coerceIn(3, 60),
+                onlineLyricsAuto = map[KEY_ONLINE_LYRICS_AUTO]?.toBooleanStrictOrNull()
+                    ?: defaults.onlineLyricsAuto,
+                wordByWordLyrics = map[KEY_WORD_BY_WORD]?.toBooleanStrictOrNull()
+                    ?: defaults.wordByWordLyrics,
+                updateCheckOnStart = map[KEY_UPDATE_CHECK_START]?.toBooleanStrictOrNull()
+                    ?: defaults.updateCheckOnStart,
+                // Theme ids are slugs; anything else (paths, traversal) is dropped.
+                activeFileThemeId = map[KEY_ACTIVE_FILE_THEME]
+                    ?.trim()?.take(48)
+                    ?.takeIf { it.matches(Regex("[a-z0-9][a-z0-9-]*")) },
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

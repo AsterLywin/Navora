@@ -83,6 +83,15 @@ import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
 import io.github.asterlywin.navora.core.lyrics.LyricsDocument
+import io.github.asterlywin.navora.core.lyrics.OnlineLyricsCandidate
+import io.github.asterlywin.navora.core.lyrics.OnlineLyricsError
+import io.github.asterlywin.navora.core.lyrics.OnlineLyricsResult
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,6 +106,14 @@ fun NowPlayingScreen(
     lyricsLoader: (suspend (Track) -> LyricsDocument?)? = null,
     showLyrics: Boolean = true,
     onOpenFileInfo: ((Track) -> Unit)? = null,
+    /** Phase 7: fetch online lyrics (LRCLIB) for a track, on explicit tap. */
+    onlineLyricsFetcher: (suspend (Track) -> OnlineLyricsResult)? = null,
+    /** Applies a candidate the user picked by hand. */
+    onlineLyricsAccept: (suspend (Track, OnlineLyricsCandidate) -> OnlineLyricsResult)? = null,
+    /** Fetch online automatically when local lyrics are missing (opt-in). */
+    onlineLyricsAuto: Boolean = false,
+    /** Highlight the active line word by word. */
+    wordByWordLyrics: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
@@ -520,6 +537,10 @@ fun NowPlayingScreen(
             loader = lyricsLoader,
             onSeek = { controller.seekTo(it) },
             onDismiss = { lyricsOpen = false },
+            onlineFetcher = onlineLyricsFetcher,
+            onlineAccept = onlineLyricsAccept,
+            onlineAuto = onlineLyricsAuto,
+            wordByWord = wordByWordLyrics,
         )
     }
 
@@ -584,12 +605,66 @@ private fun LyricsSheet(
     loader: suspend (Track) -> LyricsDocument?,
     onSeek: (Long) -> Unit,
     onDismiss: () -> Unit,
+    onlineFetcher: (suspend (Track) -> OnlineLyricsResult)? = null,
+    onlineAccept: (suspend (Track, OnlineLyricsCandidate) -> OnlineLyricsResult)? = null,
+    onlineAuto: Boolean = false,
+    wordByWord: Boolean = true,
 ) {
     var document by remember(track.id, track.uri) { mutableStateOf<LyricsDocument?>(null) }
     var loaded by remember(track.id, track.uri) { mutableStateOf(false) }
+    var onlineSource by remember(track.id, track.uri) {
+        mutableStateOf<OnlineLyricsCandidate?>(null)
+    }
+    var onlineBusy by remember(track.id, track.uri) { mutableStateOf(false) }
+    var onlineError by remember(track.id, track.uri) {
+        mutableStateOf<OnlineLyricsError?>(null)
+    }
+    var choices by remember(track.id, track.uri) {
+        mutableStateOf<List<OnlineLyricsCandidate>>(emptyList())
+    }
+    val scope = rememberCoroutineScope()
+
+    fun applyOnline(result: OnlineLyricsResult) {
+        when (result) {
+            is OnlineLyricsResult.Found -> {
+                document = result.document
+                onlineSource = result.candidate
+                choices = emptyList()
+                onlineError = null
+            }
+            is OnlineLyricsResult.Choose -> {
+                choices = result.candidates
+                onlineError = null
+            }
+            is OnlineLyricsResult.Failed -> onlineError = result.error
+        }
+    }
+
+    fun fetchOnline() {
+        val fetcher = onlineFetcher ?: return
+        if (onlineBusy) return
+        onlineBusy = true
+        onlineError = null
+        scope.launch {
+            try {
+                applyOnline(runCatching { fetcher(track) }.getOrElse {
+                    OnlineLyricsResult.Failed(OnlineLyricsError.OFFLINE)
+                })
+            } finally {
+                onlineBusy = false
+            }
+        }
+    }
+
     LaunchedEffect(track.id, track.uri) {
         document = runCatching { loader(track) }.getOrNull()
         loaded = true
+        // Opt-in only: automatic online fetch when local lyrics are missing.
+        if (onlineAuto && onlineFetcher != null &&
+            (document == null || document?.lines.isNullOrEmpty())
+        ) {
+            fetchOnline()
+        }
     }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Text(
@@ -602,14 +677,58 @@ private fun LyricsSheet(
             !loaded -> Box(
                 Modifier.fillMaxWidth().padding(32.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(stringResource(R.string.nowplaying_lyrics)) }
-            doc == null || doc.lines.isEmpty() -> Text(
-                text = stringResource(R.string.lyrics_empty),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            )
+            ) { CircularProgressIndicator(Modifier.size(24.dp)) }
+            doc == null || doc.lines.isEmpty() -> Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.lyrics_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OnlineLyricsActions(
+                    busy = onlineBusy,
+                    error = onlineError,
+                    choices = choices,
+                    canFetch = onlineFetcher != null,
+                    onFetch = { fetchOnline() },
+                    onChoose = { candidate ->
+                        val accept = onlineAccept
+                        if (accept != null && !onlineBusy) {
+                            onlineBusy = true
+                            scope.launch {
+                                try {
+                                    applyOnline(
+                                        runCatching { accept(track, candidate) }
+                                            .getOrElse {
+                                                OnlineLyricsResult.Failed(
+                                                    OnlineLyricsError.OFFLINE,
+                                                )
+                                            },
+                                    )
+                                } finally {
+                                    onlineBusy = false
+                                }
+                            }
+                        }
+                    },
+                )
+            }
             else -> {
+                // Source line: online lyrics always say where they came from
+                // and which recording they matched; local lyrics say nothing.
+                onlineSource?.let { candidate ->
+                    Text(
+                        text = stringResource(
+                            R.string.lyrics_online_source,
+                            candidate.trackName,
+                            candidate.artistName,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
                 val active = if (doc.isSynced) doc.activeIndex(positionMs) else -1
                 val listState = rememberLazyListState()
                 LaunchedEffect(active) {
@@ -643,24 +762,170 @@ private fun LyricsSheet(
                                 )
                                 Spacer(Modifier.size(10.dp))
                             }
-                            Text(
-                                text = line.text,
-                                style = if (isActive) {
-                                    MaterialTheme.typography.titleMedium
+                            if (isActive && wordByWord && line.timeMs != null) {
+                                // Word-by-word: sung words in live red, the
+                                // rest of the line in primary text.
+                                val nextTime = doc.lines.getOrNull(index + 1)?.timeMs
+                                val sung = line.sungWordCount(positionMs, nextTime)
+                                val words = if (line.words.isNotEmpty()) {
+                                    line.words.map { it.text }
                                 } else {
-                                    MaterialTheme.typography.bodyLarge
-                                },
-                                color = if (isActive) {
-                                    NavoraIdentity.LiveRed
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
+                                    line.text.split(Regex("\\s+"))
+                                        .filter { it.isNotEmpty() }
+                                }
+                                val sungColor = NavoraIdentity.LiveRed
+                                val restColor = MaterialTheme.colorScheme.onSurface
+                                Text(
+                                    text = buildAnnotatedString {
+                                        words.forEachIndexed { wordIndex, word ->
+                                            if (wordIndex > 0) append(" ")
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = if (wordIndex < sung) {
+                                                        sungColor
+                                                    } else {
+                                                        restColor
+                                                    },
+                                                    fontWeight = if (wordIndex < sung) {
+                                                        FontWeight.Bold
+                                                    } else {
+                                                        FontWeight.Normal
+                                                    },
+                                                ),
+                                            ) { append(word) }
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            } else {
+                                Text(
+                                    text = line.text,
+                                    style = if (isActive) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.bodyLarge
+                                    },
+                                    color = if (isActive) {
+                                        NavoraIdentity.LiveRed
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                         }
+                    }
+                }
+                if (onlineFetcher != null && onlineSource == null) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        OnlineLyricsActions(
+                            busy = onlineBusy,
+                            error = onlineError,
+                            choices = choices,
+                            canFetch = true,
+                            onFetch = { fetchOnline() },
+                            onChoose = { candidate ->
+                                val accept = onlineAccept
+                                if (accept != null && !onlineBusy) {
+                                    onlineBusy = true
+                                    scope.launch {
+                                        try {
+                                            applyOnline(
+                                                runCatching { accept(track, candidate) }
+                                                    .getOrElse {
+                                                        OnlineLyricsResult.Failed(
+                                                            OnlineLyricsError.OFFLINE,
+                                                        )
+                                                    },
+                                            )
+                                        } finally {
+                                            onlineBusy = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
         }
         Spacer(Modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun OnlineLyricsActions(
+    busy: Boolean,
+    error: OnlineLyricsError?,
+    choices: List<OnlineLyricsCandidate>,
+    canFetch: Boolean,
+    onFetch: () -> Unit,
+    onChoose: (OnlineLyricsCandidate) -> Unit,
+) {
+    if (!canFetch) return
+    Spacer(Modifier.size(12.dp))
+    if (busy) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text(
+                text = stringResource(R.string.lyrics_online_loading),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    } else {
+        Button(onClick = onFetch) {
+            Text(stringResource(R.string.lyrics_online_fetch))
+        }
+        Text(
+            text = stringResource(R.string.lyrics_online_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    error?.let {
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = stringResource(
+                when (it) {
+                    OnlineLyricsError.OFFLINE -> R.string.lyrics_online_offline
+                    OnlineLyricsError.NOT_FOUND -> R.string.lyrics_online_not_found
+                    OnlineLyricsError.RATE_LIMITED -> R.string.lyrics_online_rate_limited
+                    OnlineLyricsError.SERVER -> R.string.lyrics_online_server
+                    OnlineLyricsError.BAD_RESPONSE -> R.string.lyrics_online_bad
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (choices.isNotEmpty()) {
+        Spacer(Modifier.size(12.dp))
+        Text(
+            text = stringResource(R.string.lyrics_online_choose),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        choices.forEach { candidate ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { onChoose(candidate) }
+                    .padding(vertical = 8.dp),
+            ) {
+                Text(
+                    text = candidate.trackName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = listOf(candidate.artistName, candidate.albumName)
+                        .filter { it.isNotBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }

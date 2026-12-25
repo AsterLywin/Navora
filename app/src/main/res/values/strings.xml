@@ -59,4 +59,13 @@
   <string name="restore_confirm_action">Restore</string>
   <string name="restore_cancel">Cancel</string>
   <string name="voice_search_unavailable">Voice search is not available on this device.</string>
+  <string name="theme_imported">Theme “%1$s” installed. Tap it in settings to preview and apply.</string>
+  <string name="theme_import_corrupt">This file is not a valid Navora theme, or it is damaged.</string>
+  <string name="theme_import_unsupported">This theme was made by a newer Navora. Update the app first.</string>
+  <string name="theme_import_too_large">This theme file is too large.</string>
+  <string name="theme_import_invalid_colors">This theme has invalid or unreadable colors.</string>
+  <string name="theme_exported">Theme exported.</string>
+  <string name="theme_deleted">Theme deleted.</string>
+  <string name="update_install_permission">Allow Navora to install updates, then tap Install again.</string>
+  <string name="update_available_snackbar">Navora %1$s is available in Settings → Updates.</string>
 </resources>

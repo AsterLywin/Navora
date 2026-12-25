@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
+import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.AppFont
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
@@ -34,6 +35,17 @@ private data class Palette(
     val text: Color,
     val textSecondary: Color,
     val silver: Color,
+    val live: Color = NavoraIdentity.LiveRed,
+)
+
+private fun paletteForFileTheme(theme: FileTheme): Palette = Palette(
+    background = Color(theme.background),
+    card = Color(theme.card),
+    border = Color(theme.border),
+    text = Color(theme.text),
+    textSecondary = Color(theme.textSecondary),
+    silver = Color(theme.accent),
+    live = Color(theme.live),
 )
 
 private fun paletteFor(readyTheme: ReadyTheme, dark: Boolean): Palette = when {
@@ -86,15 +98,18 @@ fun NavoraTheme(
     readyTheme: ReadyTheme = ReadyTheme.SHADOW_MASK,
     fontChoice: AppFont = AppFont.SYSTEM,
     textScalePercent: Int = 100,
+    /** Installed file theme (phase 7); when set it wins over the ready theme. */
+    fileTheme: FileTheme? = null,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    val systemDark = isSystemInDarkTheme()
+    val dark = fileTheme?.dark ?: (when (themeMode) {
+        ThemeMode.SYSTEM -> systemDark
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
-    } && readyTheme != ReadyTheme.PORCELAIN
-    val palette = paletteFor(readyTheme, dark)
-    val primary = Color(accent.argb)
+    } && readyTheme != ReadyTheme.PORCELAIN)
+    val palette = fileTheme?.let(::paletteForFileTheme) ?: paletteFor(readyTheme, dark)
+    val primary = fileTheme?.let { Color(it.accent) } ?: Color(accent.argb)
     val scheme = if (dark) {
         darkColorScheme(
             primary = primary,
@@ -114,7 +129,7 @@ fun NavoraTheme(
             surfaceContainerHigh = palette.card,
             outline = palette.border,
             outlineVariant = palette.border,
-            error = NavoraIdentity.LiveRed,
+            error = palette.live,
         )
     } else {
         lightColorScheme(
@@ -135,25 +150,27 @@ fun NavoraTheme(
             surfaceContainerHigh = palette.card,
             outline = palette.border,
             outlineVariant = palette.border,
-            error = NavoraIdentity.LiveRed,
+            error = palette.live,
         )
     }
-    // Sharp, low-radius corners everywhere — nothing soft or round.
+    // Sharp, low-radius corners everywhere — nothing soft or round. A file
+    // theme may widen them within its validated 0..24dp range.
+    val radius = fileTheme?.cornerRadiusDp?.coerceIn(0, 24) ?: 8
     val shapes = Shapes(
-        extraSmall = RoundedCornerShape(4.dp),
-        small = RoundedCornerShape(6.dp),
-        medium = RoundedCornerShape(8.dp),
-        large = RoundedCornerShape(8.dp),
-        extraLarge = RoundedCornerShape(8.dp),
+        extraSmall = RoundedCornerShape((radius / 2).dp),
+        small = RoundedCornerShape(((radius * 3) / 4).dp),
+        medium = RoundedCornerShape(radius.dp),
+        large = RoundedCornerShape(radius.dp),
+        extraLarge = RoundedCornerShape(radius.dp),
     )
     // Bold, tight headings; numbers/times use monospace at their call sites.
-    val fontFamily = when (fontChoice) {
+    val fontFamily = when (fileTheme?.font ?: fontChoice) {
         AppFont.SYSTEM -> FontFamily.Default
         AppFont.SANS -> FontFamily.SansSerif
         AppFont.SERIF -> FontFamily.Serif
         AppFont.MONOSPACE -> FontFamily.Monospace
     }
-    val scale = textScalePercent.coerceIn(85, 130) / 100f
+    val scale = (fileTheme?.textScalePercent ?: textScalePercent).coerceIn(85, 130) / 100f
     fun scaled(style: TextStyle): TextStyle = style.copy(
         fontFamily = if (style.fontFamily == FontFamily.Monospace) {
             FontFamily.Monospace

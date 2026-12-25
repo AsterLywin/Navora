@@ -12,7 +12,7 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 6 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Phase 7 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
 
 - Library from MediaStore: songs / albums / artists / genres / years / folders /
   favorites, full-text search, eight sort orders with direction, folder
@@ -62,8 +62,18 @@ Phase 6 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadm
   (SMB share enumeration is not available — the share name is part of the
   source's base folder)
 
-Coming in later phases: online lyrics, installable themes, and a Windows
-version on the shared Kotlin core.
+- Online lyrics from LRCLIB (opt-in): precise title/artist/duration matching
+  that refuses the wrong song, manual candidate picking, disk cache, polite
+  rate limiting, word-by-word highlighting (enhanced LRC/TTML timing, with
+  line interpolation otherwise); local lyrics and tags are never overwritten
+- Updates from GitHub releases: check on demand or at start (opt-in),
+  download only on your tap, SHA-256 digest and signing-certificate
+  verification before the system installer is offered
+- Installable file themes in Navora's own open JSON format: import with
+  strict validation and preview before applying, export the current look,
+  delete; a corrupt theme file is refused and falls back to the ready theme
+
+Coming in phase 8: a Windows version on the shared Kotlin core.
 
 Honest boundary: exotic formats that need a native engine (APE, DSD, WavPack, TTA,
 MPC, tracker formats) are not played yet; that decision is scheduled in phase 8.
@@ -71,7 +81,7 @@ MPC, tracker formats) are not played yet; that decision is scheduled in phase 8.
 ## Architecture
 
 Kotlin + Jetpack Compose + Media3 + Room. A pure-Kotlin shared core
-(`core:model`, `core:domain`, `core:dsp-math`, `core:playlist-format`, `core:lyrics`,
+(`core:model`, `core:json`, `core:domain`, `core:dsp-math`, `core:playlist-format`, `core:lyrics`,
 `core:settings-schema`, `player:api`, `sources:api`) has no Android dependency, so
 the future Windows version reuses it. Android lives in `core:database`,
 `core:media`, `player:service`, `sources:local` and the `feature:*` UI modules.
@@ -106,7 +116,7 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۶ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+فاز ۷ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
 
 - کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
   جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
@@ -152,7 +162,18 @@ GPL-3.0 — see [LICENSE](LICENSE).
   ذخیره می‌شود و هرگز در بکاپ نمی‌آید (فهرست‌کردن اشتراک‌های SMB ممکن نیست —
   نام اشتراک بخشی از پوشه‌ی پایه‌ی منبع است)
 
-فازهای بعد: متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
+- متن آنلاین از LRCLIB (اختیاری): تطبیق دقیق عنوان/هنرمند/مدت که آهنگ اشتباه
+  را رد می‌کند، انتخاب دستی از نامزدها، کش روی دیسک، محدودیت نرخ محترمانه،
+  برجسته‌سازی کلمه‌به‌کلمه (زمان‌بندی LRC پیشرفته/TTML و در غیر این صورت
+  درون‌یابی روی خط)؛ متن و تگ محلی هرگز بازنویسی نمی‌شوند
+- به‌روزرسانی از ریلیزهای گیت‌هاب: بررسی با درخواست تو یا هنگام شروع
+  (اختیاری)، دانلود فقط با زدن تو، بررسی چک‌سام SHA-256 و گواهی امضا قبل از
+  پیشنهاد نصب سیستمی
+- تم فایلی قابل نصب با قالب باز JSON خود ناوُرا: وارد کردن با اعتبارسنجی
+  سخت‌گیرانه و پیش‌نمایش قبل از اعمال، صادر کردن ظاهر فعلی، حذف؛ فایل تم
+  خراب رد می‌شود و به تم آماده برمی‌گردد
+
+فاز ۸: نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
 
 مرز صادقانه: فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و DSD و WavPack و TTA
 و MPC و trackerها) فعلاً پخش نمی‌شوند؛ تصمیمشان در فاز ۸ است.

@@ -59,4 +59,13 @@
   <string name="restore_confirm_action">بازیابی</string>
   <string name="restore_cancel">لغو</string>
   <string name="voice_search_unavailable">جستجوی صوتی روی این دستگاه در دسترس نیست.</string>
+  <string name="theme_imported">تم «%1$s» نصب شد. در تنظیمات رویش بزن تا پیش‌نمایش و اعمال شود.</string>
+  <string name="theme_import_corrupt">این فایل تم معتبر ناوُرا نیست یا خراب است.</string>
+  <string name="theme_import_unsupported">این تم با ناوُرای جدیدتری ساخته شده. اول اپ را به‌روز کن.</string>
+  <string name="theme_import_too_large">فایل این تم خیلی بزرگ است.</string>
+  <string name="theme_import_invalid_colors">رنگ‌های این تم نامعتبر یا ناخوانا هستند.</string>
+  <string name="theme_exported">تم صادر شد.</string>
+  <string name="theme_deleted">تم حذف شد.</string>
+  <string name="update_install_permission">اجازه‌ی نصب به‌روزرسانی را به ناوُرا بده، بعد دوباره نصب را بزن.</string>
+  <string name="update_available_snackbar">ناوُرای %1$s در تنظیمات ← به‌روزرسانی آماده است.</string>
 </resources>

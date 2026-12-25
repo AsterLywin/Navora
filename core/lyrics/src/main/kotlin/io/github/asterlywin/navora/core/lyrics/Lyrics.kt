@@ -1,9 +1,42 @@
 package io.github.asterlywin.navora.core.lyrics
 
+/** One word of a synced line with its own start time (word-by-word lyrics). */
+data class LyricWord(val timeMs: Long, val text: String)
+
 /**
- * One lyric line. [timeMs] is null for plain (unsynced) lyrics.
+ * One lyric line. [timeMs] is null for plain (unsynced) lyrics. [words]
+ * carries per-word timing when the source has it (enhanced LRC `<mm:ss.xx>`
+ * tags or TTML word spans); empty for line-timed lyrics, where the UI
+ * interpolates word highlighting across the line instead.
  */
-data class LyricLine(val timeMs: Long?, val text: String)
+data class LyricLine(
+    val timeMs: Long?,
+    val text: String,
+    val words: List<LyricWord> = emptyList(),
+) {
+    /**
+     * How many words are already sung at [positionMs]. With real word
+     * timing this is exact; with line timing only, words light up evenly
+     * between this line's start and [nextLineTimeMs] (or the track end).
+     */
+    fun sungWordCount(positionMs: Long, nextLineTimeMs: Long?): Int {
+        val start = timeMs ?: return 0
+        if (positionMs < start) return 0
+        if (words.isNotEmpty()) {
+            var count = 0
+            for (word in words) {
+                if (word.timeMs <= positionMs) count++ else break
+            }
+            return count
+        }
+        val wordCount = text.split(Regex("\\s+")).count { it.isNotEmpty() }
+        if (wordCount == 0) return 0
+        val end = nextLineTimeMs?.takeIf { it > start } ?: return wordCount
+        if (positionMs >= end) return wordCount
+        val fraction = (positionMs - start).toDouble() / (end - start).toDouble()
+        return (fraction * wordCount).toInt().coerceIn(0, wordCount)
+    }
+}
 
 /**
  * Parsed lyrics.
@@ -74,6 +107,8 @@ object LrcParser {
     const val MAX_LINE_CHARS: Int = 5_000
 
     private const val MAX_TIMESTAMPS_PER_LINE: Int = 100
+    private const val MAX_WORDS_PER_LINE: Int = 200
+    private const val MAX_WORD_CHARS: Int = 200
     private const val MAX_RAW_LINE_CHARS: Int = 64_000
 
     // [mm:ss(.ff)] or [hh:mm:ss(.ff)]
@@ -171,7 +206,7 @@ object LrcParser {
             }
         }
 
-        val lyricText = rest.trim().take(MAX_LINE_CHARS)
+        val (lyricText, words) = extractWords(rest.trim(), offsetMs)
 
         when {
             times.isNotEmpty() -> {
@@ -180,7 +215,15 @@ object LrcParser {
                 for (time in times) {
                     if (synced.size + plain.size >= MAX_LINES) break
                     val effective = (time - offsetMs).coerceAtLeast(0L)
-                    synced.add(LyricLine(effective, lyricText))
+                    // Word timing only fits the first timestamp of the line;
+                    // repeated lines keep the words as plain text timing.
+                    synced.add(
+                        LyricLine(
+                            effective,
+                            lyricText,
+                            if (time == times.first()) words else emptyList(),
+                        ),
+                    )
                 }
             }
             lyricText.isEmpty() -> Unit // metadata-only / broken / blank line.
@@ -193,6 +236,52 @@ object LrcParser {
             }
             else -> plain.add(LyricLine(null, lyricText))
         }
+    }
+
+    // Enhanced-LRC word tag: <mm:ss.xx>word
+    private val wordTagRegex = Regex("""<(\d{1,3}:\d{2}(?:[.:]\d{1,3})?)>""")
+
+    /**
+     * Splits enhanced-LRC word tags out of a line: returns the clean text and
+     * the timed words. A line without valid word tags returns its text and
+     * no words. Broken tags stay literal text; word count is capped.
+     */
+    private fun extractWords(
+        rawText: String,
+        offsetMs: Long,
+    ): Pair<String, List<LyricWord>> {
+        if (!rawText.contains('<')) {
+            return rawText.take(MAX_LINE_CHARS) to emptyList()
+        }
+        val matches = wordTagRegex.findAll(rawText).take(MAX_WORDS_PER_LINE + 1).toList()
+        if (matches.isEmpty()) return rawText.take(MAX_LINE_CHARS) to emptyList()
+        val words = ArrayList<LyricWord>()
+        val clean = StringBuilder()
+        var cursor = 0
+        for ((index, match) in matches.withIndex()) {
+            val time = parseTimestamp(match.groupValues[1]) ?: continue
+            // Text before the first tag (untimed lead-in) stays in the line.
+            if (index == 0 && match.range.first > 0) {
+                clean.append(rawText.substring(0, match.range.first).trim()).append(' ')
+            }
+            val wordEnd = matches.getOrNull(index + 1)?.range?.first ?: rawText.length
+            val wordText = rawText.substring(match.range.last + 1, wordEnd).trim()
+            cursor = wordEnd
+            if (wordText.isEmpty()) continue
+            val bounded = wordText.take(MAX_WORD_CHARS)
+            words.add(
+                LyricWord(
+                    (time - offsetMs).coerceAtLeast(0L),
+                    bounded,
+                ),
+            )
+            if (clean.isNotEmpty() && clean.last() != ' ') clean.append(' ')
+            clean.append(bounded)
+            if (words.size >= MAX_WORDS_PER_LINE) break
+        }
+        if (words.isEmpty()) return rawText.take(MAX_LINE_CHARS) to emptyList()
+        words.sortBy { it.timeMs }
+        return clean.toString().trim().take(MAX_LINE_CHARS) to words
     }
 
     /** Parses "mm:ss(.fff)" / "hh:mm:ss(.fff)" content, or null if invalid. */

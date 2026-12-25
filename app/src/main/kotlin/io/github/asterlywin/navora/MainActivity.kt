@@ -91,6 +91,12 @@ import io.github.asterlywin.navora.feature.playlists.PlaylistsScreen
 import io.github.asterlywin.navora.feature.files.FileInfoDialog
 import io.github.asterlywin.navora.feature.files.FilesScreen
 import io.github.asterlywin.navora.feature.settings.SettingsScreen
+import io.github.asterlywin.navora.feature.settings.UpdateUiState
+import io.github.asterlywin.navora.core.settingsschema.FileTheme
+import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
+import io.github.asterlywin.navora.core.settingsschema.ThemeFileCodec
+import io.github.asterlywin.navora.core.settingsschema.ThemeFileError
+import io.github.asterlywin.navora.core.settingsschema.ThemeFileResult
 import io.github.asterlywin.navora.player.service.ServicePlaybackController
 import io.github.asterlywin.navora.sources.local.LocalMusicSource
 import io.github.asterlywin.navora.sources.local.SafLibrary
@@ -138,12 +144,18 @@ class MainActivity : ComponentActivity() {
         pendingVoiceQuery = extractVoiceQuery(intent)
         setContent {
             val settings by container.settingsStore.settings.collectAsStateWithLifecycle()
+            // A corrupt/missing installed theme falls back to the ready
+            // theme; it can never break the app (phase 7 acceptance).
+            val fileTheme = remember(settings.activeFileThemeId) {
+                container.themeStore.get(settings.activeFileThemeId)
+            }
             NavoraTheme(
                 themeMode = settings.themeMode,
                 accent = settings.accent,
                 readyTheme = settings.readyTheme,
                 fontChoice = settings.fontChoice,
                 textScalePercent = settings.textScalePercent,
+                fileTheme = fileTheme,
             ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     NavoraApp(
@@ -212,6 +224,11 @@ class AppContainer(context: Context) {
     val controller = ServicePlaybackController(context)
     val settingsStore = SettingsStore(context)
     val networkStore = NetworkSourceStore(context, CredentialStore(context))
+    // Phase 7: online lyrics, GitHub updates, installed file themes.
+    val httpFetcher = UrlConnectionFetcher(UpdateManager.userAgent(context))
+    val onlineLyrics = OnlineLyricsRepository(context.cacheDir, httpFetcher)
+    val updateManager = UpdateManager(context, httpFetcher, BuildConfig.VERSION_NAME)
+    val themeStore = ThemeStore(context.filesDir)
     val excludedFolders = MutableStateFlow<Set<String>>(emptySet())
 }
 
@@ -238,6 +255,9 @@ private fun NavoraApp(
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     var pendingRestore by remember { mutableStateOf<NavoraBackup?>(null) }
+    var installedThemes by remember { mutableStateOf(container.themeStore.list()) }
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var downloadedUpdate by remember { mutableStateOf<java.io.File?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val configuration = LocalConfiguration.current
     // Landscape phones and tablets get a navigation rail (phase 5 layout).
@@ -423,6 +443,39 @@ private fun NavoraApp(
     fun showMessage(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
     }
+
+    fun checkForUpdate(announce: Boolean) {
+        if (updateState is UpdateUiState.Checking ||
+            updateState is UpdateUiState.Downloading
+        ) {
+            return
+        }
+        updateState = UpdateUiState.Checking
+        scope.launch {
+            updateState = when (val result = container.updateManager.check()) {
+                is UpdateCheckResult.Available -> {
+                    if (announce) {
+                        showMessage(
+                            resources.getString(
+                                R.string.update_available_snackbar,
+                                result.release.versionName,
+                            ),
+                        )
+                    }
+                    UpdateUiState.Available(result.release)
+                }
+                UpdateCheckResult.UpToDate -> UpdateUiState.UpToDate
+                is UpdateCheckResult.Failed -> UpdateUiState.Failed(
+                    updateErrorMessageRes(result.error),
+                )
+            }
+        }
+    }
+
+    // Opt-in update check at start (phase 7); silent unless one is available.
+    LaunchedEffect(settings.updateCheckOnStart) {
+        if (settings.updateCheckOnStart) checkForUpdate(announce = true)
+    }
     val backupCreateLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -526,6 +579,66 @@ private fun NavoraApp(
                     ),
                 )
             }
+        }
+    }
+
+    // Phase 7 theme file flows: import validates before installing;
+    // export writes the chosen installed theme or the current ready look.
+    var themeExportTarget by remember { mutableStateOf<FileTheme?>(null) }
+    val themeImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val text = readCappedText(context, uri, ThemeFileCodec.MAX_BYTES)
+                if (text == null) {
+                    ThemeFileResult.Failed(ThemeFileError.CORRUPT)
+                } else {
+                    container.themeStore.install(text)
+                }
+            }
+            when (result) {
+                is ThemeFileResult.Ok -> {
+                    installedThemes = container.themeStore.list()
+                    showMessage(
+                        resources.getString(R.string.theme_imported, result.theme.name),
+                    )
+                }
+                is ThemeFileResult.Failed -> showMessage(
+                    resources.getString(
+                        when (result.error) {
+                            ThemeFileError.CORRUPT -> R.string.theme_import_corrupt
+                            ThemeFileError.UNSUPPORTED_VERSION ->
+                                R.string.theme_import_unsupported
+                            ThemeFileError.TOO_LARGE -> R.string.theme_import_too_large
+                            ThemeFileError.INVALID_COLORS ->
+                                R.string.theme_import_invalid_colors
+                        },
+                    ),
+                )
+            }
+        }
+    }
+    val themeExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val theme = themeExportTarget
+        themeExportTarget = null
+        if (uri == null || theme == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(ThemeFileCodec.encode(theme).encodeToByteArray())
+                    } ?: error("No output stream")
+                }
+            }
+            showMessage(
+                resources.getString(
+                    if (result.isSuccess) R.string.theme_exported else R.string.backup_failed,
+                ),
+            )
         }
     }
 
@@ -705,6 +818,14 @@ private fun NavoraApp(
                     },
                     showLyrics = settings.showLyrics,
                     onOpenFileInfo = { infoTrack = it },
+                    onlineLyricsFetcher = { track ->
+                        container.onlineLyrics.fetch(track)
+                    },
+                    onlineLyricsAccept = { track, candidate ->
+                        container.onlineLyrics.accept(track, candidate)
+                    },
+                    onlineLyricsAuto = settings.onlineLyricsAuto,
+                    wordByWordLyrics = settings.wordByWordLyrics,
                 )
                 Destination.SOUND -> DspScreen(
                     settings = settings,
@@ -738,6 +859,84 @@ private fun NavoraApp(
                             settingsImportLauncher.launch(
                                 arrayOf("application/json", "text/plain", "*/*"),
                             )
+                        },
+                        installedThemes = installedThemes,
+                        onImportTheme = {
+                            themeImportLauncher.launch(
+                                arrayOf("application/json", "text/plain", "*/*"),
+                            )
+                        },
+                        onExportTheme = { theme ->
+                            val target = theme ?: currentLookAsFileTheme(settings)
+                            themeExportTarget = target
+                            themeExportLauncher.launch(
+                                "navora-theme-${target.id}.json",
+                            )
+                        },
+                        onDeleteTheme = { theme ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    container.themeStore.delete(theme.id)
+                                }
+                                installedThemes = container.themeStore.list()
+                                if (settings.activeFileThemeId == theme.id) {
+                                    container.settingsStore.update {
+                                        it.copy(activeFileThemeId = null)
+                                    }
+                                }
+                                showMessage(
+                                    resources.getString(R.string.theme_deleted),
+                                )
+                            }
+                        },
+                        updateState = updateState,
+                        onCheckUpdate = { checkForUpdate(announce = false) },
+                        onDownloadUpdate = { release ->
+                            updateState = UpdateUiState.Downloading
+                            scope.launch {
+                                when (
+                                    val result =
+                                        container.updateManager.download(release)
+                                ) {
+                                    is UpdateDownloadResult.Ready -> {
+                                        downloadedUpdate = result.file
+                                        updateState = UpdateUiState.Ready(release)
+                                    }
+                                    is UpdateDownloadResult.Failed ->
+                                        updateState = UpdateUiState.Failed(
+                                            updateErrorMessageRes(result.error),
+                                        )
+                                }
+                            }
+                        },
+                        onInstallUpdate = {
+                            val file = downloadedUpdate
+                            if (file != null) {
+                                if (container.updateManager.canInstallPackages()) {
+                                    runCatching {
+                                        context.startActivity(
+                                            container.updateManager.installIntent(file),
+                                        )
+                                    }.onFailure {
+                                        Log.e("NavoraApp", "Installer launch failed", it)
+                                    }
+                                } else {
+                                    showMessage(
+                                        resources.getString(
+                                            R.string.update_install_permission,
+                                        ),
+                                    )
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                android.provider.Settings
+                                                    .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                Uri.parse("package:" + context.packageName),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
                         },
                     )
                 }
@@ -1040,3 +1239,94 @@ private fun readBackupText(context: Context, uri: Uri): String? = runCatching {
         output.toByteArray().decodeToString()
     }
 }.getOrNull()
+
+/** Maps an update failure to its fa/en settings string. */
+private fun updateErrorMessageRes(error: UpdateError): Int = when (error) {
+    UpdateError.OFFLINE ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_offline
+    UpdateError.SERVER ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_server
+    UpdateError.BAD_RESPONSE ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_bad
+    UpdateError.DOWNLOAD_FAILED ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_download
+    UpdateError.DIGEST_MISMATCH ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_digest
+    UpdateError.SIGNATURE_MISMATCH ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_signature
+    UpdateError.NOT_NEWER ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_not_newer
+}
+
+/** The current ready-theme look as an exportable file theme. */
+private fun currentLookAsFileTheme(
+    settings: io.github.asterlywin.navora.core.settingsschema.NavoraSettings,
+): FileTheme {
+    val dark = settings.readyTheme != ReadyTheme.PORCELAIN &&
+        settings.themeMode != io.github.asterlywin.navora.core.settingsschema.ThemeMode.LIGHT
+    return when (settings.readyTheme) {
+        ReadyTheme.MIDNIGHT -> FileTheme(
+            name = "Midnight", author = "Navora", dark = true,
+            background = 0xFF060A14, card = 0xFF0D1524, border = 0xFF24334D,
+            text = 0xFFEDF2FA, textSecondary = 0xFF93A5C4,
+            accent = settings.accent.argb, live = 0xFFE11D2E,
+            font = settings.fontChoice, textScalePercent = settings.textScalePercent,
+        )
+        ReadyTheme.CRIMSON -> FileTheme(
+            name = "Crimson", author = "Navora", dark = true,
+            background = 0xFF0D0507, card = 0xFF1A0B0F, border = 0xFF3D1A22,
+            text = 0xFFF7ECEE, textSecondary = 0xFFB98E97,
+            accent = settings.accent.argb, live = 0xFFE11D2E,
+            font = settings.fontChoice, textScalePercent = settings.textScalePercent,
+        )
+        ReadyTheme.GRAPHITE -> FileTheme(
+            name = "Graphite", author = "Navora", dark = true,
+            background = 0xFF101112, card = 0xFF1B1C1E, border = 0xFF34363A,
+            text = 0xFFF0F0F0, textSecondary = 0xFFA3A6AB,
+            accent = settings.accent.argb, live = 0xFFE11D2E,
+            font = settings.fontChoice, textScalePercent = settings.textScalePercent,
+        )
+        ReadyTheme.PORCELAIN -> FileTheme(
+            name = "Porcelain", author = "Navora", dark = false,
+            background = 0xFFF2F3F5, card = 0xFFFFFFFF, border = 0xFFC9CED6,
+            text = 0xFF0B0C0E, textSecondary = 0xFF4C545E,
+            accent = settings.accent.argb, live = 0xFFE11D2E,
+            font = settings.fontChoice, textScalePercent = settings.textScalePercent,
+        )
+        ReadyTheme.SHADOW_MASK -> if (dark) {
+            FileTheme(
+                name = "Shadow Mask", author = "Navora", dark = true,
+                background = 0xFF050607, card = 0xFF101214, border = 0xFF2A2E33,
+                text = 0xFFF2F3F5, textSecondary = 0xFF9AA3AD,
+                accent = settings.accent.argb, live = 0xFFE11D2E,
+                font = settings.fontChoice,
+                textScalePercent = settings.textScalePercent,
+            )
+        } else {
+            FileTheme(
+                name = "Shadow Mask Light", author = "Navora", dark = false,
+                background = 0xFFF2F3F5, card = 0xFFFFFFFF, border = 0xFFC9CED6,
+                text = 0xFF0B0C0E, textSecondary = 0xFF4C545E,
+                accent = settings.accent.argb, live = 0xFFE11D2E,
+                font = settings.fontChoice,
+                textScalePercent = settings.textScalePercent,
+            )
+        }
+    }
+}
+
+/** Reads a small text file with a hard cap; oversized/unreadable = null. */
+private fun readCappedText(context: Context, uri: Uri, maxBytes: Int): String? =
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(32 * 1024)
+            val output = java.io.ByteArrayOutputStream()
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                if (output.size() > maxBytes) return@runCatching null
+            }
+            output.toByteArray().decodeToString()
+        }
+    }.getOrNull()

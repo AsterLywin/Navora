@@ -33,4 +33,14 @@
   <string name="lyrics_empty">متنی داخل این فایل یا کنارش نیست.</string>
   <string name="nowplaying_file_info">اطلاعات فایل</string>
   <string name="nowplaying_reconnecting">در حال اتصال مجدد…</string>
+  <string name="lyrics_online_fetch">گرفتن متن آنلاین</string>
+  <string name="lyrics_online_hint">از LRCLIB، با تطبیق عنوان و هنرمند و مدت. تطبیق اشتباه رد می‌شود؛ خودت هم می‌توانی دستی انتخاب کنی.</string>
+  <string name="lyrics_online_loading">در حال گرفتن متن…</string>
+  <string name="lyrics_online_source">متن آنلاین از LRCLIB · %1$s — %2$s</string>
+  <string name="lyrics_online_choose">تطبیق دقیق پیدا نشد. درستش را انتخاب کن:</string>
+  <string name="lyrics_online_offline">اتصال نیست. اینترنت را چک کن و دوباره تلاش کن.</string>
+  <string name="lyrics_online_not_found">متن هماهنگی آنلاین پیدا نشد.</string>
+  <string name="lyrics_online_rate_limited">درخواست‌ها زیاد شده. یک دقیقه صبر کن و دوباره تلاش کن.</string>
+  <string name="lyrics_online_server">سرویس متن الان در دسترس نیست.</string>
+  <string name="lyrics_online_bad">سرویس متن پاسخ خوانایی نفرستاد.</string>
 </resources>

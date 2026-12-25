@@ -33,4 +33,14 @@
   <string name="lyrics_empty">No lyrics in this file or next to it.</string>
   <string name="nowplaying_file_info">File info</string>
   <string name="nowplaying_reconnecting">Reconnecting…</string>
+  <string name="lyrics_online_fetch">Fetch online lyrics</string>
+  <string name="lyrics_online_hint">From LRCLIB, matched by title, artist and duration. Wrong matches are refused; you can pick by hand.</string>
+  <string name="lyrics_online_loading">Fetching lyrics…</string>
+  <string name="lyrics_online_source">Online lyrics from LRCLIB · %1$s — %2$s</string>
+  <string name="lyrics_online_choose">No exact match. Pick the right one:</string>
+  <string name="lyrics_online_offline">No connection. Check the internet and try again.</string>
+  <string name="lyrics_online_not_found">No matching lyrics found online.</string>
+  <string name="lyrics_online_rate_limited">Too many requests. Wait a minute and try again.</string>
+  <string name="lyrics_online_server">The lyrics service is unavailable right now.</string>
+  <string name="lyrics_online_bad">The lyrics service sent an unreadable answer.</string>
 </resources>

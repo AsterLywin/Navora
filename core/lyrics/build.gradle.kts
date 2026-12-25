@@ -14,5 +14,6 @@ java {
 }
 
 dependencies {
+    api(project(":core:json"))
     testImplementation(libs.junit)
 }

@@ -17,6 +17,7 @@ rootProject.name = "Navora"
 include(":app")
 // Shared Kotlin core (no Android dependency) — the future Windows version reuses these.
 include(":core:model")
+include(":core:json")
 include(":core:domain")
 include(":core:dsp-math")
 include(":core:playlist-format")

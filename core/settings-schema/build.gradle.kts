@@ -16,6 +16,7 @@ java {
 dependencies {
     api(project(":core:dsp-math"))
     api(project(":core:model"))
+    api(project(":core:json"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

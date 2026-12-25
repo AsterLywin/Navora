@@ -20,6 +20,9 @@ Parts of Navora are adapted from Podium, a GPL-3.0 music player by GHOSTxASR
 - The playback contract/implementation split and the music-source abstraction
   follow Podium's player/api and sources/api architecture.
 - M3U EXTINF conventions follow Podium's core/transfer module.
+- Online-lyrics matching (core/lyrics LyricsMatcher: normalized
+  title/artist/album + duration, doubtful results rejected) follows the
+  approach of Podium's core/lyrics LRCLIB integration; the code is Navora's.
 
 Adapted files carry a credit in their header comments.
 
@@ -33,3 +36,9 @@ Libraries
   (https://github.com/hierynomus/smbj), with its asn-one and mbassador
   dependencies; Bouncy Castle provider — MIT-style Bouncy Castle licence
 - OkHttp (WebDAV/radio HTTP, phase 6) — Apache-2.0 (Square)
+
+Online services
+---------------
+- LRCLIB (https://lrclib.net) provides online lyrics when the user enables
+  it or taps fetch; requests are paced and results cached locally.
+- GitHub Releases of AsterLywin/Navora provide update checks/downloads.
