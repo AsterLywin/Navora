@@ -123,4 +123,5 @@
   <string name="update_failed_digest">The downloaded file does not match GitHub. It was not installed.</string>
   <string name="update_failed_signature">The downloaded file is not signed like Navora. It was not installed.</string>
   <string name="update_failed_not_newer">The downloaded file is not newer than this version.</string>
+  <string name="settings_about_formats">Formats: MP3, M4A/AAC, OGG/Opus, FLAC and WAV play here. APE, DSD, WavPack, TTA, MPC and tracker files need a native decoder and are not played yet — declared, not faked. ALAC has no bundled decoder; it may play only if this device itself has an ALAC codec.</string>
 </resources>

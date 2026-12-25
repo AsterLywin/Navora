@@ -25,6 +25,7 @@ include(":core:lyrics")
 include(":core:settings-schema")
 include(":player:api")
 include(":sources:api")
+include(":desktop")
 // Android layer.
 include(":core:database")
 include(":core:media")

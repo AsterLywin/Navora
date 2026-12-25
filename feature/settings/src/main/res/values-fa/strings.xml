@@ -123,4 +123,5 @@
   <string name="update_failed_digest">فایل دانلودشده با گیت‌هاب نمی‌خواند. نصب نشد.</string>
   <string name="update_failed_signature">فایل دانلودشده مثل ناوُرا امضا نشده. نصب نشد.</string>
   <string name="update_failed_not_newer">فایل دانلودشده از این نسخه جدیدتر نیست.</string>
+  <string name="settings_about_formats">فرمت‌ها: MP3 و M4A/AAC و OGG/Opus و FLAC و WAV این‌جا پخش می‌شوند. فایل‌های APE و DSD و WavPack و TTA و MPC و tracker دیکودر نیتیو می‌خواهند و فعلاً پخش نمی‌شوند — شفاف اعلام شده‌اند، نه تظاهر به پخش. ALAC دیکودر همراه ندارد؛ فقط اگر خود این دستگاه کدک ALAC داشته باشد شاید پخش شود.</string>
 </resources>

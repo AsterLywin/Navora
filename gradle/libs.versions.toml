@@ -60,6 +60,8 @@ androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "a
 smbj = { module = "com.hierynomus:smbj", version.ref = "smbj" }
 # HTTP client for WebDAV/radio (Apache-2.0); HttpURLConnection cannot send PROPFIND.
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+# Pure-Java MP3 decoder for the desktop version (LGPL-2.1).
+jlayer = { module = "javazoom:jlayer", version = "1.0.1" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

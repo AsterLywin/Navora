@@ -36,6 +36,10 @@ Libraries
   (https://github.com/hierynomus/smbj), with its asn-one and mbassador
   dependencies; Bouncy Castle provider — MIT-style Bouncy Castle licence
 - OkHttp (WebDAV/radio HTTP, phase 6) — Apache-2.0 (Square)
+- JLayer (pure-Java MP3 decoder, desktop version phase 8) — LGPL-2.1
+  (JavaZoom, https://www.javazoom.net/javalayer/); used as an unmodified
+  library, its source is available from the project and Maven Central
+  (javazoom:jlayer:1.0.1)
 
 Online services
 ---------------

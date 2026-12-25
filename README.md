@@ -12,7 +12,7 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 7 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Phase 8 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
 
 - Library from MediaStore: songs / albums / artists / genres / years / folders /
   favorites, full-text search, eight sort orders with direction, folder
@@ -73,10 +73,19 @@ Phase 7 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadm
   strict validation and preview before applying, export the current look,
   delete; a corrupt theme file is refused and falls back to the ready theme
 
-Coming in phase 8: a Windows version on the shared Kotlin core.
+Windows/desktop version on the shared Kotlin core (phase 8): a light pure-JVM
+app (Swing + Java Sound + JLayer MP3 — no native code, no GPU/AVX needed, made
+for an old Core 2 Duo PC) with folder library scan, queue, playlists, and the
+same settings/backup/theme/m3u/xspf formats as Android, in Persian (RTL) and
+English. See [docs/WINDOWS-fa.md](docs/WINDOWS-fa.md). Desktop plays MP3, WAV
+and AIFF; M4A/AAC, OGG/Opus and FLAC are Android-only for now and are refused
+explicitly on desktop.
 
-Honest boundary: exotic formats that need a native engine (APE, DSD, WavPack, TTA,
-MPC, tracker formats) are not played yet; that decision is scheduled in phase 8.
+Honest boundary (phase 8 decision): exotic formats that need a native engine
+(APE, DSD, WavPack, TTA, MPC, tracker formats) are not played on Android or
+desktop; they are declared unsupported in the app instead of faked. ALAC has
+no bundled decoder either — verified in code: on Android it may play only if
+the device itself ships an ALAC codec, on desktop it is unsupported.
 
 ## Architecture
 
@@ -95,7 +104,7 @@ Parts of the DSP and queue design are adapted from
 JDK 21 and the Android SDK (compileSdk 37, preview channel) are required:
 
 ```
-./gradlew :core:domain:test :core:dsp-math:test :core:playlist-format:test :core:settings-schema:test :player:api:test testDebugUnitTest lintDebug
+./gradlew :core:domain:test :core:dsp-math:test :core:playlist-format:test :core:settings-schema:test :player:api:test :desktop:test testDebugUnitTest lintDebug
 ```
 
 ## License
@@ -116,7 +125,7 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۷ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+فاز ۸ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
 
 - کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
   جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
@@ -173,10 +182,19 @@ GPL-3.0 — see [LICENSE](LICENSE).
   سخت‌گیرانه و پیش‌نمایش قبل از اعمال، صادر کردن ظاهر فعلی، حذف؛ فایل تم
   خراب رد می‌شود و به تم آماده برمی‌گردد
 
-فاز ۸: نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
+نسخه‌ی ویندوز/دسکتاپ روی هسته‌ی مشترک Kotlin (فاز ۸): اپ سبک JVM خالص
+(Swing + Java Sound + دیکودر MP3 جی‌لایر — بدون کد نیتیو و بدون نیاز به
+GPU/AVX، ساخته‌شده برای PC قدیمی Core 2 Duo) با اسکن پوشه، صف پخش،
+پلی‌لیست و همان قالب‌های تنظیمات/بکاپ/تم/m3u/xspf اندروید، فارسی (RTL) و
+انگلیسی. جزئیات در [docs/WINDOWS-fa.md](docs/WINDOWS-fa.md). دسکتاپ MP3 و
+WAV و AIFF پخش می‌کند؛ M4A/AAC و OGG/Opus و FLAC فعلاً فقط اندرویدند و در
+دسکتاپ صریح رد می‌شوند.
 
-مرز صادقانه: فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و DSD و WavPack و TTA
-و MPC و trackerها) فعلاً پخش نمی‌شوند؛ تصمیمشان در فاز ۸ است.
+مرز صادقانه (تصمیم فاز ۸): فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و
+DSD و WavPack و TTA و MPC و trackerها) نه در اندروید پخش می‌شوند نه در
+دسکتاپ؛ داخل اپ شفاف «پشتیبانی نمی‌شود» اعلام شده‌اند، نه تظاهر به پخش.
+ALAC هم دیکودر همراه ندارد — در کد بررسی شد: در اندروید فقط اگر خود دستگاه
+کدک ALAC داشته باشد شاید پخش شود، در دسکتاپ پشتیبانی نمی‌شود.
 
 ### لایسنس
 
