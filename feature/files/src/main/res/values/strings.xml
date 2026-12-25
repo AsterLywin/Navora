@@ -51,4 +51,46 @@
   <string name="file_editable">Tag editing</string>
   <string name="file_editable_yes">Supported</string>
   <string name="file_editable_no">Not supported for this format</string>
+  <string name="sources_tab_files">Files</string>
+  <string name="sources_tab_radio">Radio</string>
+  <string name="sources_tab_network">Network</string>
+  <string name="radio_add_station">Add station</string>
+  <string name="radio_import_playlist">Import from playlist URL</string>
+  <string name="radio_empty">No radio station yet. Add a stream URL or import an m3u/pls playlist.</string>
+  <string name="radio_station_name">Station name</string>
+  <string name="radio_station_url">Stream URL (http/https)</string>
+  <string name="radio_invalid_url">That is not a valid http/https stream URL.</string>
+  <string name="radio_playlist_url">Playlist URL (m3u/pls)</string>
+  <string name="radio_import_done">%1$d stations added.</string>
+  <string name="radio_import_empty">No station found in that playlist.</string>
+  <string name="radio_delete_station">Delete station</string>
+  <string name="network_add_source">Add network source</string>
+  <string name="network_empty">No network source yet. Add an SMB, WebDAV or FTP server to browse and play its music.</string>
+  <string name="network_source_name">Name</string>
+  <string name="network_host">Host / IP</string>
+  <string name="network_port">Port</string>
+  <string name="network_username">Username (empty = guest)</string>
+  <string name="network_password">Password</string>
+  <string name="network_password_keep">Password (empty = keep saved)</string>
+  <string name="network_base_path">Base folder</string>
+  <string name="network_base_path_smb_hint">For SMB this starts with the share name, e.g. Music or Music/Rock</string>
+  <string name="network_use_tls">Secure connection (TLS)</string>
+  <string name="network_test">Test connection</string>
+  <string name="network_test_ok">Connection OK.</string>
+  <string name="network_save">Save</string>
+  <string name="network_cancel">Cancel</string>
+  <string name="network_edit_source">Edit source</string>
+  <string name="network_delete_source">Delete source</string>
+  <string name="network_invalid_source">Check the host and port.</string>
+  <string name="network_scan_library">Scan folder into library</string>
+  <string name="network_scan_done">%1$d tracks added to the library.</string>
+  <string name="network_credentials_note">The password is stored encrypted in the Android Keystore and is never included in backups.</string>
+  <string name="network_error_auth">Login failed. Check the username and password.</string>
+  <string name="network_error_timeout">The server did not answer in time.</string>
+  <string name="network_error_unreachable">The server could not be reached. Check the host, port and network.</string>
+  <string name="network_error_not_found">That folder or file was not found on the server.</string>
+  <string name="network_error_tls">The secure connection failed. Check the TLS setting and the server certificate.</string>
+  <string name="network_error_protocol">The server answered in a way Navora does not understand.</string>
+  <string name="network_error_invalid">Check the source settings.</string>
+  <string name="network_error_unknown">The network operation failed.</string>
 </resources>

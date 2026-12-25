@@ -12,7 +12,7 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 5 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Phase 6 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
 
 - Library from MediaStore: songs / albums / artists / genres / years / folders /
   favorites, full-text search, eight sort orders with direction, folder
@@ -54,8 +54,16 @@ Phase 5 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadm
   playlists, favorites, ratings, statistics, bookmarks) with validation and
   confirmation before anything is replaced, plus settings export/import
 
-Coming in later phases: radio and network sources (SMB/WebDAV/FTP), online
-lyrics, installable themes, and a Windows version on the shared Kotlin core.
+- Internet radio: stations by stream URL, m3u/pls playlist import, live ICY
+  titles, configurable buffer and bounded auto-reconnect with backoff
+- Network sources: browse and play from SMB, WebDAV and FTP/FTPS servers like
+  a local folder, scan a network folder into the library; server passwords
+  are stored encrypted in the Android Keystore and never enter backups
+  (SMB share enumeration is not available — the share name is part of the
+  source's base folder)
+
+Coming in later phases: online lyrics, installable themes, and a Windows
+version on the shared Kotlin core.
 
 Honest boundary: exotic formats that need a native engine (APE, DSD, WavPack, TTA,
 MPC, tracker formats) are not played yet; that decision is scheduled in phase 8.
@@ -98,7 +106,7 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۵ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+فاز ۶ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
 
 - کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
   جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
@@ -137,8 +145,14 @@ GPL-3.0 — see [LICENSE](LICENSE).
   پلی‌لیست‌ها، علاقه‌مندی‌ها، امتیازها، آمار و بوک‌مارک‌ها) با اعتبارسنجی و
   تأیید قبل از جایگزینی، به‌همراه صادر/وارد تنظیمات
 
-فازهای بعد: رادیو و منابع شبکه، متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز
-روی هسته‌ی مشترک Kotlin.
+- رادیوی اینترنتی: ایستگاه با آدرس استریم، وارد کردن پلی‌لیست m3u/pls، عنوان
+  زنده‌ی ICY، بافر قابل تنظیم و اتصال مجدد خودکار محدود با backoff
+- منابع شبکه: مرور و پخش از سرورهای SMB و WebDAV و FTP/FTPS مثل پوشه‌ی محلی،
+  اسکن پوشه‌ی شبکه در کتابخانه؛ رمز سرورها رمزنگاری‌شده در Keystore اندروید
+  ذخیره می‌شود و هرگز در بکاپ نمی‌آید (فهرست‌کردن اشتراک‌های SMB ممکن نیست —
+  نام اشتراک بخشی از پوشه‌ی پایه‌ی منبع است)
+
+فازهای بعد: متن آنلاین، تم قابل نصب، و نسخه‌ی ویندوز روی هسته‌ی مشترک Kotlin.
 
 مرز صادقانه: فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و DSD و WavPack و TTA
 و MPC و trackerها) فعلاً پخش نمی‌شوند؛ تصمیمشان در فاز ۸ است.

@@ -94,6 +94,8 @@ import io.github.asterlywin.navora.feature.settings.SettingsScreen
 import io.github.asterlywin.navora.player.service.ServicePlaybackController
 import io.github.asterlywin.navora.sources.local.LocalMusicSource
 import io.github.asterlywin.navora.sources.local.SafLibrary
+import io.github.asterlywin.navora.sources.network.CredentialStore
+import io.github.asterlywin.navora.sources.network.NetworkSourceStore
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -209,6 +211,7 @@ class AppContainer(context: Context) {
     val lyricsLoader = LyricsLoader(context.contentResolver, tagEditor)
     val controller = ServicePlaybackController(context)
     val settingsStore = SettingsStore(context)
+    val networkStore = NetworkSourceStore(context, CredentialStore(context))
     val excludedFolders = MutableStateFlow<Set<String>>(emptySet())
 }
 
@@ -680,6 +683,8 @@ private fun NavoraApp(
                         }
                     },
                     onScanRoot = { root -> scanSafRoot(root) },
+                    networkStore = container.networkStore,
+                    networkTimeoutMs = settings.networkTimeoutSeconds * 1000,
                 )
                 Destination.NOW_PLAYING -> NowPlayingScreen(
                     controller = container.controller,

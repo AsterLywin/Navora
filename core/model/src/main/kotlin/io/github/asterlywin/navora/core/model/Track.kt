@@ -5,7 +5,10 @@ enum class TrackSource {
     MEDIASTORE,
     EXTERNAL,
     SAF,
-    // Later phases: NETWORK, RADIO.
+    /** SMB/WebDAV/FTP file; [Track.uri] is a navora-net:// locator, never a credential. */
+    NETWORK,
+    /** Internet radio / stream URL. */
+    RADIO,
 }
 
 /** Every library sort order in the phase 2 (AIMP-breadth) set. */

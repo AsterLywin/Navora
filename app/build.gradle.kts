@@ -64,6 +64,7 @@ dependencies {
     implementation(project(":player:service"))
     implementation(project(":sources:api"))
     implementation(project(":sources:local"))
+    implementation(project(":sources:network"))
     implementation(project(":feature:library"))
     implementation(project(":feature:nowplaying"))
     implementation(project(":feature:playlists"))

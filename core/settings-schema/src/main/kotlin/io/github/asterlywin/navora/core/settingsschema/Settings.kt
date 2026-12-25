@@ -103,6 +103,17 @@ data class NavoraSettings(
     val headsetDoublePressNext: Boolean = true,
     /** Fast-forward / rewind step for extended control commands, seconds. */
     val seekStepSeconds: Int = 15,
+    // Phase 6: radio and network sources. Server credentials are NOT here:
+    // they live only in the Android Keystore-backed credential store and are
+    // never part of settings or backup.
+    /** Stream buffer target in seconds (radio/URL/network playback). */
+    val streamBufferSeconds: Int = 15,
+    /** Reconnect automatically when a stream drops. */
+    val streamReconnect: Boolean = true,
+    /** Reconnect attempts before giving up, 0..10 (backoff between tries). */
+    val streamReconnectAttempts: Int = 5,
+    /** Connect/read timeout for network sources, seconds. */
+    val networkTimeoutSeconds: Int = 15,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -197,6 +208,10 @@ data class NavoraSettings(
         put(KEY_PAUSE_BLUETOOTH, pauseOnBluetoothDisconnect.toString())
         put(KEY_HEADSET_DOUBLE_NEXT, headsetDoublePressNext.toString())
         put(KEY_SEEK_STEP, seekStepSeconds.toString())
+        put(KEY_STREAM_BUFFER, streamBufferSeconds.toString())
+        put(KEY_STREAM_RECONNECT, streamReconnect.toString())
+        put(KEY_STREAM_RECONNECT_ATTEMPTS, streamReconnectAttempts.toString())
+        put(KEY_NETWORK_TIMEOUT, networkTimeoutSeconds.toString())
     }
 
     companion object {
@@ -245,6 +260,10 @@ data class NavoraSettings(
         const val KEY_PAUSE_BLUETOOTH = "pause_on_bluetooth_disconnect"
         const val KEY_HEADSET_DOUBLE_NEXT = "headset_double_press_next"
         const val KEY_SEEK_STEP = "seek_step_seconds"
+        const val KEY_STREAM_BUFFER = "stream_buffer_seconds"
+        const val KEY_STREAM_RECONNECT = "stream_reconnect"
+        const val KEY_STREAM_RECONNECT_ATTEMPTS = "stream_reconnect_attempts"
+        const val KEY_NETWORK_TIMEOUT = "network_timeout_seconds"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -358,6 +377,14 @@ data class NavoraSettings(
                     ?: defaults.headsetDoublePressNext,
                 seekStepSeconds = (map[KEY_SEEK_STEP]?.toIntOrNull()
                     ?: defaults.seekStepSeconds).coerceIn(5, 60),
+                streamBufferSeconds = (map[KEY_STREAM_BUFFER]?.toIntOrNull()
+                    ?: defaults.streamBufferSeconds).coerceIn(2, 120),
+                streamReconnect = map[KEY_STREAM_RECONNECT]?.toBooleanStrictOrNull()
+                    ?: defaults.streamReconnect,
+                streamReconnectAttempts = (map[KEY_STREAM_RECONNECT_ATTEMPTS]?.toIntOrNull()
+                    ?: defaults.streamReconnectAttempts).coerceIn(0, 10),
+                networkTimeoutSeconds = (map[KEY_NETWORK_TIMEOUT]?.toIntOrNull()
+                    ?: defaults.networkTimeoutSeconds).coerceIn(3, 60),
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

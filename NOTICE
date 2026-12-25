@@ -29,3 +29,7 @@ Libraries
 - Kotlin and kotlinx.coroutines — Apache-2.0 (JetBrains)
 - Coil — Apache-2.0
 - Material Symbols / Material Icons — Apache-2.0 (Google)
+- SMBJ (SMB2 client, phase 6 network sources) — Apache-2.0
+  (https://github.com/hierynomus/smbj), with its asn-one and mbassador
+  dependencies; Bouncy Castle provider — MIT-style Bouncy Castle licence
+- OkHttp (WebDAV/radio HTTP, phase 6) — Apache-2.0 (Square)

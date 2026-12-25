@@ -149,6 +149,25 @@ fun NowPlayingScreen(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
+        // Live radio title (ICY) and reconnect state, phase 6.
+        state.streamTitle?.takeIf { it.isNotBlank() }?.let { liveTitle ->
+            Text(
+                text = liveTitle,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (state.reconnecting) {
+            Text(
+                text = stringResource(R.string.nowplaying_reconnecting),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+            )
+        }
         val subtitle = listOf(track.artistDisplay, track.album)
             .filter { it.isNotBlank() }.joinToString(" • ")
         if (subtitle.isNotEmpty()) {

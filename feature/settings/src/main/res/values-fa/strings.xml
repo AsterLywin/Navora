@@ -74,4 +74,14 @@
   <string name="backup_restore_desc">جایگزینی پلی‌لیست‌ها و بوک‌مارک‌ها از فایل بکاپ، بعد از تأیید</string>
   <string name="settings_export">صادر کردن تنظیمات</string>
   <string name="settings_import">وارد کردن تنظیمات</string>
+  <string name="settings_section_network">رادیو و شبکه</string>
+  <string name="settings_stream_buffer">بافر استریم</string>
+  <string name="settings_stream_buffer_value">%1$d ثانیه</string>
+  <string name="settings_stream_buffer_desc">چقدر از استریم رادیو/شبکه بافر شود. از شروع بعدی پخش اعمال می‌شود.</string>
+  <string name="settings_stream_reconnect">اتصال مجدد استریم قطع‌شده</string>
+  <string name="settings_stream_reconnect_desc">وقتی استریم رادیو یا شبکه قطع شد، خودکار دوباره تلاش کن.</string>
+  <string name="settings_stream_attempts">تعداد تلاش اتصال مجدد</string>
+  <string name="settings_stream_attempts_value">%1$d بار</string>
+  <string name="settings_network_timeout">مهلت شبکه</string>
+  <string name="settings_network_timeout_value">%1$d ثانیه</string>
 </resources>

@@ -45,6 +45,7 @@ dependencies {
     implementation(project(":core:lyrics"))
     implementation(project(":player:api"))
     implementation(project(":sources:local"))
+    implementation(project(":sources:network"))
     implementation(project(":core:ui"))
     implementation(project(":core:database"))
     implementation(platform(libs.androidx.compose.bom))

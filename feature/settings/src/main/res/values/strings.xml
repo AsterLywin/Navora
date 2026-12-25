@@ -74,4 +74,14 @@
   <string name="backup_restore_desc">Replace playlists and bookmarks from a backup file, after confirmation</string>
   <string name="settings_export">Export settings</string>
   <string name="settings_import">Import settings</string>
+  <string name="settings_section_network">Radio &amp; network</string>
+  <string name="settings_stream_buffer">Stream buffer</string>
+  <string name="settings_stream_buffer_value">%1$d seconds</string>
+  <string name="settings_stream_buffer_desc">How much of a radio/network stream to buffer. Applies when playback restarts.</string>
+  <string name="settings_stream_reconnect">Reconnect dropped streams</string>
+  <string name="settings_stream_reconnect_desc">When a radio or network stream drops, try again automatically.</string>
+  <string name="settings_stream_attempts">Reconnect attempts</string>
+  <string name="settings_stream_attempts_value">%1$d tries</string>
+  <string name="settings_network_timeout">Network timeout</string>
+  <string name="settings_network_timeout_value">%1$d seconds</string>
 </resources>

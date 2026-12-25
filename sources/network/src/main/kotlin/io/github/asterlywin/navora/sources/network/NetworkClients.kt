@@ -1,0 +1,460 @@
+package io.github.asterlywin.navora.sources.network
+
+import java.io.IOException
+import java.io.InputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import java.util.concurrent.TimeUnit
+import okhttp3.Credentials
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+
+/** An opened network file stream; closing it closes the underlying session. */
+class OpenedStream(
+    val stream: InputStream,
+    /** Total file length in bytes, -1 when the server does not say. */
+    val length: Long,
+    /** False when the server ignored the requested offset (HTTP 200). */
+    val offsetHonoured: Boolean = true,
+    private val onClose: () -> Unit = {},
+) : java.io.Closeable {
+    override fun close() {
+        runCatching { stream.close() }
+        runCatching { onClose() }
+    }
+}
+
+/**
+ * One network source connection. [list] is suspending (IO dispatcher);
+ * [openStream] blocks and is called from the player's loader thread.
+ * Implementations map every failure to [NetworkException] kinds so the UI
+ * can show fa/en text instead of crashing.
+ */
+interface NetworkClient {
+    val config: NetworkSourceConfig
+
+    /** Lists [path] relative to the source base path ("" = base). */
+    suspend fun list(path: String): Result<List<NetworkEntry>>
+
+    suspend fun test(): Result<Unit> = list("").map { }
+
+    /** Opens [path] (source-relative) at [offset] for streaming playback. */
+    fun openStream(path: String, offset: Long): OpenedStream
+
+    /** Recursive audio walk for "scan folder into library", hard-capped. */
+    suspend fun walkAudio(
+        path: String,
+        maxFiles: Int = 2000,
+        maxDepth: Int = 12,
+    ): Result<List<NetworkEntry>> {
+        val out = mutableListOf<NetworkEntry>()
+        val queue = ArrayDeque<Pair<String, Int>>()
+        queue.add(path to 0)
+        val visited = mutableSetOf<String>()
+        while (queue.isNotEmpty() && out.size < maxFiles) {
+            val (dir, depth) = queue.removeFirst()
+            if (!visited.add(dir)) continue
+            val entries = list(dir).getOrElse { error ->
+                return if (out.isEmpty()) Result.failure(error) else Result.success(out)
+            }
+            for (entry in entries) {
+                when {
+                    entry.isDirectory && depth < maxDepth -> queue.add(entry.path to depth + 1)
+                    entry.isAudio -> out.add(entry)
+                }
+                if (out.size >= maxFiles) break
+            }
+        }
+        return Result.success(out)
+    }
+}
+
+fun networkClient(
+    config: NetworkSourceConfig,
+    password: String?,
+    timeoutMs: Int,
+): NetworkClient {
+    val clean = config.sanitized()
+    val timeout = timeoutMs.coerceIn(3_000, 60_000)
+    return when (clean.kind) {
+        NetworkKind.WEBDAV -> WebDavClient(clean, password, timeout)
+        NetworkKind.FTP -> FtpClient(clean, password, timeout)
+        NetworkKind.SMB -> SmbNetworkClient(clean, password, timeout)
+    }
+}
+
+/** Maps transport failures to UI error kinds; never includes credentials. */
+internal fun mapNetworkError(error: Throwable): NetworkException = when (error) {
+    is NetworkException -> error
+    is SocketTimeoutException ->
+        NetworkException(NetworkErrorKind.TIMEOUT, "Timed out", error)
+    is UnknownHostException, is ConnectException ->
+        NetworkException(NetworkErrorKind.UNREACHABLE, "Host unreachable", error)
+    is SSLException ->
+        NetworkException(NetworkErrorKind.TLS, "TLS failure", error)
+    is IOException ->
+        NetworkException(NetworkErrorKind.UNREACHABLE, "Network I/O failure", error)
+    else -> NetworkException(NetworkErrorKind.UNKNOWN, "Network failure", error)
+}
+
+internal suspend fun <T> networkCall(block: () -> T): Result<T> =
+    withContext(Dispatchers.IO) {
+        try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(mapNetworkError(e))
+        }
+    }
+
+/** Rejects control characters that could break protocol framing (FTP/SMB paths). */
+internal fun requireCleanPath(path: String): String {
+    if (path.any { it == '\r' || it == '\n' || it == '\u0000' } || path.length > 4096) {
+        throw NetworkException(NetworkErrorKind.INVALID, "Invalid path")
+    }
+    return path.trim('/')
+}
+
+/** Joins base + relative path with single slashes. */
+internal fun joinPath(base: String, path: String): String =
+    listOf(base.trim('/'), path.trim('/')).filter { it.isNotEmpty() }.joinToString("/")
+
+/**
+ * WebDAV over OkHttp (HttpURLConnection cannot send PROPFIND): Depth:1
+ * listing for browsing, GET with Range for streaming. Basic auth is sent
+ * only to the configured host; redirects are followed manually with a cap
+ * and credentials are dropped if the host changes.
+ */
+class WebDavClient(
+    override val config: NetworkSourceConfig,
+    private val password: String?,
+    private val timeoutMs: Int,
+) : NetworkClient {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    override suspend fun list(path: String): Result<List<NetworkEntry>> = networkCall {
+        val relative = requireCleanPath(path)
+        val body = executeWithRedirects(urlFor(relative, directory = true)) { url ->
+            Request.Builder()
+                .url(url)
+                .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
+                .header("Depth", "1")
+                .header("User-Agent", "Navora")
+                .applyAuth(url)
+                .build()
+        }
+        parseMultistatus(body, relative)
+    }
+
+    override fun openStream(path: String, offset: Long): OpenedStream {
+        val relative = requireCleanPath(path)
+        var url = urlFor(relative, directory = false)
+        var redirects = 0
+        while (true) {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Navora")
+                .apply { if (offset > 0) header("Range", "bytes=$offset-") }
+                .applyAuth(url)
+                .build()
+            val response = try {
+                http.newCall(request).execute()
+            } catch (e: Exception) {
+                throw mapNetworkError(e)
+            }
+            when {
+                response.code in REDIRECT_CODES && redirects < MAX_REDIRECTS -> {
+                    val location = response.header("Location")
+                    response.close()
+                    if (location.isNullOrBlank()) {
+                        throw NetworkException(NetworkErrorKind.PROTOCOL, "Redirect without location")
+                    }
+                    url = url.resolve(location)
+                        ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Bad redirect")
+                    redirects++
+                }
+                response.code == 200 || response.code == 206 -> {
+                    val body = response.body
+                        ?: run {
+                            response.close()
+                            throw NetworkException(NetworkErrorKind.PROTOCOL, "Empty response")
+                        }
+                    val length = if (response.code == 206) {
+                        response.header("Content-Range")
+                            ?.substringAfter('/', "")?.toLongOrNull() ?: -1L
+                    } else {
+                        body.contentLength()
+                    }
+                    return OpenedStream(
+                        body.byteStream(),
+                        length,
+                        offsetHonoured = response.code == 206 || offset == 0L,
+                    ) { response.close() }
+                }
+                else -> {
+                    val code = response.code
+                    response.close()
+                    throw httpError(code)
+                }
+            }
+        }
+    }
+
+    private fun executeWithRedirects(initial: HttpUrl, build: (HttpUrl) -> Request): String {
+        var url = initial
+        var redirects = 0
+        var current = build(url)
+        while (true) {
+            val response = try {
+                http.newCall(current).execute()
+            } catch (e: Exception) {
+                throw mapNetworkError(e)
+            }
+            when {
+                response.code in REDIRECT_CODES && redirects < MAX_REDIRECTS -> {
+                    val location = response.header("Location")
+                    response.close()
+                    if (location.isNullOrBlank()) {
+                        throw NetworkException(
+                            NetworkErrorKind.PROTOCOL,
+                            "Redirect without location",
+                        )
+                    }
+                    url = url.resolve(location)
+                        ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Bad redirect")
+                    current = build(url)
+                    redirects++
+                }
+                response.code == 207 || response.code == 200 -> {
+                    return response.use { resp ->
+                        val bytes = resp.body?.byteStream()?.use { input ->
+                            readCapped(input, MAX_LISTING_BYTES)
+                        } ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Empty response")
+                        bytes.decodeToString()
+                    }
+                }
+                else -> {
+                    val code = response.code
+                    response.close()
+                    throw httpError(code)
+                }
+            }
+        }
+    }
+
+    private fun Request.Builder.applyAuth(url: HttpUrl): Request.Builder {
+        // Credentials go only to the configured host, never across redirects.
+        if (config.username.isNotEmpty() && url.host == config.host.lowercase()) {
+            header("Authorization", Credentials.basic(config.username, password.orEmpty()))
+        }
+        return this
+    }
+
+    private fun urlFor(relativePath: String, directory: Boolean): HttpUrl {
+        val fullPath = joinPath(config.basePath, relativePath)
+        val builder = HttpUrl.Builder()
+            .scheme(if (config.useTls) "https" else "http")
+            .host(config.host)
+            .port(config.port)
+        fullPath.split('/').filter { it.isNotEmpty() }
+            .forEach { builder.addPathSegment(it) }
+        if (directory) builder.addPathSegment("")
+        return builder.build()
+    }
+
+    private fun httpError(code: Int): NetworkException = when (code) {
+        401, 403 -> NetworkException(NetworkErrorKind.AUTH, "Authentication failed ($code)")
+        404, 410 -> NetworkException(NetworkErrorKind.NOT_FOUND, "Not found ($code)")
+        408, 504 -> NetworkException(NetworkErrorKind.TIMEOUT, "Server timeout ($code)")
+        else -> NetworkException(NetworkErrorKind.PROTOCOL, "HTTP $code")
+    }
+
+    /**
+     * Parses a DAV multistatus body. The first response is the folder itself
+     * and is dropped. DOCTYPE is refused (XXE), entries and text are capped.
+     */
+    internal fun parseMultistatus(xml: String, relativePath: String): List<NetworkEntry> {
+        if (xml.contains("<!DOCTYPE", ignoreCase = true)) {
+            throw NetworkException(NetworkErrorKind.PROTOCOL, "DOCTYPE refused")
+        }
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        runCatching {
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        }
+        parser.setInput(xml.reader())
+        val entries = mutableListOf<NetworkEntry>()
+        var inResponse = false
+        var href: String? = null
+        var displayName: String? = null
+        var isCollection = false
+        var contentLength = 0L
+        var lastModified = 0L
+        var textTag: String? = null
+        var firstResponse = true
+
+        fun localName(): String = parser.name?.substringAfter(':')?.lowercase().orEmpty()
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (localName()) {
+                    "response" -> {
+                        inResponse = true
+                        href = null
+                        displayName = null
+                        isCollection = false
+                        contentLength = 0L
+                        lastModified = 0L
+                    }
+                    "collection" -> if (inResponse) isCollection = true
+                    "href", "displayname", "getcontentlength", "getlastmodified" ->
+                        if (inResponse) textTag = localName()
+                }
+                XmlPullParser.TEXT -> if (inResponse && textTag != null) {
+                    val text = parser.text?.trim()?.take(4096).orEmpty()
+                    when (textTag) {
+                        "href" -> href = text
+                        "displayname" -> displayName = text
+                        "getcontentlength" -> contentLength = text.toLongOrNull() ?: 0L
+                        "getlastmodified" -> lastModified = parseHttpDate(text)
+                    }
+                }
+                XmlPullParser.END_TAG -> when (localName()) {
+                    "href", "displayname", "getcontentlength", "getlastmodified" ->
+                        textTag = null
+                    "response" -> {
+                        inResponse = false
+                        if (firstResponse) {
+                            firstResponse = false
+                        } else if (entries.size < MAX_ENTRIES) {
+                            entryFrom(
+                                href, displayName, isCollection, contentLength,
+                                lastModified, relativePath,
+                            )?.let { entries.add(it) }
+                        }
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return entries.sortedWith(
+            compareByDescending<NetworkEntry> { it.isDirectory }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    private fun entryFrom(
+        href: String?,
+        displayName: String?,
+        isCollection: Boolean,
+        sizeBytes: Long,
+        modifiedMs: Long,
+        relativePath: String,
+    ): NetworkEntry? {
+        val rawHref = href?.takeIf { it.isNotBlank() } ?: return null
+        val decodedPath = runCatching {
+            java.net.URLDecoder.decode(
+                rawHref.substringBefore('?').substringBefore('#'),
+                "UTF-8",
+            )
+        }.getOrNull() ?: return null
+        val name = displayName?.takeIf { it.isNotBlank() }
+            ?: decodedPath.trim('/').substringAfterLast('/')
+        if (name.isBlank() || name == "." || name == "..") return null
+        return NetworkEntry(
+            name = name.take(512),
+            path = joinPath(relativePath, name),
+            isDirectory = isCollection,
+            sizeBytes = sizeBytes.coerceAtLeast(0L),
+            modifiedMs = modifiedMs,
+        )
+    }
+
+    private fun parseHttpDate(raw: String): Long = runCatching {
+        java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+            .parse(raw)?.time ?: 0L
+    }.getOrDefault(0L)
+
+    private fun readCapped(input: InputStream, cap: Int): ByteArray {
+        val buffer = ByteArray(32 * 1024)
+        val out = java.io.ByteArrayOutputStream()
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            if (out.size() > cap) {
+                throw NetworkException(NetworkErrorKind.PROTOCOL, "Listing too large")
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private companion object {
+        val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        const val MAX_REDIRECTS = 3
+        const val MAX_ENTRIES = 5000
+        const val MAX_LISTING_BYTES = 8 * 1024 * 1024
+        val XML_MEDIA_TYPE = "application/xml; charset=utf-8".toMediaType()
+        const val PROPFIND_BODY =
+            """<?xml version="1.0" encoding="utf-8"?>""" +
+                """<propfind xmlns="DAV:"><prop><displayname/>""" +
+                """<resourcetype/><getcontentlength/><getlastmodified/>""" +
+                """</prop></propfind>"""
+    }
+}
+
+/** Fetches a radio playlist (m3u/pls) from a user-entered URL, size-capped. */
+suspend fun fetchRadioPlaylist(url: String, timeoutMs: Int): Result<List<Pair<String, String>>> {
+    if (!RadioStation.isStreamUrl(url)) {
+        return Result.failure(NetworkException(NetworkErrorKind.INVALID, "Invalid URL"))
+    }
+    return networkCall {
+        val http = OkHttpClient.Builder()
+            .connectTimeout(timeoutMs.coerceIn(3_000, 60_000).toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs.coerceIn(3_000, 60_000).toLong(), TimeUnit.MILLISECONDS)
+            .build()
+        val request = Request.Builder().url(url).header("User-Agent", "Navora").build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw NetworkException(
+                    NetworkErrorKind.PROTOCOL,
+                    "HTTP ${response.code}",
+                )
+            }
+            val bytes = response.body?.byteStream()?.use { input ->
+                val buffer = ByteArray(32 * 1024)
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    if (out.size() > RadioPlaylist.MAX_BYTES) {
+                        throw NetworkException(
+                            NetworkErrorKind.PROTOCOL,
+                            "Playlist too large",
+                        )
+                    }
+                }
+                out.toByteArray()
+            } ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Empty response")
+            RadioPlaylist.parse(bytes.decodeToString())
+        }
+    }
+}

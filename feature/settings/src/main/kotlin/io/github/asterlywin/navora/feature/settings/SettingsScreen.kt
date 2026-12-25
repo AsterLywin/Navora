@@ -367,6 +367,103 @@ fun SettingsScreen(
         }
 
         if (sectionVisible(
+                R.string.settings_section_network,
+                R.string.settings_stream_buffer,
+                R.string.settings_stream_reconnect,
+                R.string.settings_stream_attempts,
+                R.string.settings_network_timeout,
+            )
+        ) {
+        SectionTitle(R.string.settings_section_network)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_stream_buffer),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(
+                    R.string.settings_stream_buffer_value,
+                    settings.streamBufferSeconds,
+                ),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Slider(
+            value = settings.streamBufferSeconds.toFloat(),
+            onValueChange = {
+                onSettingsChange(settings.copy(streamBufferSeconds = it.toInt()))
+            },
+            valueRange = 2f..60f,
+            steps = 28,
+        )
+        Text(
+            text = stringResource(R.string.settings_stream_buffer_desc),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SwitchRow(
+            titleRes = R.string.settings_stream_reconnect,
+            hintRes = R.string.settings_stream_reconnect_desc,
+            checked = settings.streamReconnect,
+            onCheckedChange = { onSettingsChange(settings.copy(streamReconnect = it)) },
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_stream_attempts),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(
+                    R.string.settings_stream_attempts_value,
+                    settings.streamReconnectAttempts,
+                ),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Slider(
+            value = settings.streamReconnectAttempts.toFloat(),
+            onValueChange = {
+                onSettingsChange(settings.copy(streamReconnectAttempts = it.toInt()))
+            },
+            valueRange = 0f..10f,
+            steps = 9,
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_network_timeout),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(
+                    R.string.settings_network_timeout_value,
+                    settings.networkTimeoutSeconds,
+                ),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Slider(
+            value = settings.networkTimeoutSeconds.toFloat(),
+            onValueChange = {
+                onSettingsChange(settings.copy(networkTimeoutSeconds = it.toInt()))
+            },
+            valueRange = 3f..60f,
+            steps = 18,
+        )
+        }
+
+        if (sectionVisible(
                 R.string.settings_section_controls,
                 R.string.controls_resume_headset,
                 R.string.controls_pause_headset,

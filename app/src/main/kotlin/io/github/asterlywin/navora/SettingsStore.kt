@@ -9,6 +9,8 @@ import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.player.api.ControlBus
 import io.github.asterlywin.navora.player.api.ControlSettings
 import io.github.asterlywin.navora.player.api.DspBus
+import io.github.asterlywin.navora.player.api.StreamBus
+import io.github.asterlywin.navora.player.api.StreamSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,6 +60,12 @@ class SettingsStore(private val context: Context) {
             pauseOnBluetoothDisconnect = settings.pauseOnBluetoothDisconnect,
             headsetDoublePressNext = settings.headsetDoublePressNext,
             seekStepSeconds = settings.seekStepSeconds,
+        ).sanitized()
+        StreamBus.settings.value = StreamSettings(
+            bufferSeconds = settings.streamBufferSeconds,
+            reconnect = settings.streamReconnect,
+            reconnectAttempts = settings.streamReconnectAttempts,
+            networkTimeoutSeconds = settings.networkTimeoutSeconds,
         ).sanitized()
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

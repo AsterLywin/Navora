@@ -22,7 +22,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -49,6 +53,11 @@ import io.github.asterlywin.navora.player.api.DspBus
 import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
+import io.github.asterlywin.navora.player.api.StreamBus
+import io.github.asterlywin.navora.sources.network.CredentialStore
+import io.github.asterlywin.navora.sources.network.NetworkDataSource
+import io.github.asterlywin.navora.sources.network.NetworkSourceStore
+import io.github.asterlywin.navora.sources.network.ReconnectPolicy
 import io.github.asterlywin.navora.player.api.RepeatMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +112,11 @@ class PlaybackService : MediaLibraryService() {
     val state: StateFlow<PlaybackState> = _state
 
     private var sleepJob: Job? = null
+    // Phase 6 stream state: live ICY title + bounded reconnect.
+    private var streamTitle: String? = null
+    private var reconnecting: Boolean = false
+    private var reconnectAttempt: Int = 0
+    private var reconnectJob: Job? = null
     private var sleepEndsAtMs: Long? = null
     private var restored = false
 
@@ -114,6 +128,33 @@ class PlaybackService : MediaLibraryService() {
     private var playCountedForItem: Boolean = false
     /** Set from settings by the app; automatic resume bookmarks on/off. */
     var autoBookmarkEnabled: Boolean = true
+
+    /**
+     * Data source chain: local/content/http via Media3 defaults, and
+     * navora-net:// locators resolved (with Keystore credentials) by the
+     * network module. Buffer target comes from the stream settings.
+     */
+    private fun mediaSourceFactory(): DefaultMediaSourceFactory {
+        val store = NetworkSourceStore(this, CredentialStore(this))
+        val networkFactory = NetworkDataSource.Factory(store) {
+            StreamBus.settings.value.sanitized().networkTimeoutSeconds * 1000
+        }
+        return DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(DefaultDataSource.Factory(this, networkFactory))
+    }
+
+    private fun loadControl(): DefaultLoadControl {
+        val bufferMs = StreamBus.settings.value.sanitized().bufferSeconds * 1000
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ bufferMs,
+                /* maxBufferMs = */ (bufferMs * 2).coerceAtLeast(bufferMs),
+                /* bufferForPlaybackMs = */ minOf(2_500, bufferMs),
+                /* bufferForPlaybackAfterRebufferMs = */ minOf(5_000, bufferMs),
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -136,6 +177,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         player = ExoPlayer.Builder(this, renderersFactory(mainChain))
+            .setMediaSourceFactory(mediaSourceFactory())
+            .setLoadControl(loadControl())
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -166,6 +209,8 @@ class PlaybackService : MediaLibraryService() {
             main = player,
             newHelper = {
                 ExoPlayer.Builder(this, renderersFactory(helperChain))
+                    .setMediaSourceFactory(mediaSourceFactory())
+                    .setLoadControl(loadControl())
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(C.USAGE_MEDIA)
@@ -414,6 +459,8 @@ class PlaybackService : MediaLibraryService() {
         }
     }
     fun pause() {
+        reconnectJob?.cancel()
+        reconnecting = false
         player.pause()
         persistQueue()
     }
@@ -507,6 +554,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun stopPlayback() {
+        reconnectJob?.cancel()
+        reconnecting = false
         player.stop()
         persistQueue()
         publishState()
@@ -782,6 +831,8 @@ class PlaybackService : MediaLibraryService() {
             smartShuffle = queueManager.smartShuffle,
             sleepTimerEndsAtMs = sleepEndsAtMs,
             errorMessage = error,
+            streamTitle = streamTitle,
+            reconnecting = reconnecting,
         )
         _state.value = newState
         PlaybackBus.state.value = newState
@@ -821,6 +872,10 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            streamTitle = null
+            reconnectAttempt = 0
+            reconnecting = false
+            reconnectJob?.cancel()
             // The queue still points at the item that just ended here;
             // publishState() below syncs it to the new item.
             flushItemStats(
@@ -839,15 +894,72 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            publishState()
+            if (playbackState == Player.STATE_READY) {
+                reconnectAttempt = 0
+                reconnecting = false
+                publishState(error = null)
+            }
             if (playbackState == Player.STATE_ENDED) {
                 flushItemStats(completed = true)
                 persistQueue()
             }
         }
 
+        override fun onMetadata(metadata: androidx.media3.common.Metadata) {
+            for (i in 0 until metadata.length()) {
+                val entry = metadata.get(i)
+                if (entry is IcyInfo) {
+                    val title = entry.title?.trim()?.takeIf { it.isNotEmpty() }
+                    if (title != streamTitle) {
+                        streamTitle = title
+                        publishState()
+                    }
+                }
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
-            publishState(error = error.errorCodeName)
+            // Phase 6: a dropped radio/network stream reconnects with
+            // bounded exponential backoff; local file errors do not.
+            val track = queueManager.current
+            val settings = StreamBus.settings.value.sanitized()
+            val isStream = track != null && (
+                track.source == io.github.asterlywin.navora.core.model.TrackSource.RADIO ||
+                    track.source == io.github.asterlywin.navora.core.model.TrackSource.NETWORK ||
+                    track.uri.startsWith("http://") ||
+                    track.uri.startsWith("https://") ||
+                    track.uri.startsWith("navora-net://")
+                )
+            val delayMs = if (isStream && settings.reconnect && player.playWhenReady) {
+                ReconnectPolicy.delayForAttempt(
+                    reconnectAttempt + 1,
+                    settings.reconnectAttempts,
+                )
+            } else {
+                null
+            }
+            if (delayMs == null) {
+                reconnecting = false
+                publishState(error = error.errorCodeName)
+                return
+            }
+            reconnectAttempt++
+            reconnecting = true
+            publishState(error = null)
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch {
+                delay(delayMs)
+                if (!::player.isInitialized) return@launch
+                // Only reconnect if the user still wants this stream.
+                if (queueManager.current?.id == track?.id && player.playWhenReady) {
+                    runCatching {
+                        player.prepare()
+                        player.play()
+                    }.onFailure { Log.e(TAG, "Stream reconnect failed", it) }
+                }
+                reconnecting = false
+                publishState()
+            }
         }
     }
 

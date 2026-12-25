@@ -77,6 +77,7 @@ import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.local.SafEntry
 import io.github.asterlywin.navora.sources.local.SafLibrary
+import io.github.asterlywin.navora.sources.network.NetworkSourceStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +110,8 @@ fun FilesScreen(
     onRemoveRoot: (String) -> Unit,
     onScanRoot: suspend (String) -> Result<Int>,
     modifier: Modifier = Modifier,
+    networkStore: NetworkSourceStore? = null,
+    networkTimeoutMs: Int = 15_000,
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -118,6 +121,7 @@ fun FilesScreen(
     var loadFailed by remember { mutableStateOf(false) }
     var scanningRoot by remember { mutableStateOf<String?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
+    var sourcesTab by remember { mutableStateOf(0) }
     val libraryTracks by repository.observeTracks()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -225,7 +229,47 @@ fun FilesScreen(
             CrackDivider()
             Spacer(Modifier.size(12.dp))
 
-            if (level == null) {
+            if (networkStore != null && level == null) {
+                TabRow(selectedTabIndex = sourcesTab) {
+                    Tab(
+                        selected = sourcesTab == 0,
+                        onClick = { sourcesTab = 0 },
+                        text = { Text(stringResource(R.string.sources_tab_files)) },
+                    )
+                    Tab(
+                        selected = sourcesTab == 1,
+                        onClick = { sourcesTab = 1 },
+                        text = { Text(stringResource(R.string.sources_tab_radio)) },
+                    )
+                    Tab(
+                        selected = sourcesTab == 2,
+                        onClick = { sourcesTab = 2 },
+                        text = { Text(stringResource(R.string.sources_tab_network)) },
+                    )
+                }
+                Spacer(Modifier.size(12.dp))
+            }
+
+            if (networkStore != null && level == null && sourcesTab == 1) {
+                RadioContent(
+                    store = networkStore,
+                    controller = controller,
+                    timeoutMs = networkTimeoutMs,
+                    showMessage = { message ->
+                        scope.launch { snackbar.showSnackbar(message) }
+                    },
+                )
+            } else if (networkStore != null && level == null && sourcesTab == 2) {
+                NetworkContent(
+                    store = networkStore,
+                    controller = controller,
+                    repository = repository,
+                    timeoutMs = networkTimeoutMs,
+                    showMessage = { message ->
+                        scope.launch { snackbar.showSnackbar(message) }
+                    },
+                )
+            } else if (level == null) {
                 Button(onClick = { addFolderLauncher.launch(null) }) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null)
                     Spacer(Modifier.size(8.dp))

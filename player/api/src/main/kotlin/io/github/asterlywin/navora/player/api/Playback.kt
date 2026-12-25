@@ -21,6 +21,10 @@ data class PlaybackState(
     val smartShuffle: Boolean = true,
     val sleepTimerEndsAtMs: Long? = null,
     val errorMessage: String? = null,
+    /** Live ICY stream title (radio), null for files. */
+    val streamTitle: String? = null,
+    /** True while a dropped stream is being reconnected (phase 6). */
+    val reconnecting: Boolean = false,
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
     val hasNext: Boolean
@@ -163,3 +167,22 @@ data class OutputReport(
     val bitrateKbps: Int? = null,
     val bitPerfect: BitPerfectState = BitPerfectState.OFF,
 )
+
+
+/** Phase 6 stream behaviour, mirrored from settings into the service. */
+data class StreamSettings(
+    val bufferSeconds: Int = 15,
+    val reconnect: Boolean = true,
+    val reconnectAttempts: Int = 5,
+    val networkTimeoutSeconds: Int = 15,
+) {
+    fun sanitized(): StreamSettings = copy(
+        bufferSeconds = bufferSeconds.coerceIn(2, 120),
+        reconnectAttempts = reconnectAttempts.coerceIn(0, 10),
+        networkTimeoutSeconds = networkTimeoutSeconds.coerceIn(3, 60),
+    )
+}
+
+object StreamBus {
+    val settings = MutableStateFlow(StreamSettings())
+}

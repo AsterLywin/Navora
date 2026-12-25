@@ -51,4 +51,46 @@
   <string name="file_editable">ویرایش تگ</string>
   <string name="file_editable_yes">پشتیبانی می‌شود</string>
   <string name="file_editable_no">برای این فرمت پشتیبانی نمی‌شود</string>
+  <string name="sources_tab_files">فایل‌ها</string>
+  <string name="sources_tab_radio">رادیو</string>
+  <string name="sources_tab_network">شبکه</string>
+  <string name="radio_add_station">افزودن ایستگاه</string>
+  <string name="radio_import_playlist">وارد کردن از آدرس پلی‌لیست</string>
+  <string name="radio_empty">هنوز ایستگاه رادیویی نیست. یک آدرس استریم اضافه کن یا پلی‌لیست m3u/pls وارد کن.</string>
+  <string name="radio_station_name">نام ایستگاه</string>
+  <string name="radio_station_url">آدرس استریم (http/https)</string>
+  <string name="radio_invalid_url">این آدرس استریم http/https معتبر نیست.</string>
+  <string name="radio_playlist_url">آدرس پلی‌لیست (m3u/pls)</string>
+  <string name="radio_import_done">%1$d ایستگاه اضافه شد.</string>
+  <string name="radio_import_empty">در آن پلی‌لیست ایستگاهی پیدا نشد.</string>
+  <string name="radio_delete_station">حذف ایستگاه</string>
+  <string name="network_add_source">افزودن منبع شبکه</string>
+  <string name="network_empty">هنوز منبع شبکه‌ای نیست. یک سرور SMB یا WebDAV یا FTP اضافه کن تا موسیقی‌اش را مرور و پخش کنی.</string>
+  <string name="network_source_name">نام</string>
+  <string name="network_host">هاست / آی‌پی</string>
+  <string name="network_port">پورت</string>
+  <string name="network_username">نام کاربری (خالی = مهمان)</string>
+  <string name="network_password">رمز عبور</string>
+  <string name="network_password_keep">رمز عبور (خالی = رمز ذخیره‌شده بماند)</string>
+  <string name="network_base_path">پوشه پایه</string>
+  <string name="network_base_path_smb_hint">برای SMB با نام اشتراک شروع می‌شود، مثل Music یا Music/Rock</string>
+  <string name="network_use_tls">اتصال امن (TLS)</string>
+  <string name="network_test">آزمایش اتصال</string>
+  <string name="network_test_ok">اتصال برقرار است.</string>
+  <string name="network_save">ذخیره</string>
+  <string name="network_cancel">لغو</string>
+  <string name="network_edit_source">ویرایش منبع</string>
+  <string name="network_delete_source">حذف منبع</string>
+  <string name="network_invalid_source">هاست و پورت را بررسی کن.</string>
+  <string name="network_scan_library">اسکن پوشه در کتابخانه</string>
+  <string name="network_scan_done">%1$d آهنگ به کتابخانه اضافه شد.</string>
+  <string name="network_credentials_note">رمز عبور رمزنگاری‌شده در Keystore اندروید ذخیره می‌شود و هرگز در بکاپ نمی‌آید.</string>
+  <string name="network_error_auth">ورود ناموفق بود. نام کاربری و رمز را بررسی کن.</string>
+  <string name="network_error_timeout">سرور به‌موقع جواب نداد.</string>
+  <string name="network_error_unreachable">سرور در دسترس نیست. هاست، پورت و شبکه را بررسی کن.</string>
+  <string name="network_error_not_found">آن پوشه یا فایل روی سرور پیدا نشد.</string>
+  <string name="network_error_tls">اتصال امن ناموفق بود. تنظیم TLS و گواهی سرور را بررسی کن.</string>
+  <string name="network_error_protocol">سرور پاسخی داد که ناوُرا نمی‌فهمد.</string>
+  <string name="network_error_invalid">تنظیمات منبع را بررسی کن.</string>
+  <string name="network_error_unknown">عملیات شبکه ناموفق بود.</string>
 </resources>
