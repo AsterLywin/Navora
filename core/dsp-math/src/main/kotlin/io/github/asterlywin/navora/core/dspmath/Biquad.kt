@@ -47,10 +47,17 @@ object Biquad {
             return 0.0
         }
         val w = 2 * PI * freqHz / sampleRateHz
-        val cw = cos(w)
-        val sw = sin(w)
-        val c2w = cos(2 * w)
-        val s2w = sin(2 * w)
+        return responseDb(c, cos(w), sin(w), cos(2 * w), sin(2 * w))
+    }
+
+    private fun responseDb(
+        c: DoubleArray,
+        cw: Double,
+        sw: Double,
+        c2w: Double,
+        s2w: Double,
+    ): Double {
+        if (c.size < 5) return 0.0
         val numRe = c[0] + c[1] * cw + c[2] * c2w
         val numIm = -(c[1] * sw + c[2] * s2w)
         val denRe = 1 + c[3] * cw + c[4] * c2w
@@ -66,9 +73,18 @@ object Biquad {
         var peak = Double.NEGATIVE_INFINITY
         val top = minOf(20_000.0, sampleRateHz * 0.49)
         if (top <= 20.0) return 0.0
+        // Trig depends only on the probe frequency, not the section: hoist it
+        // out of the section loop (97 probes x up to 40 sections per EQ tick).
+        val ratio = top / 20.0
         for (i in 0..96) {
-            val f = 20.0 * (top / 20.0).pow(i / 96.0)
-            val db = coefficients.sumOf { responseDb(it, f, sampleRateHz) }
+            val f = 20.0 * ratio.pow(i / 96.0)
+            val w = 2 * PI * f / sampleRateHz
+            val cw = cos(w)
+            val sw = sin(w)
+            val c2w = cos(2 * w)
+            val s2w = sin(2 * w)
+            var db = 0.0
+            for (c in coefficients) db += responseDb(c, cw, sw, c2w, s2w)
             if (db > peak) peak = db
         }
         return peak

@@ -17,6 +17,15 @@ class QueueManagerTest {
         uri = "content://media/$id",
     )
 
+    private fun track(id: Long, artist: String, album: String, playCount: Int = 0) = Track(
+        id = id,
+        title = "Song $id",
+        artist = artist,
+        album = album,
+        uri = "content://media/$id",
+        playCount = playCount,
+    )
+
     private fun manager(count: Int = 5): QueueManager =
         QueueManager(Random(42)).also {
             it.setQueue((1..count).map { id -> track(id.toLong()) }, startIndex = 0)
@@ -98,6 +107,110 @@ class QueueManagerTest {
         assertTrue(restored.shuffle)
         restored.setShuffle(false)
         assertEquals(original.map { it.id }, restored.queue.map { it.id })
+    }
+
+    @Test
+    fun `playQueue shuffle keeps start first and preserves original order`() {
+        val q = QueueManager(Random(7))
+        q.setQueue((1..20).map { track(it.toLong(), "Artist ${it % 5}", "Album $it") },
+            startIndex = 6, shuffle = true)
+        assertTrue(q.shuffle)
+        assertEquals(7L, q.current?.id)
+        assertEquals(7L, q.queue.first().id)
+        assertEquals(0, q.currentIndex)
+        assertEquals((1L..20L).toList(), q.originalQueue.map { it.id })
+        assertEquals((1L..20L).toSet(), q.queue.map { it.id }.toSet())
+
+        q.setShuffle(false)
+        assertEquals((1L..20L).toList(), q.queue.map { it.id })
+        assertEquals(7L, q.current?.id)
+        assertEquals(6, q.currentIndex)
+    }
+
+    @Test
+    fun `smart shuffle spreads artists on a large queue`() {
+        val tracks = (1..600).map {
+            track(it.toLong(), "Artist ${it % 12}", "Album ${it % 40}",
+                playCount = it % 7)
+        }
+        val started = System.nanoTime()
+        val q = QueueManager(Random(99))
+        q.setQueue(tracks, startIndex = 0, shuffle = true)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        // O(n log n) sanity: 600 tracks must spread effectively instantly;
+        // the old O(n^2) rescan+sort was orders of magnitude slower.
+        assertTrue("spread took ${'$'}elapsedMs ms", elapsedMs < 2_000)
+        assertEquals(600, q.queue.size)
+        assertEquals(tracks.map { it.id }.toSet(), q.queue.map { it.id }.toSet())
+        // Anti-repeat: with 12 balanced artists, no back-to-back repeats.
+        val artists = q.queue.map { it.artist }
+        assertTrue(
+            "back-to-back artist repeat",
+            artists.zipWithNext().none { (a, b) -> a == b },
+        )
+    }
+
+    @Test
+    fun `smart shuffle is deterministic for a seed and prefers least played`() {
+        val tracks = (1..60).map {
+            track(it.toLong(), "Artist ${it % 6}", "Album $it",
+                playCount = if (it <= 30) 0 else 50)
+        }
+        val a = QueueManager(Random(5)).also { it.setQueue(tracks, 0, shuffle = true) }
+        val b = QueueManager(Random(5)).also { it.setQueue(tracks, 0, shuffle = true) }
+        assertEquals(a.queue.map { it.id }, b.queue.map { it.id })
+        // Least-played half dominates the first half of the queue.
+        val firstHalfLeast = a.queue.take(30).count { it.playCount == 0 }
+        assertTrue("least-played not preferred: $firstHalfLeast", firstHalfLeast >= 20)
+    }
+
+    @Test
+    fun `duplicate occurrence survives move remove and unshuffle`() {
+        // Same id twice: occurrences are distinct positions.
+        val dup = track(1)
+        val q = QueueManager(Random(3))
+        q.setQueue(listOf(dup, track(2), dup, track(3), dup), startIndex = 2)
+        assertEquals(2, q.currentIndex)
+
+        // Move an item across the current duplicate: arithmetic tracking.
+        q.move(0, 4)
+        assertEquals(listOf(2L, 1L, 3L, 1L, 1L), q.queue.map { it.id })
+        assertEquals(1, q.currentIndex)
+
+        // Removing the first copy keeps the playing (second) copy current.
+        val q2 = QueueManager(Random(3))
+        q2.setQueue(listOf(dup, track(2), dup, track(3)), startIndex = 2)
+        q2.removeAt(0)
+        assertEquals(listOf(2L, 1L, 3L), q2.queue.map { it.id })
+        assertEquals(1, q2.currentIndex)
+        assertEquals(listOf(2L, 1L, 3L), q2.originalQueue.map { it.id })
+
+        // Unshuffle lands on the same occurrence that was playing shuffled.
+        val q3 = QueueManager(Random(11))
+        q3.setQueue(
+            listOf(dup, track(2), dup, track(3), track(4), dup),
+            startIndex = 0,
+        )
+        q3.setShuffle(true)
+        // Advance to the second copy of id 1 in shuffled order.
+        val secondCopy = q3.queue.withIndex()
+            .filter { it.value.id == 1L }[1].index
+        q3.seekToIndex(secondCopy)
+        q3.setShuffle(false)
+        assertEquals(listOf(1L, 2L, 1L, 3L, 4L, 1L), q3.queue.map { it.id })
+        assertEquals(2, q3.currentIndex)
+    }
+
+    @Test
+    fun `error skip policy is bounded by queue size and cap`() {
+        assertTrue(PlaybackErrorPolicy.shouldAutoSkip(0, 5, hasNext = true))
+        assertTrue(PlaybackErrorPolicy.shouldAutoSkip(4, 5, hasNext = true))
+        assertTrue(!PlaybackErrorPolicy.shouldAutoSkip(5, 5, hasNext = true))
+        assertTrue(!PlaybackErrorPolicy.shouldAutoSkip(0, 5, hasNext = false))
+        assertTrue(!PlaybackErrorPolicy.shouldAutoSkip(0, 0, hasNext = true))
+        // Large queue: hard cap wins.
+        assertEquals(10, PlaybackErrorPolicy.maxConsecutiveSkips(10_000))
+        assertTrue(!PlaybackErrorPolicy.shouldAutoSkip(10, 10_000, hasNext = true))
     }
 
     @Test

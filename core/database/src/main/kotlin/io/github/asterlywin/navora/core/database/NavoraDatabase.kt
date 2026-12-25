@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QueueMetaEntity::class,
         BookmarkEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class NavoraDatabase : RoomDatabase() {
@@ -85,6 +85,45 @@ abstract class NavoraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 3 -> 4, both branches fused into one migration (each side had
+         * independently bumped 3 -> 4; the merged schema needs both):
+         * index changes (drop indices no query uses — album/artist/
+         * folderPath/source singles, the playlistId index the PK already
+         * covers — add the composites the folder list, SAF-root delete
+         * and auto-bookmark lookup need) plus W7's playlist modified
+         * time and queue suspended flag. No data is touched and there
+         * is no destructive fallback anywhere in this builder.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS index_tracks_album")
+                db.execSQL("DROP INDEX IF EXISTS index_tracks_artist")
+                db.execSQL("DROP INDEX IF EXISTS index_tracks_folderPath")
+                db.execSQL("DROP INDEX IF EXISTS index_tracks_source")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tracks_source_folderPath " +
+                        "ON tracks (source, folderPath)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tracks_source_sourceRoot " +
+                        "ON tracks (source, sourceRoot)",
+                )
+                db.execSQL("DROP INDEX IF EXISTS index_playlist_tracks_playlistId")
+                db.execSQL("DROP INDEX IF EXISTS index_bookmarks_trackId")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_bookmarks_trackId_isAuto " +
+                        "ON bookmarks (trackId, isAuto)",
+                )
+                db.execSQL(
+                    "ALTER TABLE playlists ADD COLUMN modifiedAtMs INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE queue_meta ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         @Volatile
         private var instance: NavoraDatabase? = null
 
@@ -94,7 +133,8 @@ abstract class NavoraDatabase : RoomDatabase() {
                     context.applicationContext,
                     NavoraDatabase::class.java,
                     "navora.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .build().also { instance = it }
             }
     }
 }

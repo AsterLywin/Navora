@@ -15,48 +15,79 @@ object LibraryScanner {
 
     const val MAX_FILES = 100_000
     const val MAX_DEPTH = 32
+    // Visited caps: MAX_FILES alone let a tree of endless empty folders /
+    // non-audio files keep the scan (and its stack) growing forever.
+    const val MAX_VISITED = 500_000
+    const val MAX_DIRS = 50_000
 
     data class Result(val tracks: List<Track>, val truncated: Boolean)
 
     fun scan(roots: List<File>): Result {
         val tracks = ArrayList<Track>()
         var truncated = false
+        var visited = 0
+        var dirs = 0
         val seen = HashSet<String>()
         for (root in roots) {
             val canonical = runCatching { root.canonicalFile }.getOrNull() ?: continue
             if (!canonical.exists()) continue
-            val stack = ArrayDeque<Pair<File, Int>>()
-            stack.add(canonical to 0)
+            // The root is canonicalised once; children of a canonical,
+            // non-symlink directory already have canonical paths, so the
+            // per-file canonicalPath() filesystem resolve is skipped.
+            val stack = ArrayDeque<Triple<File, String, Int>>()
+            stack.add(Triple(canonical, canonical.path, 0))
             while (stack.isNotEmpty()) {
-                val (dir, depth) = stack.removeLast()
+                val (dir, dirPath, depth) = stack.removeLast()
                 if (depth > MAX_DEPTH) continue
-                val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
-                for (child in children) {
-                    if (tracks.size >= MAX_FILES) {
-                        truncated = true
-                        break
-                    }
+                if (++dirs > MAX_DIRS) {
+                    truncated = true
+                    break
+                }
+                // Directory stream, not listFiles(): a folder with a
+                // million entries materialised a million File objects.
+                val stream = runCatching {
+                    java.nio.file.Files.newDirectoryStream(dir.toPath())
+                }.getOrNull() ?: continue
+                stream.use { entries ->
+                    for (entry in entries) {
+                        val child = entry.toFile()
+                        if (tracks.size >= MAX_FILES || ++visited > MAX_VISITED) {
+                            truncated = true
+                            break
+                        }
                     runCatching {
                         when {
                             Files.isSymbolicLink(child.toPath()) -> Unit // never follow
-                            child.isDirectory -> stack.add(child to depth + 1)
+                            child.isDirectory -> stack.add(
+                                Triple(child, dirPath + File.separator + child.name, depth + 1),
+                            )
                             child.isFile &&
                                 Formats.extensionOf(child) in Formats.libraryExtensions -> {
-                                val path = child.canonicalPath
-                                if (seen.add(path)) tracks += trackOf(child, path)
+                                val path = dirPath + File.separator + child.name
+                                if (seen.add(path)) tracks += trackOf(child, path, dirPath)
                             }
                         }
+                    }
                     }
                 }
                 if (truncated) break
             }
             if (truncated) break
         }
-        tracks.sortWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.title.lowercase() }))
-        return Result(tracks, truncated)
+        // Decorate-sort: lowercase keys computed once per track, not per
+        // comparison.
+        val sorted = tracks
+            .map { Triple(it.artist.lowercase(), it.album.lowercase(), it.title.lowercase()) to it }
+            .sortedWith(compareBy({ it.first.first }, { it.first.second }, { it.first.third }))
+            .map { it.second }
+        return Result(sorted, truncated)
     }
 
-    fun trackOf(file: File, canonicalPath: String = file.canonicalPath): Track {
+    fun trackOf(
+        file: File,
+        canonicalPath: String = file.canonicalPath,
+        folderPath: String? = null,
+    ): Track {
         val tags = if (Formats.extensionOf(file) == "mp3") Id3Tags.read(file) else Id3Tags.EMPTY
         val fallbackTitle = file.nameWithoutExtension.ifBlank { file.name }
         return Track(
@@ -68,7 +99,7 @@ object LibraryScanner {
             year = tags.year,
             trackNumber = tags.trackNumber,
             uri = canonicalPath,
-            folderPath = file.parentFile?.canonicalPath ?: "",
+            folderPath = folderPath ?: file.parentFile?.canonicalPath ?: "",
             dateAddedSec = runCatching { file.lastModified() / 1000 }.getOrDefault(0L),
             sizeBytes = runCatching { file.length() }.getOrDefault(0L),
             mimeType = Formats.extensionOf(file),
@@ -172,7 +203,8 @@ object Id3Tags {
                     ((body[pos + 5].toInt() and 0xFF) shl 16) or
                     ((body[pos + 6].toInt() and 0xFF) shl 8) or
                     (body[pos + 7].toInt() and 0xFF)
-            if (frameSize < 0 || pos + 10 + frameSize > body.size) break
+            // Overflow-safe: frameSize near Int.MAX_VALUE wrapped the sum.
+            if (frameSize < 0 || frameSize > body.size - pos - 10) break
             val payload = body.copyOfRange(pos + 10, pos + 10 + frameSize)
             when (id) {
                 "TIT2" -> title = decodeText(payload)

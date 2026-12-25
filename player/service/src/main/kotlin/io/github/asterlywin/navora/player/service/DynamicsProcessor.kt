@@ -27,6 +27,12 @@ import kotlin.math.abs
  */
 class DynamicsProcessor(
     private val onLevel: (LevelReading) -> Unit,
+    /**
+     * Whether anyone collects the level meter right now (the service passes
+     * the StateFlow's subscription count). With no subscribers and no active
+     * processing, audio passes through byte-identical and nothing publishes.
+     */
+    private val hasMeterSubscribers: () -> Boolean = { true },
 ) : BaseAudioProcessor() {
 
     @Volatile private var settings: DspSettings = DspSettings()
@@ -41,6 +47,15 @@ class DynamicsProcessor(
     private var encoding = C.ENCODING_INVALID
     private var riseCoeff = 0f
     private var frame = FloatArray(0)
+    private var configuredFor: DspSettings? = null
+    @Volatile private var pendingTrackReset = false
+    @Volatile private var pendingSeedPeak: Float? = null
+
+    // Balance gains cached: recomputed only when the balance value changes,
+    // never per frame (ChannelMix allocates a Pair per call).
+    @Volatile private var cachedBalance = Float.NaN
+    @Volatile private var balanceLeft = 1f
+    @Volatile private var balanceRight = 1f
 
     // Waveform strip: peak of each ~50 ms slice, ring of the last 64.
     private val waveform = FloatArray(WAVEFORM_BUCKETS)
@@ -50,10 +65,29 @@ class DynamicsProcessor(
     private var lastPublishMs = 0L
 
     fun update(settings: DspSettings) {
-        val safe = settings.sanitized()
-        if (safe == this.settings) return
-        this.settings = safe
-        if (sampleRate > 0) configureDynamics()
+        // Publish only: configureDynamics mutates limiter/normalizer state
+        // the audio thread is using; it runs in queueInput instead.
+        this.settings = settings.sanitized()
+    }
+
+    /** Audio-thread: apply pending settings/track reset before a buffer. */
+    private fun applyPending() {
+        val safe = settings
+        if (safe.balance != cachedBalance) {
+            cachedBalance = safe.balance
+            val (left, right) = ChannelMix.balanceGains(safe.balance)
+            balanceLeft = left
+            balanceRight = right
+        }
+        if (configuredFor != safe && sampleRate > 0) {
+            configuredFor = safe
+            configureDynamics()
+        }
+        if (pendingTrackReset) {
+            pendingTrackReset = false
+            normalizer.reset(pendingSeedPeak)
+            limiter.reset()
+        }
     }
 
     fun setBypassed(bypassed: Boolean) {
@@ -62,8 +96,10 @@ class DynamicsProcessor(
 
     /** New track: restart the normalizer's analysis, seeded by the peak tag. */
     fun onTrackChanged(seedPeak: Float?) {
-        normalizer.reset(seedPeak)
-        limiter.reset()
+        // Deferred to the audio thread (see applyPending): resetting from
+        // the main thread raced processFrame's limiter/normalizer state.
+        pendingSeedPeak = seedPeak
+        pendingTrackReset = true
     }
 
     private fun configureDynamics() {
@@ -83,6 +119,7 @@ class DynamicsProcessor(
         channels = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
         frame = FloatArray(channels.coerceAtLeast(0))
+        configuredFor = settings
         configureDynamics()
         return inputAudioFormat
     }
@@ -94,15 +131,55 @@ class DynamicsProcessor(
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
+        applyPending()
         val out = replaceOutputBuffer(bytes)
         if (channels <= 0 || sampleRate <= 0) {
             out.put(inputBuffer)
             out.flip()
             return
         }
+        if (!active) {
+            // Inactive/bypassed: byte-identical passthrough, no float
+            // round-trip. The meter still taps the samples read-only, and
+            // only while someone actually collects it.
+            if (!hasMeterSubscribers()) {
+                out.put(inputBuffer)
+                out.flip()
+                return
+            }
+            val scan = inputBuffer.duplicate().order(ByteOrder.nativeOrder())
+            out.put(inputBuffer)
+            out.flip()
+            meter.reset()
+            val scanBytesPerSample = if (encoding == C.ENCODING_PCM_16BIT) 2 else 4
+            while (scan.remaining() >= scanBytesPerSample * channels) {
+                for (ch in 0 until channels) {
+                    val y = if (encoding == C.ENCODING_PCM_16BIT) {
+                        scan.getShort() / 32768f
+                    } else {
+                        scan.getFloat().let { if (it.isFinite()) it else 0f }
+                    }.coerceIn(-1f, 1f)
+                    meter.add(y)
+                    val a = abs(y)
+                    if (a > slicePeak) slicePeak = a
+                }
+                sliceFrames++
+                if (sliceFrames >= sampleRate / 20) {
+                    waveform[waveformIndex] = slicePeak.coerceAtMost(1f)
+                    waveformIndex = (waveformIndex + 1) % WAVEFORM_BUCKETS
+                    slicePeak = 0f
+                    sliceFrames = 0
+                }
+            }
+            publishLevel()
+            return
+        }
         val input = inputBuffer.order(ByteOrder.nativeOrder())
         val bytesPerSample = if (encoding == C.ENCODING_PCM_16BIT) 2 else 4
-        meter.reset()
+        // Meter/waveform work per sample only while someone collects it;
+        // with the DSP page closed it was pure hot-loop overhead.
+        val metering = hasMeterSubscribers()
+        if (metering) meter.reset()
         while (input.remaining() >= bytesPerSample * channels) {
             for (ch in 0 until channels) {
                 frame[ch] = if (encoding == C.ENCODING_PCM_16BIT) {
@@ -114,21 +191,25 @@ class DynamicsProcessor(
             if (active) processFrame()
             for (ch in 0 until channels) {
                 val y = frame[ch].coerceIn(-1f, 1f)
-                meter.add(y)
-                val a = abs(y)
-                if (a > slicePeak) slicePeak = a
+                if (metering) {
+                    meter.add(y)
+                    val a = abs(y)
+                    if (a > slicePeak) slicePeak = a
+                }
                 if (encoding == C.ENCODING_PCM_16BIT) {
                     out.putShort((y * 32767f).coerceIn(-32768f, 32767f).toInt().toShort())
                 } else {
                     out.putFloat(y)
                 }
             }
-            sliceFrames++
-            if (sliceFrames >= sampleRate / 20) { // ~50 ms slice
-                waveform[waveformIndex] = slicePeak.coerceAtMost(1f)
-                waveformIndex = (waveformIndex + 1) % WAVEFORM_BUCKETS
-                slicePeak = 0f
-                sliceFrames = 0
+            if (metering) {
+                sliceFrames++
+                if (sliceFrames >= sampleRate / 20) { // ~50 ms slice
+                    waveform[waveformIndex] = slicePeak.coerceAtMost(1f)
+                    waveformIndex = (waveformIndex + 1) % WAVEFORM_BUCKETS
+                    slicePeak = 0f
+                    sliceFrames = 0
+                }
             }
         }
         while (input.hasRemaining()) out.put(input.get())
@@ -144,9 +225,8 @@ class DynamicsProcessor(
             frame[1] = mixed
         }
         if (s.balance != 0f && channels >= 2) {
-            val (left, right) = ChannelMix.balanceGains(s.balance)
-            frame[0] *= left
-            frame[1] *= right
+            frame[0] *= balanceLeft
+            frame[1] *= balanceRight
         }
         var peak = 0f
         for (ch in 0 until channels) {
@@ -162,6 +242,7 @@ class DynamicsProcessor(
     }
 
     private fun publishLevel() {
+        if (!hasMeterSubscribers()) return
         val now = System.currentTimeMillis()
         if (now - lastPublishMs < METER_INTERVAL_MS) return
         lastPublishMs = now
@@ -177,6 +258,7 @@ class DynamicsProcessor(
     }
 
     override fun onReset() {
+        configuredFor = null
         sampleRate = 0
         channels = 0
         encoding = C.ENCODING_INVALID

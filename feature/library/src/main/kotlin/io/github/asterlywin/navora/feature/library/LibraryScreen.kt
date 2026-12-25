@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.feature.library
 
 import android.app.Activity
+import android.util.Log
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -76,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -84,6 +88,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import io.github.asterlywin.navora.core.domain.LibraryStatistics
 import io.github.asterlywin.navora.core.domain.LibraryStats
 import io.github.asterlywin.navora.core.domain.TrackSubView
@@ -121,10 +127,19 @@ fun LibraryScreen(
     controller: PlaybackController,
     onAddToPlaylist: (List<Track>) -> Unit,
     trackActions: TrackActionCallbacks? = null,
+    /** Opens Now Playing after a track tap / play-all (host navigation). */
+    onTrackPlayed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val playback by controller.state.collectAsStateWithLifecycle()
+    // Only the current track id is read here; collecting the whole
+    // playback state recomposed the entire library screen (group mapping
+    // included) on every 500ms position tick.
+    val currentTrackId by remember(controller) {
+        controller.state
+            .map { it.currentTrack?.id }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
     var sortMenuOpen by remember { mutableStateOf(false) }
     var layoutMenuOpen by remember { mutableStateOf(false) }
     var statsOpen by remember { mutableStateOf(false) }
@@ -133,8 +148,27 @@ fun LibraryScreen(
     var detailArtwork by rememberSaveable { mutableStateOf<String?>(null) }
     var detailIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     val detailTracks = remember(detailIds, state.allTracks) {
-        val byId = state.allTracks.associateBy { it.id }
-        detailIds.mapNotNull { byId[it] }
+        if (detailIds.isEmpty()) {
+            emptyList()
+        } else {
+            val byId = state.allTracks.associateBy { it.id }
+            detailIds.mapNotNull { byId[it] }
+        }
+    }
+    // Artist tile cover: prefer artwork from a track with a real album
+    // name. Only computed on the artists tab — grouping the whole library
+    // on the main thread for every other tab was wasted work per emission.
+    val artistArtwork = remember(state.allTracks, state.tab) {
+        if (state.tab != LibraryTab.ARTISTS) {
+            emptyMap()
+        } else {
+            val byArtist = state.allTracks.groupBy { it.artistDisplay }
+            byArtist.mapValues { (_, artistTracks) ->
+                artistTracks.firstOrNull {
+                    it.artworkUri != null && it.album.isNotBlank()
+                }?.artworkUri ?: artistTracks.firstNotNullOfOrNull { it.artworkUri }
+            }
+        }
     }
     var groupStats by remember { mutableStateOf<Pair<String, LibraryStats>?>(null) }
     val context = LocalContext.current
@@ -162,8 +196,13 @@ fun LibraryScreen(
     }
     fun playShuffled(tracks: List<Track>) {
         if (tracks.isEmpty()) return
-        controller.setShuffle(true)
-        controller.playQueue(tracks.shuffled(), 0)
+        controller.playQueue(tracks, 0, 0L, shuffle = true)
+        onTrackPlayed()
+    }
+    fun playAll(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        controller.playQueue(tracks, 0)
+        onTrackPlayed()
     }
 
     if (statsOpen) {
@@ -193,7 +232,7 @@ fun LibraryScreen(
                         contentDescription = stringResource(R.string.library_back),
                     )
                 }
-                Artwork(detailArtwork, null, Modifier.size(86.7.dp))
+                Artwork(detailArtwork, null, Modifier.size(86.7.dp), requestSizePx = 256)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -233,7 +272,7 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = {
-                    if (detailTracks.isNotEmpty()) controller.playQueue(detailTracks, 0)
+                    playAll(detailTracks)
                 }) {
                     Icon(
                         Icons.Filled.PlayArrow,
@@ -275,11 +314,13 @@ fun LibraryScreen(
             } else {
                 TrackList(
                     tracks = detailTracks,
-                    currentTrackId = playback.currentTrack?.id,
+                    currentTrackId = currentTrackId,
                     controller = controller,
                     viewModel = viewModel,
                     onAddToPlaylist = onAddToPlaylist,
                     trackActions = trackActions,
+                    onTrackPlayed = onTrackPlayed,
+                    showHeaderActions = false,
                 )
             }
             return@Column
@@ -406,7 +447,7 @@ fun LibraryScreen(
                             putExtra(RecognizerIntent.EXTRA_PROMPT, voicePrompt)
                         },
                     )
-                }
+                }.onFailure { Log.e("LibraryScreen", "Voice search launch failed", it) }
             }) {
                 Icon(
                     Icons.Filled.Mic,
@@ -537,10 +578,7 @@ fun LibraryScreen(
 
         val groupActions = GroupActions(
             onOpen = ::openGroup,
-            onPlay = { group ->
-                val tracks = tracksOf(group)
-                if (tracks.isNotEmpty()) controller.playQueue(tracks, 0)
-            },
+            onPlay = { group -> playAll(tracksOf(group)) },
             onPlayShuffled = { group -> playShuffled(tracksOf(group)) },
             onAddToQueue = { group -> controller.addAllToQueue(tracksOf(group)) },
             onSendToPlaylists = { group -> onAddToPlaylist(tracksOf(group)) },
@@ -564,11 +602,12 @@ fun LibraryScreen(
                 } else {
                     TrackList(
                         tracks = state.tracks,
-                        currentTrackId = playback.currentTrack?.id,
+                        currentTrackId = currentTrackId,
                         controller = controller,
                         viewModel = viewModel,
                         onAddToPlaylist = onAddToPlaylist,
                         trackActions = trackActions,
+                        onTrackPlayed = onTrackPlayed,
                         sectionLabel = sectionLabelFor(state.sort, state.subView),
                     )
                 }
@@ -579,11 +618,12 @@ fun LibraryScreen(
                 } else {
                     TrackList(
                         tracks = state.favorites,
-                        currentTrackId = playback.currentTrack?.id,
+                        currentTrackId = currentTrackId,
                         controller = controller,
                         viewModel = viewModel,
                         onAddToPlaylist = onAddToPlaylist,
                         trackActions = trackActions,
+                        onTrackPlayed = onTrackPlayed,
                         sectionLabel = sectionLabelFor(state.sort, TrackSubView.ALL),
                     )
                 }
@@ -625,8 +665,7 @@ fun LibraryScreen(
                             artist.trackCount,
                             artist.trackCount,
                         ),
-                        artworkUri = state.allTracks
-                            .firstOrNull { it.artistDisplay == artist.name }?.artworkUri,
+                        artworkUri = artistArtwork[artist.name],
                         trackIds = artist.trackIds,
                         icon = Icons.Filled.Person,
                     )
@@ -815,13 +854,13 @@ private fun GroupRow(group: GroupItem, actions: GroupActions) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (group.artworkUri != null) {
-                Artwork(group.artworkUri, null, Modifier.size(42.7.dp))
+                Artwork(group.artworkUri, null, Modifier.size(42.7.dp), requestSizePx = 128)
             } else if (group.icon != null) {
                 Box(Modifier.size(42.7.dp), contentAlignment = Alignment.Center) {
                     Icon(group.icon, contentDescription = null)
                 }
             } else {
-                Artwork(null, null, Modifier.size(42.7.dp))
+                Artwork(null, null, Modifier.size(42.7.dp), requestSizePx = 128)
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -875,6 +914,7 @@ private fun GroupCard(group: GroupItem, compact: Boolean, actions: GroupActions)
                     group.artworkUri,
                     null,
                     Modifier.fillMaxWidth().aspectRatio(1f),
+                    requestSizePx = 512,
                 )
             } else {
                 Box(
@@ -985,7 +1025,13 @@ private fun StatisticsDialog(title: String, stats: LibraryStats, onDismiss: () -
         onDismissRequest = onDismiss,
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
-            Column {
+            // Nine rows overflow short landscape screens; cap + scroll.
+            val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp
+            Column(
+                Modifier
+                    .heightIn(max = maxHeight)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 StatRow(R.string.library_stats_tracks, stats.trackCount.toString())
                 StatRow(R.string.library_stats_albums, stats.albumCount.toString())
                 StatRow(R.string.library_stats_artists, stats.artistCount.toString())
@@ -1108,10 +1154,29 @@ private fun TrackList(
     viewModel: LibraryViewModel,
     onAddToPlaylist: (List<Track>) -> Unit,
     trackActions: TrackActionCallbacks? = null,
+    onTrackPlayed: () -> Unit = {},
+    /** Songs/Favorites header: play-all / shuffle / enqueue (group detail
+     *  already has its own header row, so it turns this off). */
+    showHeaderActions: Boolean = true,
     sectionLabel: ((Track) -> String)? = null,
 ) {
+    fun playAt(index: Int) {
+        val track = tracks.getOrNull(index) ?: return
+        if (track.id == currentTrackId) {
+            // Tapping the current track toggles instead of restarting it.
+            controller.togglePlayPause()
+        } else {
+            controller.playQueue(tracks, index)
+        }
+        onTrackPlayed()
+    }
     var ratingTrack by remember { mutableStateOf<Track?>(null) }
-    var mode by remember { mutableStateOf(TrackListMode.NORMAL) }
+    var modeName by rememberSaveable { mutableStateOf(TrackListMode.NORMAL.name) }
+    val mode = TrackListMode.entries.firstOrNull { it.name == modeName }
+        ?: TrackListMode.NORMAL
+    fun setMode(value: TrackListMode) {
+        modeName = value.name
+    }
     val selection = remember { TrackSelection() }
     ratingTrack?.let { track ->
         AlertDialog(
@@ -1150,8 +1215,53 @@ private fun TrackList(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (showHeaderActions) {
+                        IconButton(
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    controller.playQueue(tracks, 0)
+                                    onTrackPlayed()
+                                }
+                            },
+                            enabled = tracks.isNotEmpty(),
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(
+                                    R.string.library_play_all,
+                                ),
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    controller.playQueue(tracks, 0, 0L, shuffle = true)
+                                    onTrackPlayed()
+                                }
+                            },
+                            enabled = tracks.isNotEmpty(),
+                        ) {
+                            Icon(
+                                Icons.Filled.Shuffle,
+                                contentDescription = stringResource(
+                                    R.string.library_play_shuffled,
+                                ),
+                            )
+                        }
+                        IconButton(
+                            onClick = { controller.addAllToQueue(tracks) },
+                            enabled = tracks.isNotEmpty(),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.QueueMusic,
+                                contentDescription = stringResource(
+                                    R.string.library_add_to_queue,
+                                ),
+                            )
+                        }
+                    }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { mode = TrackListMode.SELECTION }) {
+                    IconButton(onClick = { setMode(TrackListMode.SELECTION) }) {
                         Icon(
                             Icons.Filled.CheckBox,
                             contentDescription = stringResource(
@@ -1166,16 +1276,46 @@ private fun TrackList(
                 currentTrackId = currentTrackId,
                 mode = mode,
                 selection = selection,
-                onModeChange = { mode = it },
-                onPlay = { index -> controller.playQueue(tracks, index) },
+                onModeChange = { setMode(it) },
+                onPlay = { index -> playAt(index) },
                 sectionLabel = sectionLabel,
                 menuActions = { selected ->
                     val track = selected.first()
                     TrackMenuActions(
                         play = {
                             val index = tracks.indexOfFirst { it.id == track.id }
-                            if (index >= 0) controller.playQueue(tracks, index)
+                            if (index >= 0) playAt(index)
                         },
+                        fileInfo = trackActions?.let { { it.onFileInfo(track) } },
+                        addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
+                        addToQueue = { controller.addAllToQueue(selected) },
+                        insertAfterPlaying = { controller.playNextAll(selected) },
+                        queueManager = trackActions?.let { { it.onOpenQueue() } },
+                        addToQueueBeginning = { controller.addToQueueBeginning(selected) },
+                        removeFromQueue = {
+                            val queue = controller.state.value.queue
+                            queue.indices.reversed()
+                                .filter { queue[it].id == track.id }
+                                .forEach { controller.removeFromQueue(it) }
+                        },
+                        clearQueue = { controller.clearQueue() },
+                        share = trackActions?.let { { it.onShare(selected) } },
+                        copyTo = trackActions?.let { { it.onCopyTo(selected) } },
+                        moveTo = trackActions?.let { { it.onMoveTo(selected) } },
+                        sendToPlaylists = { onAddToPlaylist(selected) },
+                        setRingtone = trackActions?.let { { it.onSetRingtone(track) } },
+                        removeFromDevice = trackActions?.let {
+                            { it.onRemoveFromDevice(selected) }
+                        },
+                        toggleFavorite = { viewModel.toggleFavorite(track) },
+                        isFavorite = track.isFavorite,
+                        rate = { ratingTrack = track },
+                    )
+                },
+                menuActionsAt = { index, selected ->
+                    val track = selected.first()
+                    TrackMenuActions(
+                        play = { playAt(index) },
                         fileInfo = trackActions?.let { { it.onFileInfo(track) } },
                         addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
                         addToQueue = { controller.addAllToQueue(selected) },
@@ -1210,27 +1350,25 @@ private fun TrackList(
                 count = selection.count,
                 onClose = {
                     selection.clear()
-                    mode = TrackListMode.NORMAL
+                    setMode(TrackListMode.NORMAL)
                 },
                 onSelectAll = { selection.selectAll(tracks.map { it.id }) },
                 onInvert = { selection.invert(tracks.map { it.id }) },
                 onAddToQueue = {
-                    controller.addAllToQueue(tracks.filter { it.id in selection.selectedIds })
+                    controller.addAllToQueue(selection.selectedTracks(tracks))
                     selection.clear()
-                    mode = TrackListMode.NORMAL
+                    setMode(TrackListMode.NORMAL)
                 },
                 onSendToPlaylists = {
-                    onAddToPlaylist(tracks.filter { it.id in selection.selectedIds })
+                    onAddToPlaylist(selection.selectedTracks(tracks))
                     selection.clear()
-                    mode = TrackListMode.NORMAL
+                    setMode(TrackListMode.NORMAL)
                 },
                 onDelete = trackActions?.let { actions ->
                     {
-                        actions.onRemoveFromDevice(
-                            tracks.filter { it.id in selection.selectedIds },
-                        )
+                        actions.onRemoveFromDevice(selection.selectedTracks(tracks))
                         selection.clear()
-                        mode = TrackListMode.NORMAL
+                        setMode(TrackListMode.NORMAL)
                     }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter),

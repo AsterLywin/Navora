@@ -8,7 +8,9 @@ import io.github.asterlywin.navora.core.dspmath.PeakLimiter
 import io.github.asterlywin.navora.core.dspmath.PeakNormalizer
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import io.github.asterlywin.navora.core.dspmath.UserEqPreset
+import io.github.asterlywin.navora.core.model.FileBrowserSort
 import io.github.asterlywin.navora.core.model.LibraryLayout
+import io.github.asterlywin.navora.core.model.PlaylistManagerSort
 import io.github.asterlywin.navora.core.model.TrackSort
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -188,6 +190,9 @@ data class NavoraSettings(
     val shakeEnabled: Boolean = false,
     /** Shake sensitivity 1..10; higher = easier to trigger. */
     val shakeSensitivity: Int = 5,
+    // W7 managers (audit §3-7/§3-10): persisted list orders.
+    val playlistManagerSort: PlaylistManagerSort = PlaylistManagerSort.NAME,
+    val fileBrowserSort: FileBrowserSort = FileBrowserSort.NAME,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -333,6 +338,8 @@ data class NavoraSettings(
         put(KEY_GESTURE_ACTIONS, encodeGestureActions(gestureActions))
         put(KEY_SHAKE_ENABLED, shakeEnabled.toString())
         put(KEY_SHAKE_SENSITIVITY, shakeSensitivity.coerceIn(1, 10).toString())
+        put(KEY_PLAYLIST_MANAGER_SORT, playlistManagerSort.name)
+        put(KEY_FILE_BROWSER_SORT, fileBrowserSort.name)
     }
 
     companion object {
@@ -418,11 +425,13 @@ data class NavoraSettings(
         const val KEY_GESTURE_ACTIONS = "gesture_actions"
         const val KEY_SHAKE_ENABLED = "shake_enabled"
         const val KEY_SHAKE_SENSITIVITY = "shake_sensitivity"
+        const val KEY_PLAYLIST_MANAGER_SORT = "playlist_manager_sort"
+        const val KEY_FILE_BROWSER_SORT = "file_browser_sort"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
             val defaults = NavoraSettings()
-            val rawGains = map[KEY_EQ_GAINS]
+            val rawGains = map[KEY_EQ_GAINS]?.takeIf { it.length <= 4_096 }
                 ?.split(",")
                 ?.map { it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() } }
             val eqEnabled = map[KEY_EQ_ENABLED]?.toBooleanStrictOrNull()
@@ -461,7 +470,8 @@ data class NavoraSettings(
                 replayGainPreventClipping = map[KEY_RG_CLIP]?.toBooleanStrictOrNull()
                     ?: defaults.replayGainPreventClipping,
                 excludedFolders = map[KEY_EXCLUDED_FOLDERS]
-                    ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                    ?.split("\n")?.asSequence()?.map { it.trim().take(2_048) }
+                    ?.filter { it.isNotEmpty() }?.take(1_000)?.toSet()
                     ?: defaults.excludedFolders,
                 resumeOnStart = map[KEY_RESUME]?.toBooleanStrictOrNull() ?: defaults.resumeOnStart,
                 sleepTimerMinutes = map[KEY_SLEEP_MINUTES]?.toIntOrNull()
@@ -473,7 +483,8 @@ data class NavoraSettings(
                 libraryGridColumns = (map[KEY_LIBRARY_GRID_COLUMNS]?.toIntOrNull()
                     ?: defaults.libraryGridColumns).coerceIn(2, 6),
                 pinnedFolders = map[KEY_PINNED_FOLDERS]
-                    ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                    ?.split("\n")?.asSequence()?.map { it.trim().take(2_048) }
+                    ?.filter { it.isNotEmpty() }?.take(1_000)?.toSet()
                     ?: defaults.pinnedFolders,
                 autoBookmark = map[KEY_AUTO_BOOKMARK]?.toBooleanStrictOrNull()
                     ?: defaults.autoBookmark,
@@ -509,9 +520,9 @@ data class NavoraSettings(
                 bitPerfect = map[KEY_BIT_PERFECT]?.toBooleanStrictOrNull()
                     ?: defaults.bitPerfect,
                 safRoots = map[KEY_SAF_ROOTS]
-                    ?.split("\n")?.map { it.trim() }
+                    ?.split("\n")?.asSequence()?.map { it.trim().take(8_192) }
                     ?.filter { it.startsWith("content://") }
-                    ?.distinct()?.take(32)
+                    ?.distinct()?.take(32)?.toList()
                     ?: defaults.safRoots,
                 autoScanSaf = map[KEY_AUTO_SCAN_SAF]?.toBooleanStrictOrNull()
                     ?: defaults.autoScanSaf,
@@ -605,6 +616,12 @@ data class NavoraSettings(
                     ?: defaults.shakeEnabled,
                 shakeSensitivity = (map[KEY_SHAKE_SENSITIVITY]?.toIntOrNull()
                     ?: defaults.shakeSensitivity).coerceIn(1, 10),
+                playlistManagerSort = enumOrDefault(
+                    map[KEY_PLAYLIST_MANAGER_SORT], defaults.playlistManagerSort,
+                ),
+                fileBrowserSort = enumOrDefault(
+                    map[KEY_FILE_BROWSER_SORT], defaults.fileBrowserSort,
+                ),
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.
@@ -636,7 +653,8 @@ data class NavoraSettings(
 
         internal fun decodeUserPresets(raw: String?): List<UserEqPreset> {
             if (raw.isNullOrBlank()) return emptyList()
-            return raw.split("\n").mapNotNull { line ->
+            if (raw.length > 262_144) return emptyList()
+            return raw.lineSequence().take(UserEqPreset.MAX_PRESETS * 4).mapNotNull { line ->
                 val parts = line.split("\t")
                 if (parts.size != 3) return@mapNotNull null
                 val name = decodePercent(parts[0])
@@ -655,24 +673,29 @@ data class NavoraSettings(
                     preampDb = finiteFloat(parts[2], 0f)
                         .coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB),
                 )
-            }.distinctBy { it.name }.take(UserEqPreset.MAX_PRESETS)
+            }.toList().distinctBy { it.name }.take(UserEqPreset.MAX_PRESETS)
         }
 
         private fun decodePercent(raw: String): String? {
-            val bytes = mutableListOf<Byte>()
+            if (raw.length > 4_096) return null
+            val bytes = ByteArray(raw.length)
+            var count = 0
             var i = 0
             while (i < raw.length) {
                 if (raw[i] == '%') {
                     if (i + 2 >= raw.length) return null
                     val value = raw.substring(i + 1, i + 3).toIntOrNull(16) ?: return null
-                    bytes.add(value.toByte())
+                    bytes[count++] = value.toByte()
                     i += 3
                 } else {
-                    bytes.add(raw[i].code.toByte())
+                    if (raw[i].code > 0x7F) return null
+                    bytes[count++] = raw[i].code.toByte()
                     i++
                 }
             }
-            return runCatching { bytes.toByteArray().decodeToString() }.getOrNull()
+            return runCatching {
+                bytes.copyOf(count).decodeToString(throwOnInvalidSequence = true)
+            }.getOrNull()
         }
 
         private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =

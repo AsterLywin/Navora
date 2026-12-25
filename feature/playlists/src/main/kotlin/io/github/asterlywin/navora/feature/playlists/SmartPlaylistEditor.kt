@@ -27,10 +27,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -42,6 +44,8 @@ import io.github.asterlywin.navora.core.model.SmartOperator
 import io.github.asterlywin.navora.core.model.SmartPlaylistRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSort
+import io.github.asterlywin.navora.core.ui.NameValidation
+import io.github.asterlywin.navora.core.ui.validateName
 
 /**
  * Rule editor for smart playlists: conditions (field/operator/value),
@@ -54,6 +58,8 @@ fun SmartPlaylistEditor(
     initialRules: SmartPlaylistRules,
     initialAutoUpdate: Boolean,
     library: List<Track>,
+    /** W7: names already taken; duplicates are refused like every dialog. */
+    existingNames: Collection<String> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (name: String, rules: SmartPlaylistRules, autoUpdate: Boolean) -> Unit,
 ) {
@@ -66,6 +72,11 @@ fun SmartPlaylistEditor(
         mutableStateOf(if (initialRules.limit > 0) initialRules.limit.toString() else "")
     }
     var autoUpdate by remember { mutableStateOf(initialAutoUpdate) }
+    var nameTouched by remember { mutableStateOf(false) }
+    // Editing may keep its own name; creating (initial "") may not reuse one.
+    val nameValidation = validateName(
+        name, existingNames, excludeName = initialName.ifBlank { null },
+    )
 
     val rules = SmartPlaylistRules(
         conditions = conditions,
@@ -74,8 +85,14 @@ fun SmartPlaylistEditor(
         ascending = ascending,
         limit = limitText.toIntOrNull()?.coerceIn(0, SmartPlaylistEngine.MAX_LIMIT) ?: 0,
     )
-    val previewCount = remember(rules, library) {
-        SmartPlaylistEngine.evaluate(library, rules).size
+    // Live preview evaluated the whole library on the main thread per
+    // keystroke in a condition value. Debounce + evaluate on Default;
+    // the previous count stays up while the next one computes.
+    val previewCount by produceState(initialValue = 0, rules, library) {
+        kotlinx.coroutines.delay(150)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            SmartPlaylistEngine.evaluate(library, rules).size
+        }
     }
 
     AlertDialog(
@@ -84,16 +101,39 @@ fun SmartPlaylistEditor(
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 520.dp)
+                    // Cap by screen height: a fixed 520dp pushed the
+                    // buttons off short landscape screens.
+                    .heightIn(
+                        max = minOf(
+                            520.dp,
+                            (LocalConfiguration.current.screenHeightDp * 0.62f).dp,
+                        ),
+                    )
                     .verticalScroll(rememberScrollState()),
             ) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { name = it; nameTouched = true },
                     label = { Text(stringResource(R.string.smart_name)) },
                     singleLine = true,
+                    isError = nameTouched && nameValidation != NameValidation.OK,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (nameTouched && nameValidation != NameValidation.OK) {
+                    Text(
+                        text = stringResource(
+                            if (nameValidation == NameValidation.DUPLICATE) {
+                                io.github.asterlywin.navora.core.ui.R.string
+                                    .dialog_name_duplicate
+                            } else {
+                                io.github.asterlywin.navora.core.ui.R.string
+                                    .dialog_name_empty
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Spacer(Modifier.size(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -198,8 +238,12 @@ fun SmartPlaylistEditor(
         },
         confirmButton = {
             TextButton(
-                onClick = { if (name.isNotBlank()) onConfirm(name.trim(), rules, autoUpdate) },
-                enabled = name.isNotBlank(),
+                onClick = {
+                    if (nameValidation == NameValidation.OK) {
+                        onConfirm(name.trim(), rules, autoUpdate)
+                    }
+                },
+                enabled = nameValidation == NameValidation.OK,
             ) { Text(stringResource(R.string.playlists_save)) }
         },
         dismissButton = {

@@ -93,4 +93,9 @@
   <string name="network_error_protocol">The server answered in a way Navora does not understand.</string>
   <string name="network_error_invalid">Check the source settings.</string>
   <string name="network_error_unknown">The network operation failed.</string>
+  <string name="files_play_folder_failed">Could not play this folder. Check folder access.</string>
+  <string name="files_play_folder_empty">No audio files in this folder.</string>
+  <string name="tag_cover_too_large">That cover image is too large (over 8 MB).</string>
+  <string name="tag_cover_failed">That cover image could not be read.</string>
+  <string name="files_tag_update_failed">Tags saved, but the library could not be updated.</string>
 </resources>

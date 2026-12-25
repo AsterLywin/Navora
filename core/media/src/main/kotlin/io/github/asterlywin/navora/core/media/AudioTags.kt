@@ -147,6 +147,7 @@ object AudioTagCodec {
     private const val MAX_LYRICS_CHARS: Int = 1_000_000
     private const val MAX_ARTWORK_BYTES: Int = 32 * 1024 * 1024
     private const val MAX_FRAMES: Int = 10_000
+    private const val MAX_METADATA_BYTES: Long = 64L * 1024 * 1024
 
     // ------------------------------------------------------------------ read
 
@@ -381,7 +382,9 @@ object AudioTagCodec {
             genre = genre, composer = composer, year = year, trackNumber = trackNumber,
             discNumber = discNumber, lyrics = lyrics, artwork = artwork,
             artworkMimeType = artworkMimeType, format = format, editable = editable,
-            durationMs = durationMs,
+            // Hostile TLEN/mvhd/granule values overflowed into negative or
+            // absurd durations; 30 days bounds every downstream computation.
+            durationMs = durationMs.coerceIn(0L, 30L * 24 * 60 * 60 * 1000),
         )
 
         /** Fills still-empty fields from [other] (lower-priority source). */
@@ -529,7 +532,8 @@ object AudioTagCodec {
             return genreNames.getOrNull(index) ?: value
         }
         if (value.isNotEmpty() && value.all { it.isDigit() }) {
-            return genreNames.getOrNull(value.toInt()) ?: value
+            // toInt() on a 20-digit genre threw and read() discarded ALL tags.
+            return value.toIntOrNull()?.let { genreNames.getOrNull(it) } ?: value
         }
         return value
     }
@@ -992,12 +996,18 @@ object AudioTagCodec {
         var offset = 4
         var sawLast = false
         var truncated = false
+        var metadataBytes = 0L
         while (offset + 4 <= bytes.size && blocks.size < MAX_FRAMES) {
             val header = bytes.u8(offset)
             val isLast = header and 0x80 != 0
             val type = header and 0x7F
             val length = bytes.be24(offset + 1)
-            if (type == 127 || offset + 4L + length > bytes.size) {
+            // Every block is copied; a file with no last-block flag used
+            // to copy its entire audio payload block by block.
+            metadataBytes += length
+            if (type == 127 || offset + 4L + length > bytes.size ||
+                metadataBytes > MAX_METADATA_BYTES
+            ) {
                 truncated = true
                 break
             }
@@ -1557,11 +1567,34 @@ object AudioTagCodec {
 
     // ------------------------------------------------------------------ WAV
 
-    private class WavChunk(val id: String, val data: ByteArray)
+    /**
+     * A WAV chunk as a range into the source (or an owned replacement).
+     * Copying every chunk duplicated the whole `data` chunk — a 256 MB
+     * WAV edit held the audio three times over and OOMed low-RAM phones.
+     */
+    private class WavChunk(
+        val id: String,
+        private val source: ByteArray,
+        private val offset: Int = 0,
+        val size: Int = source.size,
+    ) {
+        /** Materialises the chunk; only call for small metadata chunks. */
+        val data: ByteArray
+            get() = if (offset == 0 && size == source.size) {
+                source
+            } else {
+                source.copyOfRange(offset, offset + size)
+            }
+
+        fun writeTo(out: ByteArrayOutputStream) {
+            out.write(source, offset, size)
+        }
+    }
 
     private class WavParsed(
         val chunks: List<WavChunk>,
-        val tail: ByteArray,
+        val tailSource: ByteArray,
+        val tailOffset: Int,
         val valid: Boolean,
         val fields: Fields,
     )
@@ -1582,13 +1615,11 @@ object AudioTagCodec {
                 valid = false
                 break
             }
-            val data = bytes.copyOfRange(offset + 8, (offset + 8 + size).toInt())
-            chunks.add(WavChunk(id, data))
+            chunks.add(WavChunk(id, bytes, offset + 8, size.toInt()))
             offset += 8 + size.toInt() + (size.toInt() and 1)
             if (offset > bytes.size) offset = bytes.size // missing final pad byte
         }
-        val tail = if (offset < bytes.size) bytes.copyOfRange(offset, bytes.size)
-            else ByteArray(0)
+        val tailOffset = minOf(offset, bytes.size)
         if (chunks.isEmpty()) valid = false
 
         val infoFields = Fields()
@@ -1597,8 +1628,8 @@ object AudioTagCodec {
         var dataSize = 0L
         for (chunk in chunks) {
             when (chunk.id) {
-                "fmt " -> if (chunk.data.size >= 12) byteRate = chunk.data.le32(8)
-                "data" -> if (dataSize == 0L) dataSize = chunk.data.size.toLong()
+                "fmt " -> if (chunk.size in 12..4096) byteRate = chunk.data.le32(8)
+                "data" -> if (dataSize == 0L) dataSize = chunk.size.toLong()
                 "LIST" -> parseWavInfo(chunk.data, infoFields)
                 "id3 ", "ID3 " -> {
                     val parsed = parseId3(chunk.data, 0, chunk.data.size)
@@ -1613,7 +1644,7 @@ object AudioTagCodec {
         if (fields.durationMs == 0L && byteRate > 0 && dataSize > 0) {
             fields.durationMs = dataSize * 1000L / byteRate
         }
-        return WavParsed(chunks, tail, valid, fields)
+        return WavParsed(chunks, bytes, tailOffset, valid, fields)
     }
 
     private fun parseWavInfo(listData: ByteArray, fields: Fields) {
@@ -1684,7 +1715,7 @@ object AudioTagCodec {
         }
         if (infoChanges.isNotEmpty()) {
             val infoIndex = chunks.indexOfFirst {
-                it.id == "LIST" && it.data.size >= 4 && it.data.startsWithAscii(0, "INFO")
+                it.id == "LIST" && it.size >= 4 && it.data.startsWithAscii(0, "INFO")
             }
             val rebuilt = rebuildWavInfo(
                 if (infoIndex >= 0) chunks[infoIndex].data else null,
@@ -1741,20 +1772,27 @@ object AudioTagCodec {
             )
         }
 
-        val body = ByteArrayOutputStream()
-        body.write("WAVE".toByteArray(Charsets.US_ASCII))
-        for (chunk in chunks) {
-            body.write(chunk.id.toByteArray(Charsets.ISO_8859_1))
-            body.writeLe32(chunk.data.size.toLong())
-            body.write(chunk.data)
-            if (chunk.data.size and 1 == 1) body.write(0)
-        }
-        body.write(parsed.tail)
-
-        val out = ByteArrayOutputStream()
+        // Single output buffer sized up front; the old body+out pair held
+        // the whole file twice more on top of the chunk copies.
+        var bodySize = 4L
+        for (chunk in chunks) bodySize += 8L + chunk.size + (chunk.size and 1)
+        bodySize += parsed.tailSource.size - parsed.tailOffset
+        if (bodySize > Int.MAX_VALUE - 8) return null
+        val out = ByteArrayOutputStream((bodySize + 8).toInt())
         out.write("RIFF".toByteArray(Charsets.US_ASCII))
-        out.writeLe32(body.size().toLong())
-        out.write(body.toByteArray())
+        out.writeLe32(bodySize)
+        out.write("WAVE".toByteArray(Charsets.US_ASCII))
+        for (chunk in chunks) {
+            out.write(chunk.id.toByteArray(Charsets.ISO_8859_1))
+            out.writeLe32(chunk.size.toLong())
+            chunk.writeTo(out)
+            if (chunk.size and 1 == 1) out.write(0)
+        }
+        out.write(
+            parsed.tailSource,
+            parsed.tailOffset,
+            parsed.tailSource.size - parsed.tailOffset,
+        )
         return out.toByteArray()
     }
 

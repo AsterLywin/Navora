@@ -42,4 +42,10 @@
     <string name="action_done">انجام شد</string>
     <string name="action_manual_sort">مرتب‌سازی دستی</string>
     <string name="action_search_mode">جستجو</string>
+    <string name="dialog_cancel">لغو</string>
+    <string name="dialog_name_empty">نام نباید خالی باشد</string>
+    <string name="dialog_name_duplicate">نامی با این عنوان از قبل هست</string>
+    <string name="dialog_delete">حذف</string>
+    <string name="dialog_save">ذخیره</string>
+    <string name="dialog_close">بستن</string>
 </resources>

@@ -207,7 +207,7 @@ class W6GesturesEqTest {
         compose.onNodeWithText("Allow gestures").performScrollTo()
         compose.waitForIdle()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
-        val file = File("/home/hatch/workspace/your_files/navora-w6-preview.png")
+        val file = previewFile("navora-w6-preview.png")
         file.parentFile?.mkdirs()
         FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)

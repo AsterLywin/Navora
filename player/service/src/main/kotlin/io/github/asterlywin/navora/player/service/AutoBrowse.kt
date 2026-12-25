@@ -67,6 +67,12 @@ object AutoBrowse {
         kind = AutoNode.Kind.ROOT,
     )
 
+    /**
+     * Children of [parentId]. [offset]/[limit] window the result BEFORE
+     * nodes are built: Android Auto pages through e.g. Songs, and building
+     * a node (subtitle join, artwork lookup) for every track in a 10k
+     * library per page request is the browse lag.
+     */
     fun children(
         parentId: String,
         tracks: List<Track>,
@@ -74,7 +80,12 @@ object AutoBrowse {
         playlistTracks: Map<Long, List<Track>>,
         titles: Titles,
         visibility: Visibility = Visibility(),
-    ): List<AutoNode> = when {
+        offset: Int = 0,
+        limit: Int = Int.MAX_VALUE,
+    ): List<AutoNode> {
+        fun <T> List<T>.window(): List<T> =
+            drop(offset.coerceAtLeast(0)).take(limit.coerceAtLeast(0))
+        return when {
         parentId == ROOT_ID -> buildList {
             if (visibility.showLibrary) {
                 add(AutoNode(SONGS_ID, titles.songs, isBrowsable = true, kind = AutoNode.Kind.SONGS))
@@ -106,16 +117,16 @@ object AutoBrowse {
         }
         // A hidden category stays hidden even for a stale/cached id.
         parentId == SONGS_ID ->
-            if (visibility.showLibrary) sorted(tracks).map { trackNode(it) } else emptyList()
+            if (visibility.showLibrary) sorted(tracks).window().map { trackNode(it) } else emptyList()
         parentId == FAVORITES_ID ->
             if (visibility.showFavorites) {
-                sorted(tracks.filter { it.isFavorite }).map { trackNode(it) }
+                sorted(tracks.filter { it.isFavorite }).window().map { trackNode(it) }
             } else {
                 emptyList()
             }
         parentId == FOLDERS_ID ->
             if (visibility.showFolders) {
-                LibraryGrouping.folders(tracks).map { folder ->
+                LibraryGrouping.folders(tracks).window().map { folder ->
                     AutoNode(
                         mediaId = folderId(folder.path),
                         title = folder.path.substringAfterLast('/').ifBlank { "/" },
@@ -130,7 +141,7 @@ object AutoBrowse {
                 emptyList()
             }
         parentId == ALBUMS_ID && !visibility.showLibrary -> emptyList()
-        parentId == ALBUMS_ID -> LibraryGrouping.albums(tracks).map { album ->
+        parentId == ALBUMS_ID -> LibraryGrouping.albums(tracks).window().map { album ->
             AutoNode(
                 mediaId = albumId(album.title, album.artist),
                 title = album.title,
@@ -142,18 +153,26 @@ object AutoBrowse {
             )
         }
         parentId == ARTISTS_ID && !visibility.showLibrary -> emptyList()
-        parentId == ARTISTS_ID -> LibraryGrouping.artists(tracks).map { artist ->
+        parentId == ARTISTS_ID -> {
+            val artworkByArtist = HashMap<String, String?>()
+            for (track in tracks) {
+                if (track.artistDisplay !in artworkByArtist) {
+                    artworkByArtist[track.artistDisplay] = track.artworkUri
+                }
+            }
+            LibraryGrouping.artists(tracks).window().map { artist ->
             AutoNode(
                 mediaId = artistId(artist.name),
                 title = artist.name,
-                artworkUri = tracks.firstOrNull { it.artistDisplay == artist.name }?.artworkUri,
+                artworkUri = artworkByArtist[artist.name],
                 isBrowsable = true,
                 isPlayable = true,
                 kind = AutoNode.Kind.ARTIST,
             )
+            }
         }
         parentId == PLAYLISTS_ID && !visibility.showLibrary -> emptyList()
-        parentId == PLAYLISTS_ID -> playlists.map { playlist ->
+        parentId == PLAYLISTS_ID -> playlists.window().map { playlist ->
             AutoNode(
                 mediaId = playlistId(playlist.id),
                 title = playlist.name,
@@ -169,7 +188,7 @@ object AutoBrowse {
             val path = decode(parentId.removePrefix("folder:")) ?: return emptyList()
             sorted(
                 tracks.filter { it.folderPath.trim().trimEnd('/') == path },
-            ).map { trackNode(it) }
+            ).window().map { trackNode(it) }
         }
         parentId.startsWith("album:") -> {
             if (!visibility.showLibrary) return emptyList()
@@ -178,19 +197,20 @@ object AutoBrowse {
             LibraryGrouping.sortTracks(
                 tracks.filter { it.album == title && it.albumArtist == artist },
                 TrackSort.ALBUM,
-            ).map { trackNode(it) }
+            ).window().map { trackNode(it) }
         }
         parentId.startsWith("artist:") -> {
             if (!visibility.showLibrary) return emptyList()
             val name = decode(parentId.removePrefix("artist:")) ?: return emptyList()
-            sorted(tracks.filter { it.artistDisplay == name }).map { trackNode(it) }
+            sorted(tracks.filter { it.artistDisplay == name }).window().map { trackNode(it) }
         }
         parentId.startsWith("playlist:") -> {
             if (!visibility.showLibrary) return emptyList()
             val id = parentId.removePrefix("playlist:").toLongOrNull() ?: return emptyList()
-            playlistTracks[id].orEmpty().map { trackNode(it) }
+            playlistTracks[id].orEmpty().window().map { trackNode(it) }
         }
         else -> emptyList()
+        }
     }
 
     fun item(
@@ -205,14 +225,18 @@ object AutoBrowse {
         trackIdOf(mediaId)?.let { id ->
             return tracks.firstOrNull { it.id == id }?.let { trackNode(it) }
         }
-        // Category and container ids resolve through their parent listing.
-        val parents = listOf(ROOT_ID, ALBUMS_ID, ARTISTS_ID, PLAYLISTS_ID, FOLDERS_ID)
-        for (parent in parents) {
-            children(parent, tracks, playlists, playlistTracks, titles, visibility)
-                .firstOrNull { it.mediaId == mediaId }
-                ?.let { return it }
+        // Category and container ids resolve through their parent listing —
+        // only the one parent that can contain this id (building all five
+        // listings grouped the whole library four times per item lookup).
+        val parent = when {
+            mediaId.startsWith("album:") -> ALBUMS_ID
+            mediaId.startsWith("artist:") -> ARTISTS_ID
+            mediaId.startsWith("playlist:") -> PLAYLISTS_ID
+            mediaId.startsWith("folder:") -> FOLDERS_ID
+            else -> ROOT_ID
         }
-        return null
+        return children(parent, tracks, playlists, playlistTracks, titles, visibility)
+            .firstOrNull { it.mediaId == mediaId }
     }
 
     /** Voice/text search: every word must appear in title/artist/album. */
@@ -220,10 +244,14 @@ object AutoBrowse {
         val words = normalize(query).split(' ').filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
         return sorted(tracks.filter { track ->
-            val haystack = normalize(
-                "${track.title} ${track.artistDisplay} ${track.album} ${track.genre.orEmpty()}",
+            // Field-wise match: no per-track haystack string is built.
+            val fields = listOf(
+                normalize(track.title),
+                normalize(track.artistDisplay),
+                normalize(track.album),
+                normalize(track.genre.orEmpty()),
             )
-            words.all { it in haystack }
+            words.all { word -> fields.any { word in it } }
         }).take(100).map { trackNode(it) }
     }
 
@@ -300,7 +328,9 @@ object AutoBrowse {
         return first to second
     }
 
+    private val WHITESPACE = Regex("\\s+")
+
     private fun normalize(value: String): String = value.lowercase()
         .replace('ي', 'ی').replace('ك', 'ک')
-        .replace(Regex("\\s+"), " ").trim()
+        .replace(WHITESPACE, " ").trim()
 }

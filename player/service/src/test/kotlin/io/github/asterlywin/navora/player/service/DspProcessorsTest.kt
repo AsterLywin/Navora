@@ -108,7 +108,7 @@ class DspProcessorsTest {
     @Test
     fun `dynamics limiter caps overload and mono mixes`() {
         var lastLevel = LevelReading()
-        val processor = DynamicsProcessor { lastLevel = it }
+        val processor = DynamicsProcessor(onLevel = { lastLevel = it })
         processor.configure(AudioProcessor.AudioFormat(SAMPLE_RATE, 2, C.ENCODING_PCM_FLOAT))
         processor.update(
             DspSettings(limiterEnabled = true, limiterCeilingDb = -0.3f),
@@ -141,7 +141,7 @@ class DspProcessorsTest {
         eq.queueInput(floatBuffer(hostile))
         assertTrue(drain(eq).all { it.isFinite() })
 
-        val dynamics = DynamicsProcessor {}
+        val dynamics = DynamicsProcessor(onLevel = {})
         dynamics.configure(AudioProcessor.AudioFormat(SAMPLE_RATE, 1, C.ENCODING_PCM_FLOAT))
         dynamics.update(
             DspSettings(
@@ -166,7 +166,7 @@ class DspProcessorsTest {
                 .withPreset(EqualizerPreset.ROCK)
                 .copy(quality = io.github.asterlywin.navora.core.dspmath.EqQuality.HIGH),
         )
-        val dynamics = DynamicsProcessor {}
+        val dynamics = DynamicsProcessor(onLevel = {})
         dynamics.configure(AudioProcessor.AudioFormat(SAMPLE_RATE, 2, C.ENCODING_PCM_FLOAT))
         dynamics.update(DspSettings(limiterEnabled = true, normalizerEnabled = true))
 
@@ -175,16 +175,22 @@ class DspProcessorsTest {
         repeat(2) {
             eq.queueInput(floatBuffer(oneSecond)); drain(eq)
         }
-        val started = System.nanoTime()
-        repeat(10) {
-            eq.queueInput(floatBuffer(oneSecond))
-            val shaped = drain(eq)
-            dynamics.queueInput(floatBuffer(shaped))
-            drain(dynamics)
+        // Best of 3: a single wall-clock sample on a shared CI runner
+        // measures the neighbours, not the chain (this test flaked red
+        // locally under load and is a CI-red suspect). The bound itself
+        // is unchanged: at least 20x headroom vs real time.
+        var elapsedMs = Long.MAX_VALUE
+        repeat(3) {
+            val started = System.nanoTime()
+            repeat(10) {
+                eq.queueInput(floatBuffer(oneSecond))
+                val shaped = drain(eq)
+                dynamics.queueInput(floatBuffer(shaped))
+                drain(dynamics)
+            }
+            elapsedMs = minOf(elapsedMs, (System.nanoTime() - started) / 1_000_000)
         }
-        val elapsedMs = (System.nanoTime() - started) / 1_000_000
-        println("DSP chain: 10s stereo 48kHz in ${elapsedMs}ms on this JVM")
-        // Real time would be 10_000 ms; require at least 20x headroom here.
+        println("DSP chain: 10s stereo 48kHz in ${elapsedMs}ms (best of 3) on this JVM")
         assertTrue("chain too slow: ${elapsedMs}ms for 10s", elapsedMs < 500)
     }
 

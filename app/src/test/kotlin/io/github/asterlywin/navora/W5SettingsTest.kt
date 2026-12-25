@@ -200,7 +200,7 @@ class W5SettingsTest {
         // panels; instead capture root+deep side by side as-is, cropped.
         val cropH = (top.height * 0.62f).toInt()
         val out = Bitmap.createBitmap(top, 0, 0, top.width, cropH)
-        val file = File("/home/hatch/workspace/your_files/navora-w5-preview.png")
+        val file = previewFile("navora-w5-preview.png")
         file.parentFile?.mkdirs()
         FileOutputStream(file).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)

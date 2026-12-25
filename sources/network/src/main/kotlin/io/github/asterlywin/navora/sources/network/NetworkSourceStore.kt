@@ -39,6 +39,7 @@ class NetworkSourceStore(
      * Adds or updates a source. [password] null keeps the saved one (edit
      * form left blank); empty string clears it.
      */
+    @Synchronized
     fun upsertSource(config: NetworkSourceConfig, password: String?) {
         val clean = config.sanitized()
         if (!clean.isValid) return
@@ -52,12 +53,14 @@ class NetworkSourceStore(
         if (password != null) credentials.put(clean.id, password)
     }
 
+    @Synchronized
     fun removeSource(id: String) {
         _sources.value = _sources.value.filterNot { it.id == id }
         persistSources()
         credentials.remove(id)
     }
 
+    @Synchronized
     fun upsertStation(station: RadioStation) {
         val clean = station.sanitized()
         if (!clean.isValid) return
@@ -71,17 +74,27 @@ class NetworkSourceStore(
     }
 
     /** Adds imported stations, skipping URLs that already exist. Returns how many were added. */
+    @Synchronized
     fun importStations(imported: List<Pair<String, String>>): Int {
+        // Batched: upsertStation per station re-encoded + persisted the
+        // whole list each time (O(n^2)) and counted stations that were
+        // rejected as invalid or past the cap as "added".
         val known = _stations.value.map { it.url }.toMutableSet()
-        var added = 0
+        val additions = mutableListOf<RadioStation>()
         for ((name, url) in imported) {
-            if (!known.add(url)) continue
-            upsertStation(RadioStation(newId(), name, url))
-            added++
+            if (_stations.value.size + additions.size >= NetworkStoreCodec.MAX_STATIONS) break
+            val station = RadioStation(newId(), name, url).sanitized()
+            if (!station.isValid || !known.add(station.url)) continue
+            additions += station
         }
-        return added
+        if (additions.isNotEmpty()) {
+            _stations.value = _stations.value + additions
+            persistStations()
+        }
+        return additions.size
     }
 
+    @Synchronized
     fun removeStation(id: String) {
         _stations.value = _stations.value.filterNot { it.id == id }
         persistStations()

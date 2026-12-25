@@ -154,6 +154,8 @@ data class Playlist(
     val id: Long,
     val name: String,
     val createdAtMs: Long,
+    /** Last content/name change (W7 playlist manager sort); 0 = unknown (pre-W7 rows). */
+    val modifiedAtMs: Long = 0L,
     val trackCount: Int = 0,
     val kind: PlaylistKind = PlaylistKind.MANUAL,
     /** Smart playlists refresh themselves when the library changes (unless turned off). */
@@ -168,6 +170,27 @@ data class Playlist(
  * refreshed while playing) is what long audiobooks return to; manual
  * bookmarks are as many as the user drops.
  */
+/** W7 playlist-manager sort orders (audit §3-7: displayed text / creation / modified). */
+enum class PlaylistManagerSort { NAME, CREATED, MODIFIED }
+
+/** Pure manager ordering; modified falls back to creation for pre-W7 rows. */
+fun sortPlaylistsForManager(
+    playlists: List<Playlist>,
+    sort: PlaylistManagerSort,
+): List<Playlist> = when (sort) {
+    PlaylistManagerSort.NAME ->
+        playlists.sortedWith(compareBy<Playlist> { it.name.lowercase() }.thenBy { it.id })
+    PlaylistManagerSort.CREATED ->
+        playlists.sortedWith(compareByDescending<Playlist> { it.createdAtMs }.thenBy { it.id })
+    PlaylistManagerSort.MODIFIED -> playlists.sortedWith(
+        compareByDescending<Playlist> { maxOf(it.modifiedAtMs, it.createdAtMs) }
+            .thenBy { it.id },
+    )
+}
+
+/** W7 file-browser sort orders (audit §3-10: displayed text / last modified). */
+enum class FileBrowserSort { NAME, MODIFIED }
+
 data class Bookmark(
     val id: Long,
     val trackId: Long,

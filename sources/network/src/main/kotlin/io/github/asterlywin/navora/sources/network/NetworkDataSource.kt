@@ -26,6 +26,8 @@ class NetworkDataSource(
     private var skipRemaining: Long = 0L
 
     override fun open(dataSpec: DataSpec): Long {
+        opened?.close()
+        opened = null
         val (sourceId, path) = NetworkUri.parse(dataSpec.uri.toString())
             ?: throw IOException("Invalid network locator")
         val config = store.sourceById(sourceId)
@@ -35,6 +37,10 @@ class NetworkDataSource(
             client.openStream(path, dataSpec.position)
         } catch (e: NetworkException) {
             throw IOException("Network open failed: ${e.kind}", e)
+        } catch (e: Exception) {
+            // Media3's loader only handles IOException; a raw
+            // IllegalArgumentException from a hostile host/path crashed it.
+            throw IOException("Network open failed", e)
         }
         opened = stream
         uri = dataSpec.uri
@@ -77,6 +83,17 @@ class NetworkDataSource(
         if (read > 0) {
             if (remaining != C.LENGTH_UNSET.toLong()) remaining -= read
             bytesTransferred(read)
+            return read
+        }
+        if (read == 0) {
+            // A stream returning 0 for a non-empty read would spin the
+            // loader; fall back to a single-byte read.
+            val single = stream.read()
+            if (single < 0) return C.RESULT_END_OF_INPUT
+            buffer[offset] = single.toByte()
+            if (remaining != C.LENGTH_UNSET.toLong()) remaining -= 1
+            bytesTransferred(1)
+            return 1
         }
         return read
     }
@@ -84,11 +101,13 @@ class NetworkDataSource(
     override fun getUri(): Uri? = uri
 
     override fun close() {
+        val wasOpen = opened != null
         opened?.close()
         opened = null
         uri = null
         remaining = C.LENGTH_UNSET.toLong()
-        transferEnded()
+        skipRemaining = 0L
+        if (wasOpen) transferEnded()
     }
 
     class Factory(

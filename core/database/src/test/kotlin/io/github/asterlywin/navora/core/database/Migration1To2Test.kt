@@ -68,7 +68,11 @@ class Migration1To2Test {
         helper.close()
 
         val db = Room.databaseBuilder(context, NavoraDatabase::class.java, DB_NAME)
-            .addMigrations(NavoraDatabase.MIGRATION_1_2, NavoraDatabase.MIGRATION_2_3)
+            .addMigrations(
+                NavoraDatabase.MIGRATION_1_2,
+                NavoraDatabase.MIGRATION_2_3,
+                NavoraDatabase.MIGRATION_3_4,
+            )
             .allowMainThreadQueries()
             .build()
         try {

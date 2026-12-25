@@ -14,7 +14,12 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /** One document inside a SAF tree: a folder or a file, as listed by [SafLibrary.children]. */
@@ -56,7 +61,10 @@ data class SafScanResult(
  * by its `FILE` line) splits that file into one [Track] per cue track, and a
  * same-named `.lrc` / `.txt` next to a song is attached as [Track.lyricsUri].
  */
-class SafLibrary(private val context: Context) {
+class SafLibrary(context: Context) {
+
+    // Never retain an Activity: scans outlive screens.
+    private val context: Context = context.applicationContext
 
     private val resolver get() = context.contentResolver
 
@@ -220,7 +228,25 @@ class SafLibrary(private val context: Context) {
             }
 
             // Tags are read once per audio file, cue-split or not.
+            // MediaMetadataRetriever probing is the scan's bottleneck and
+            // was strictly sequential: prefetch with bounded parallelism.
             val metadataCache = mutableMapOf<String, FileMetadata>()
+            run {
+                // Chunked: one async per file materialised up to 20k
+                // deferreds before the semaphore let 4 run.
+                val gate = Semaphore(METADATA_WORKERS)
+                for (chunk in audio.chunked(256)) {
+                    currentCoroutineContext().ensureActive()
+                    val probed = coroutineScope {
+                        chunk.map { file ->
+                            async {
+                                gate.withPermit { file.entry.uri to readMetadata(file.entry) }
+                            }
+                        }.awaitAll()
+                    }
+                    metadataCache.putAll(probed)
+                }
+            }
             suspend fun metadataFor(file: CollectedFile): FileMetadata {
                 currentCoroutineContext().ensureActive()
                 return metadataCache.getOrPut(file.entry.uri) { readMetadata(file.entry) }
@@ -378,10 +404,15 @@ class SafLibrary(private val context: Context) {
                     val entry = try {
                         val documentId = it.getString(idIndex)?.takeIf { id -> id.isNotBlank() }
                             ?: continue
-                        val mime = if (mimeIndex >= 0) it.getString(mimeIndex)?.takeIf { m -> m.isNotBlank() } else null
+                        val mime = if (mimeIndex >= 0) {
+                            it.getString(mimeIndex)?.take(128)?.takeIf { m -> m.isNotBlank() }
+                        } else {
+                            null
+                        }
                         val name = (if (nameIndex >= 0) it.getString(nameIndex) else null)
-                            ?.takeIf { n -> n.isNotBlank() }
-                            ?: documentId.substringAfterLast('/').ifBlank { documentId }
+                            ?.take(1_024)?.takeIf { n -> n.isNotBlank() }
+                            ?: documentId.substringAfterLast('/').take(1_024)
+                                .ifBlank { documentId.take(1_024) }
                         SafEntry(
                             uri = DocumentsContract.buildDocumentUriUsingTree(tree, documentId).toString(),
                             name = name,
@@ -403,11 +434,13 @@ class SafLibrary(private val context: Context) {
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        entries.sortWith(
-            compareByDescending<SafEntry> { it.isDirectory }
-                .thenBy { it.name.lowercase(Locale.ROOT) }
-                .thenBy { it.uri },
-        )
+        // Decorate-sort: lowercase() per comparison on 20k entries.
+        val sorted = entries
+            .map { Triple(if (it.isDirectory) 0 else 1, it.name.lowercase(Locale.ROOT), it.uri) to it }
+            .sortedWith(compareBy({ it.first.first }, { it.first.second }, { it.first.third }))
+            .map { it.second }
+        entries.clear()
+        entries.addAll(sorted)
         return Result.success(entries)
     }
 
@@ -447,7 +480,7 @@ class SafLibrary(private val context: Context) {
         try {
             retriever.setDataSource(context, Uri.parse(entry.uri))
             fun tag(key: Int): String? = try {
-                retriever.extractMetadata(key)?.trim()
+                retriever.extractMetadata(key)?.take(2_048)?.trim()
                     ?.takeIf { it.isNotEmpty() && !it.equals("<unknown>", ignoreCase = true) }
             } catch (e: Exception) {
                 null
@@ -593,10 +626,15 @@ class SafLibrary(private val context: Context) {
             val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
             val buffer = ByteArray(16 * 1024)
             var remaining = maxBytes
+            var zeroReads = 0
             while (remaining > 0) {
                 currentCoroutineContext().ensureActive()
                 val read = input.read(buffer, 0, minOf(buffer.size, remaining))
                 if (read < 0) break
+                if (read == 0) {
+                    if (++zeroReads > 100) break else continue
+                }
+                zeroReads = 0
                 out.write(buffer, 0, read)
                 remaining -= read
             }
@@ -745,7 +783,7 @@ class SafLibrary(private val context: Context) {
 
     private fun parseYear(value: String?): Int {
         if (value.isNullOrBlank()) return 0
-        val match = Regex("""(1[0-9]{3}|2[0-9]{3})""").find(value) ?: return 0
+        val match = YEAR_REGEX.find(value) ?: return 0
         return match.value.toIntOrNull() ?: 0
     }
 
@@ -764,6 +802,8 @@ class SafLibrary(private val context: Context) {
 
     private companion object {
         const val MAX_CHILDREN = 20_000
+        private const val METADATA_WORKERS = 4
+        private val YEAR_REGEX = Regex("""(1[0-9]{3}|2[0-9]{3})""")
         const val MAX_DEPTH = 32
         const val MAX_FOLDERS = 10_000
         const val MAX_FILES_HARD_CAP = 100_000
@@ -796,6 +836,12 @@ class SafLibrary(private val context: Context) {
  * Returns null when the text has no usable track at all.
  */
 private object CueParser {
+
+    private const val MAX_CUE_TRACKS = 999
+    private const val MAX_CUE_SECTIONS = 64
+
+    private val WHITESPACE = Regex("\\s+")
+    private val YEAR_REGEX = Regex("""(1[0-9]{3}|2[0-9]{3})""")
 
     data class CueTrack(
         val number: Int,
@@ -837,7 +883,8 @@ private object CueParser {
         fun flushTrack() {
             val current = track ?: return
             val start = current.index01Ms ?: current.index00Ms
-            if (start != null) {
+            val totalTracks = sections.sumOf { it.tracks.size }
+            if (start != null && totalTracks < MAX_CUE_TRACKS) {
                 val owner = section ?: SectionBuilder(null).also { sections += it; section = it }
                 owner.tracks += CueTrack(current.number, current.title, current.performer, start)
             }
@@ -845,6 +892,7 @@ private object CueParser {
         }
 
         for (rawLine in text.lineSequence()) {
+            if (rawLine.length > 8_192) continue
             val line = rawLine.trim().trimStart('\uFEFF')
             if (line.isEmpty()) continue
             val command = line.substringBefore(' ').substringBefore('\t').uppercase(Locale.ROOT)
@@ -852,12 +900,20 @@ private object CueParser {
             when (command) {
                 "FILE" -> {
                     flushTrack()
-                    section = SectionBuilder(parseFileName(rest)).also { sections += it }
+                    if (sections.size >= MAX_CUE_SECTIONS) {
+                        section = null
+                    } else {
+                        section = SectionBuilder(parseFileName(rest)).also { sections += it }
+                    }
                 }
                 "TRACK" -> {
                     flushTrack()
                     val number = rest.substringBefore(' ').toIntOrNull()
-                    track = if (number != null && number > 0) TrackBuilder(number) else null
+                    track = if (number != null && number in 1..999) {
+                        TrackBuilder(number)
+                    } else {
+                        null
+                    }
                 }
                 "TITLE" -> {
                     val value = unquote(rest)
@@ -868,7 +924,7 @@ private object CueParser {
                     if (track != null) track?.performer = value else if (albumPerformer == null) albumPerformer = value
                 }
                 "INDEX" -> {
-                    val parts = rest.split(Regex("\\s+"))
+                    val parts = rest.split(WHITESPACE)
                     if (parts.size >= 2 && track != null) {
                         val startMs = parseIndexTime(parts[1])
                         when (parts[0].toIntOrNull()) {
@@ -881,7 +937,7 @@ private object CueParser {
                     val remCommand = rest.substringBefore(' ').uppercase(Locale.ROOT)
                     val remRest = rest.substring(remCommand.length).trim()
                     when (remCommand) {
-                        "DATE" -> year = Regex("""(1[0-9]{3}|2[0-9]{3})""")
+                        "DATE" -> year = YEAR_REGEX
                             .find(remRest)?.value?.toIntOrNull() ?: year
                         "GENRE" -> genre = unquote(remRest)
                     }
@@ -893,8 +949,10 @@ private object CueParser {
         val files = sections.map { builder ->
             FileSection(
                 fileName = builder.fileName,
+                // Duplicate numbers collide on the derived track id
+                // (uri#number): first wins, like the core cue parser.
                 tracks = builder.tracks
-                    .distinctBy { it.number to it.startMs }
+                    .distinctBy { it.number }
                     .sortedWith(compareBy({ it.startMs }, { it.number })),
             )
         }.filter { it.tracks.isNotEmpty() || it.fileName != null }
@@ -918,7 +976,7 @@ private object CueParser {
         } else {
             trimmed
         }
-        return unquoted.trim().takeIf { it.isNotEmpty() }
+        return unquoted.trim().take(2_048).takeIf { it.isNotEmpty() }
     }
 
     /** `mm:ss:ff` with 75 frames per second; null when malformed. */
@@ -928,7 +986,9 @@ private object CueParser {
         val minutes = parts[0].toLongOrNull() ?: return null
         val seconds = parts[1].toLongOrNull() ?: return null
         val frames = parts[2].toLongOrNull() ?: return null
-        if (minutes < 0 || seconds < 0 || frames < 0) return null
+        // mm:ss:ff validity (ss<60, ff<75) and a minutes cap: unchecked
+        // values overflowed the multiplication into negative start times.
+        if (minutes !in 0..100_000 || seconds !in 0..59 || frames !in 0..74) return null
         return ((minutes * 60 + seconds) * 1000) + frames * 1000 / 75
     }
 }

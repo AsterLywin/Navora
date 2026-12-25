@@ -283,7 +283,7 @@ class W3FlowTest {
         // Third panel shows the LYRICS tab.
         compose.onAllNodesWithTextForPreview()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
-        val out = File("/home/hatch/workspace/your_files/navora-w3-preview.png")
+        val out = previewFile("navora-w3-preview.png")
         out.parentFile?.mkdirs()
         FileOutputStream(out).use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)

@@ -18,13 +18,18 @@ import io.github.asterlywin.navora.core.model.Genre
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.YearGroup
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -55,7 +60,7 @@ data class LibraryUiState(
     val pinnedFolders: Set<String> = emptySet(),
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class LibraryViewModel(
     private val repository: LibraryRepository,
     excludedFolders: StateFlow<Set<String>>,
@@ -78,41 +83,54 @@ class LibraryViewModel(
     private val gridColumns = MutableStateFlow(initialGridColumns.coerceIn(2, 6))
     private val pinnedFolders = MutableStateFlow(initialPinnedFolders)
 
+    // Search is debounced (typing must not re-query per keystroke); the raw
+    // query still reaches the UI state immediately for the text field.
     private val visibleTracks = combine(
-        query.flatMapLatest { q -> repository.search(q) },
+        query.debounce(SEARCH_DEBOUNCE_MS).distinctUntilChanged()
+            .flatMapLatest { q -> repository.search(q) },
         excludedFolders,
     ) { tracks, excluded ->
         if (excluded.isEmpty()) tracks
         else tracks.filter { it.folderPath !in excluded }
-    }
+    }.flowOn(Dispatchers.Default)
 
-    val uiState: StateFlow<LibraryUiState> = combine(
-        combine(
-            combine(tab, query, sort, sortAscending) { t, q, s, asc -> listOf(t, q, s, asc) },
-            combine(subView, layout, gridColumns, pinnedFolders) { sv, l, c, pf ->
-                listOf(sv, l, c, pf)
-            },
-        ) { a, b -> a + b },
+    // Heavy derivation (sort + every grouping + stats over the whole
+    // library) depends only on the tracks and ordering inputs. It used to
+    // sit in the same combine as the raw query/tab, so every search
+    // keystroke and tab tap regrouped the entire library on Default and
+    // re-emitted fresh lists to the whole screen. Now cheap UI state
+    // (tab/query/layout) overlays the cached derivation.
+    private data class Derived(
+        val tracks: List<Track>,
+        val albums: List<Album>,
+        val artists: List<Artist>,
+        val genres: List<Genre>,
+        val years: List<YearGroup>,
+        val folders: List<FolderGroup>,
+        val favorites: List<Track>,
+        val totalCount: Int,
+        val subViewCounts: Map<TrackSubView, Int>,
+        val allTracks: List<Track>,
+        val stats: LibraryStats,
+    )
+
+    private val derived = combine(
         visibleTracks,
         repository.observeFavorites(),
-    ) { head, tracks, favorites ->
+        combine(sort, sortAscending, subView, pinnedFolders) { s, asc, sv, pf ->
+            listOf(s, asc, sv, pf)
+        },
+    ) { tracks, favorites, ordering ->
         @Suppress("UNCHECKED_CAST")
-        val tabValue = head[0] as LibraryTab
-        val queryValue = head[1] as String
-        val sortValue = head[2] as TrackSort
-        val ascending = head[3] as Boolean
-        val subViewValue = head[4] as TrackSubView
-        val layoutValue = head[5] as LibraryLayout
-        val columnsValue = head[6] as Int
+        val sortValue = ordering[0] as TrackSort
+        val ascending = ordering[1] as Boolean
+        val subViewValue = ordering[2] as TrackSubView
         @Suppress("UNCHECKED_CAST")
-        val pinnedValue = head[7] as Set<String>
+        val pinnedValue = ordering[3] as Set<String>
         val nowMs = System.currentTimeMillis()
+        val visibleIds = tracks.mapTo(HashSet()) { it.id }
         val sortedAll = LibraryGrouping.sortTracks(tracks, sortValue, ascending)
-        LibraryUiState(
-            tab = tabValue,
-            query = queryValue,
-            sort = sortValue,
-            sortAscending = ascending,
+        Derived(
             tracks = if (subViewValue == TrackSubView.ALL) {
                 sortedAll
             } else {
@@ -128,19 +146,46 @@ class LibraryViewModel(
                         .thenBy { LibraryGrouping.sortKey(it.path) },
                 ),
             favorites = LibraryGrouping.sortTracks(
-                favorites.filter { fav -> tracks.any { it.id == fav.id } },
+                favorites.filter { fav -> fav.id in visibleIds },
                 sortValue,
                 ascending,
             ),
             totalCount = tracks.size,
-            isLoading = false,
-            subView = subViewValue,
             subViewCounts = LibrarySubViews.counts(tracks, nowMs),
             allTracks = sortedAll,
             stats = LibraryStatistics.of(tracks),
-            layout = layoutValue,
-            gridColumns = columnsValue,
-            pinnedFolders = pinnedValue,
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<LibraryUiState> = combine(
+        combine(tab, query, sort, sortAscending) { t, q, s, asc -> listOf(t, q, s, asc) },
+        combine(subView, layout, gridColumns, pinnedFolders) { sv, l, c, pf ->
+            listOf(sv, l, c, pf)
+        },
+        derived,
+    ) { head, tail, d ->
+        @Suppress("UNCHECKED_CAST")
+        LibraryUiState(
+            tab = head[0] as LibraryTab,
+            query = head[1] as String,
+            sort = head[2] as TrackSort,
+            sortAscending = head[3] as Boolean,
+            tracks = d.tracks,
+            albums = d.albums,
+            artists = d.artists,
+            genres = d.genres,
+            years = d.years,
+            folders = d.folders,
+            favorites = d.favorites,
+            totalCount = d.totalCount,
+            isLoading = false,
+            subView = tail[0] as TrackSubView,
+            subViewCounts = d.subViewCounts,
+            allTracks = d.allTracks,
+            stats = d.stats,
+            layout = tail[1] as LibraryLayout,
+            gridColumns = tail[2] as Int,
+            pinnedFolders = tail[3] as Set<String>,
         )
     }.catch { e ->
         if (e is kotlinx.coroutines.CancellationException) throw e
@@ -203,6 +248,7 @@ class LibraryViewModel(
 
     companion object {
         private const val TAG = "LibraryViewModel"
+        private const val SEARCH_DEBOUNCE_MS = 150L
 
         fun factory(
             repository: LibraryRepository,

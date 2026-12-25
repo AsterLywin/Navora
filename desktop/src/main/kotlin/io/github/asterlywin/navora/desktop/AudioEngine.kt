@@ -52,6 +52,16 @@ class JavaSoundEngine : AudioEngine {
 
     @Volatile override var positionMs: Long = 0L
         private set
+    @Volatile private var lastPositionPublishMs: Long = 0L
+
+    /** Position callbacks are throttled: MP3 frames land every ~26 ms and
+     *  each one used to copy the whole PlaybackState into the UI flow. */
+    private fun publishPosition() {
+        val now = System.currentTimeMillis()
+        if (now - lastPositionPublishMs < 250L) return
+        lastPositionPublishMs = now
+        onPosition?.invoke(positionMs, durationMs)
+    }
     @Volatile override var durationMs: Long = 0L
         private set
     override val isPlaying: Boolean get() = worker != null && !paused
@@ -160,13 +170,22 @@ class JavaSoundEngine : AudioEngine {
         if (gen != generation) throw InterruptedException()
     }
 
-    private fun openLine(format: AudioFormat): SourceDataLine {
+    private fun openLine(format: AudioFormat, gen: Int): SourceDataLine {
         val info = DataLine.Info(SourceDataLine::class.java, format)
         val opened = AudioSystem.getLine(info) as SourceDataLine
         opened.open(format)
         applyVolume(opened)
+        // Generation-checked publish: a worker superseded by stop/seek
+        // while opening used to install its line over the new worker's,
+        // leaking the old line (still audible) and orphaning the new one.
+        synchronized(this) {
+            if (gen != generation) {
+                runCatching { opened.close() }
+                throw InterruptedException()
+            }
+            line = opened
+        }
         if (!paused) opened.start()
-        line = opened
         return opened
     }
 
@@ -179,7 +198,7 @@ class JavaSoundEngine : AudioEngine {
             val sampleRate = header.frequency()
             val channels = if (header.mode() == Header.SINGLE_CHANNEL) 1 else 2
             val format = AudioFormat(sampleRate.toFloat(), 16, channels, true, false)
-            val out = openLine(format)
+            val out = openLine(format, gen)
             val frameMs = header.ms_per_frame().toDouble()
             var framesToSkip = if (frameMs > 0) (startMs / frameMs).toLong() else 0L
             var playedMs = startMs.toDouble()
@@ -210,7 +229,7 @@ class JavaSoundEngine : AudioEngine {
                     }
                     playedMs += frameMs
                     positionMs = playedMs.toLong()
-                    onPosition?.invoke(positionMs, durationMs)
+                    publishPosition()
                 }
                 header = bitstream.readFrame()
             }
@@ -221,16 +240,31 @@ class JavaSoundEngine : AudioEngine {
     private fun playJavaSound(file: File, startMs: Long, gen: Int) {
         val raw: AudioInputStream = AudioSystem.getAudioInputStream(file)
         val base = raw.format
+        // NOT_SPECIFIED (-1) channels/rate from a hostile header made
+        // AudioFormat throw and leaked the raw stream.
+        val channels = base.channels
+        val sampleRate = base.sampleRate
+        if (channels !in 1..8 || !sampleRate.isFinite() ||
+            sampleRate !in 1_000f..384_000f
+        ) {
+            runCatching { raw.close() }
+            throw IllegalStateException(file.name)
+        }
         val pcm = AudioFormat(
             AudioFormat.Encoding.PCM_SIGNED,
-            base.sampleRate, 16, base.channels,
-            base.channels * 2, base.sampleRate, false,
+            sampleRate, 16, channels,
+            channels * 2, sampleRate, false,
         )
-        val stream = if (base.encoding == AudioFormat.Encoding.PCM_SIGNED &&
-            base.sampleSizeInBits == 16
-        ) raw else AudioSystem.getAudioInputStream(pcm, raw)
+        val stream = try {
+            if (base.encoding == AudioFormat.Encoding.PCM_SIGNED &&
+                base.sampleSizeInBits == 16 && base.isBigEndian == pcm.isBigEndian
+            ) raw else AudioSystem.getAudioInputStream(pcm, raw)
+        } catch (e: Exception) {
+            runCatching { raw.close() }
+            throw e
+        }
         stream.use {
-            val out = openLine(pcm)
+            val out = openLine(pcm, gen)
             val bytesPerSecond = (pcm.sampleRate * pcm.frameSize).toLong()
             var toSkip = bytesPerSecond * startMs / 1000
             toSkip -= toSkip % pcm.frameSize
@@ -249,7 +283,7 @@ class JavaSoundEngine : AudioEngine {
                 playedBytes += read
                 if (bytesPerSecond > 0) {
                     positionMs = playedBytes * 1000 / bytesPerSecond
-                    onPosition?.invoke(positionMs, durationMs)
+                    publishPosition()
                 }
             }
             if (gen == generation) out.drain()
@@ -262,7 +296,10 @@ class JavaSoundEngine : AudioEngine {
             when (ext) {
                 "mp3" -> BufferedInputStream(FileInputStream(file)).use { input ->
                     val header = Bitstream(input).readFrame() ?: return@use 0L
-                    val totalFrames = header.max_number_of_frames(file.length().toInt())
+                    // Clamp: length().toInt() overflowed negative past 2 GiB.
+                    val totalFrames = header.max_number_of_frames(
+                        file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    )
                     (totalFrames * header.ms_per_frame()).toLong()
                 }
                 else -> AudioSystem.getAudioInputStream(file).use { stream ->

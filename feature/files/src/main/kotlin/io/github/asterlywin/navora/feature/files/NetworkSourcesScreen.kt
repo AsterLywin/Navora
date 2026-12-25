@@ -47,9 +47,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -105,8 +108,8 @@ fun RadioContent(
     val invalidUrlText = stringResource(R.string.radio_invalid_url)
     val importDoneText = stringResource(R.string.radio_import_done, 0)
     val importEmptyText = stringResource(R.string.radio_import_empty)
-    var addOpen by remember { mutableStateOf(false) }
-    var importOpen by remember { mutableStateOf(false) }
+    var addOpen by rememberSaveable { mutableStateOf(false) }
+    var importOpen by rememberSaveable { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
@@ -186,8 +189,8 @@ fun RadioContent(
     }
 
     if (addOpen) {
-        var name by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("") }
+        var name by rememberSaveable { mutableStateOf("") }
+        var url by rememberSaveable { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { addOpen = false },
             title = { Text(stringResource(R.string.radio_add_station)) },
@@ -232,7 +235,7 @@ fun RadioContent(
     }
 
     if (importOpen) {
-        var url by remember { mutableStateOf("") }
+        var url by rememberSaveable { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { importOpen = false },
             title = { Text(stringResource(R.string.radio_import_playlist)) },
@@ -301,10 +304,23 @@ fun NetworkContent(
     val errorTexts = networkErrorTexts()
     val testOkText = stringResource(R.string.network_test_ok)
     val scanDoneText = stringResource(R.string.network_scan_done, 0)
-    var formSource by remember { mutableStateOf<NetworkSourceConfig?>(null) }
-    var formOpen by remember { mutableStateOf(false) }
-    var browsing by remember { mutableStateOf<NetworkSourceConfig?>(null) }
-    var stack by remember { mutableStateOf<List<NetBrowseLevel>>(emptyList()) }
+    // By id + saveable: rotation keeps the browse position/form, the
+    // config shown is the live one, and a deleted source closes cleanly.
+    var formSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var formOpen by rememberSaveable { mutableStateOf(false) }
+    var browsingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var stack by rememberSaveable(
+        stateSaver = listSaver<List<NetBrowseLevel>, String>(
+            save = { levels -> levels.flatMap { listOf(it.path, it.title) } },
+            restore = { flat ->
+                flat.chunked(2).mapNotNull { parts ->
+                    if (parts.size < 2) null else NetBrowseLevel(parts[0], parts[1])
+                }
+            },
+        ),
+    ) { mutableStateOf<List<NetBrowseLevel>>(emptyList()) }
+    val browsing = sources.firstOrNull { it.id == browsingId }
+    val formSource = sources.firstOrNull { it.id == formSourceId }
     var entries by remember { mutableStateOf<List<NetworkEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
@@ -312,10 +328,9 @@ fun NetworkContent(
     fun clientFor(config: NetworkSourceConfig): NetworkClient =
         clientFactory(config, store.passwordFor(config.id))
 
-    val visibleEntries = if (showHiddenFolders) {
-        entries
-    } else {
-        entries.filterNot { it.name.startsWith(".") }
+    val visibleEntries = remember(entries, showHiddenFolders) {
+        if (showHiddenFolders) entries
+        else entries.filterNot { it.name.startsWith(".") }
     }
 
     val level = stack.lastOrNull()
@@ -337,7 +352,7 @@ fun NetworkContent(
     Column(Modifier.fillMaxSize()) {
         if (browsing == null) {
             Button(onClick = {
-                formSource = null
+                formSourceId = null
                 formOpen = true
             }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
@@ -373,7 +388,7 @@ fun NetworkContent(
                                 RoundedCornerShape(6.dp),
                             )
                             .clickable {
-                                browsing = source
+                                browsingId = source.id
                                 stack = emptyList()
                                 entries = emptyList()
                             }
@@ -403,7 +418,7 @@ fun NetworkContent(
                             )
                         }
                         IconButton(onClick = {
-                            formSource = source
+                            formSourceId = source.id
                             formOpen = true
                         }) {
                             Icon(
@@ -428,7 +443,7 @@ fun NetworkContent(
             val config = browsing!!
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
-                    if (stack.isEmpty()) browsing = null else stack = stack.dropLast(1)
+                    if (stack.isEmpty()) browsingId = null else stack = stack.dropLast(1)
                 }) {
                     Icon(
                         Icons.Filled.ArrowBack,
@@ -564,7 +579,8 @@ fun NetworkContent(
             onSave = { config, password ->
                 store.upsertSource(config, password)
                 formOpen = false
-                if (browsing?.id == config.id) browsing = config
+                // browsing derives from the live list by id, so the
+                // edited config is picked up without a snapshot swap.
             },
             onTest = { config, password ->
                 scope.launch {
@@ -593,16 +609,27 @@ private fun SourceFormDialog(
     onTest: (NetworkSourceConfig, String?) -> Unit,
     showMessage: (String) -> Unit,
 ) {
-    var kind by remember { mutableStateOf(initial?.kind ?: NetworkKind.SMB) }
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var host by remember { mutableStateOf(initial?.host ?: "") }
-    var port by remember {
+    var kindName by rememberSaveable(initial?.id) {
+        mutableStateOf((initial?.kind ?: NetworkKind.SMB).name)
+    }
+    val kind = NetworkKind.entries.firstOrNull { it.name == kindName }
+        ?: NetworkKind.SMB
+    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name ?: "") }
+    var host by rememberSaveable(initial?.id) { mutableStateOf(initial?.host ?: "") }
+    var port by rememberSaveable(initial?.id) {
         mutableStateOf((initial?.port ?: NetworkKind.SMB.defaultPort).toString())
     }
-    var username by remember { mutableStateOf(initial?.username ?: "") }
+    var username by rememberSaveable(initial?.id) {
+        mutableStateOf(initial?.username ?: "")
+    }
+    // Password stays plain remember: never written to saved state.
     var password by remember { mutableStateOf("") }
-    var basePath by remember { mutableStateOf(initial?.basePath ?: "") }
-    var useTls by remember { mutableStateOf(initial?.useTls ?: false) }
+    var basePath by rememberSaveable(initial?.id) {
+        mutableStateOf(initial?.basePath ?: "")
+    }
+    var useTls by rememberSaveable(initial?.id) {
+        mutableStateOf(initial?.useTls ?: false)
+    }
     val invalidText = stringResource(R.string.network_invalid_source)
 
     fun buildConfig(): NetworkSourceConfig? {
@@ -636,7 +663,12 @@ private fun SourceFormDialog(
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 520.dp)
+                    .heightIn(
+                        max = minOf(
+                            520.dp,
+                            (LocalConfiguration.current.screenHeightDp * 0.62f).dp,
+                        ),
+                    )
                     .verticalScroll(rememberScrollState()),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -644,7 +676,7 @@ private fun SourceFormDialog(
                         FilterChip(
                             selected = kind == option,
                             onClick = {
-                                kind = option
+                                kindName = option.name
                                 if (initial == null) {
                                     port = (if (useTls) {
                                         option.defaultTlsPort

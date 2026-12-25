@@ -35,7 +35,10 @@ class SmbNetworkClient(
                 throw mapSmbError(e)
             }
             entries
-                .filter { it.fileName != "." && it.fileName != ".." }
+                .filter {
+                    it.fileName != "." && it.fileName != ".." &&
+                        it.fileName.none { ch -> ch == '/' || ch == '\\' || ch < ' ' }
+                }
                 .take(MAX_ENTRIES)
                 .map { info ->
                     NetworkEntry(
@@ -48,10 +51,7 @@ class SmbNetworkClient(
                             .getOrDefault(0L),
                     )
                 }
-                .sortedWith(
-                    compareByDescending<NetworkEntry> { it.isDirectory }
-                        .thenBy { it.name.lowercase() },
-                )
+                .sortedBy { (if (it.isDirectory) "0" else "1") + it.name.lowercase() }
         }
     }
 
@@ -93,6 +93,14 @@ class SmbNetworkClient(
                     }
                     if (read > 0) position += read
                     return read
+                }
+
+                override fun skip(count: Long): Long {
+                    // Default InputStream.skip reads byte-by-byte: one SMB
+                    // round trip per byte. Seeking is just position math.
+                    if (count <= 0) return 0L
+                    position += count
+                    return count
                 }
 
                 override fun close() {

@@ -25,6 +25,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import android.content.Context
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
 import io.github.asterlywin.navora.core.model.Track
 
 /** W5 flush cover cache: clear Coil's memory + disk caches (call off main). */
@@ -58,7 +64,9 @@ enum class ArtworkPlaceholder {
 /**
  * Album artwork; without cover art it shows an identity emblem (disc by
  * default, combined mask+disc on now-playing) on a flat card with a 1dp
- * silver border, never a generic music note.
+ * silver border, never a generic music note. The emblem is also the
+ * loading placeholder and the error fallback: a cover URI that fails to
+ * load (deleted album, stale MediaStore art) must not leave a blank card.
  */
 @Composable
 fun Artwork(
@@ -66,7 +74,22 @@ fun Artwork(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     placeholder: ArtworkPlaceholder = ArtworkPlaceholder.Disc,
+    // Explicit decode bound: rows must not decode a full-size cover just
+    // because layout constraints were unbounded on the first frame, and
+    // the now-playing cover must not reuse a row-sized bitmap. Callers
+    // pass ~3x their dp size (128 rows, 160 mini, 512 grid, 1024 NP).
+    requestSizePx: Int = 256,
 ) {
+    // Keyed by URI so a recycled row never inherits the last track's state.
+    var loaded by remember(artworkUri, requestSizePx) { mutableStateOf(false) }
+    var failed by remember(artworkUri, requestSizePx) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val request = remember(artworkUri, requestSizePx, context) {
+        artworkUri?.let {
+            ImageRequest.Builder(context).data(it)
+                .size(requestSizePx.coerceAtLeast(1)).build()
+        }
+    }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
@@ -74,28 +97,35 @@ fun Artwork(
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        if (artworkUri != null) {
-            AsyncImage(
-                model = artworkUri,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
-        } else {
+        if (artworkUri == null || failed || !loaded) {
             val emblemModifier = Modifier.matchParentSize().padding(6.dp)
             val emblemColor = MaterialTheme.colorScheme.onSurface
+            // Only the emblem that ends up visible carries the description;
+            // while loading, the AsyncImage on top owns it.
+            val emblemDescription =
+                if (artworkUri == null || failed) contentDescription else null
             when (placeholder) {
                 ArtworkPlaceholder.Disc -> DiscEmblem(
                     modifier = emblemModifier,
                     color = emblemColor,
-                    contentDescription = contentDescription,
+                    contentDescription = emblemDescription,
                 )
                 ArtworkPlaceholder.MaskDisc -> MaskDiscEmblem(
                     modifier = emblemModifier,
                     color = emblemColor,
-                    contentDescription = contentDescription,
+                    contentDescription = emblemDescription,
                 )
             }
+        }
+        if (artworkUri != null && !failed) {
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+                onSuccess = { loaded = true },
+                onError = { failed = true },
+            )
         }
     }
 }
@@ -165,6 +195,7 @@ fun TrackRow(
                     artworkUri = track.artworkUri,
                     contentDescription = null,
                     modifier = Modifier.size(42.7.dp),
+                    requestSizePx = 128,
                 )
                 if (selected != null) {
                     Box(

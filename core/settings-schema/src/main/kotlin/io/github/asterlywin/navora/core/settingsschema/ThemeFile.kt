@@ -146,7 +146,11 @@ object ThemeFileCodec {
         }
         // Readability guard: main text must contrast with the background, or
         // the theme would make the app unusable. Refuse, don't apply.
-        if (contrastRatio(textColor, background) < 3.0) {
+        // Alpha counts too: an 8-digit color with alpha ~0 passes the RGB
+        // contrast check while rendering invisible text/background.
+        if ((textColor ushr 24) < 0x80 || (background ushr 24) < 0x80 ||
+            contrastRatio(textColor, background) < 3.0
+        ) {
             return ThemeFileResult.Failed(ThemeFileError.INVALID_COLORS)
         }
 

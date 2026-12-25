@@ -43,6 +43,8 @@ internal class Crossfader(
     private val scope: CoroutineScope,
     /** User speed/pitch, so the helper sounds identical after the swap. */
     private val userParameters: () -> PlaybackParameters,
+    /** Sync the helper's DSP chain just before it starts levelling. */
+    private val onHelperStart: () -> Unit = {},
 ) {
     var fadeMs: Long = 0L
         set(value) {
@@ -90,27 +92,36 @@ internal class Crossfader(
         if (fadeMs <= 0L || watcher?.isActive == true) return
         watcher = scope.launch {
             while (isActive && fadeMs > 0L) {
-                tick()
-                delay(if (phase == Phase.IDLE || phase == Phase.LEVEL) 250L else 50L)
+                delay(tick())
             }
         }
     }
 
-    private fun tick() {
-        if (!main.playWhenReady) return
+    /** One watcher step; returns how long to sleep before the next. */
+    private fun tick(): Long {
+        // Paused/idle: nothing can start, so poll rarely instead of 4x/s
+        // for the whole paused session. Play resumption re-arms via the
+        // playWhenReady listener, and 1 s granularity cannot miss a fade
+        // window that is fadeMs + PREPARE_AHEAD wide.
+        if (!main.playWhenReady) return IDLE_POLL_MS
         when (phase) {
             Phase.IDLE -> {
-                if (fadeMs <= 0L) return
-                val remaining = remainingMs() ?: return
-                if (remaining > fadeMs + PREPARE_AHEAD_MS || remaining < MIN_FADE_MS) return
-                if (!applies()) return
+                if (fadeMs <= 0L) return IDLE_POLL_MS
+                val remaining = remainingMs() ?: return IDLE_POLL_MS
+                if (remaining > fadeMs + PREPARE_AHEAD_MS + IDLE_POLL_MS) {
+                    return IDLE_POLL_MS
+                }
+                if (remaining > fadeMs + PREPARE_AHEAD_MS || remaining < MIN_FADE_MS) {
+                    return ACTIVE_POLL_MS
+                }
+                if (!applies()) return ACTIVE_POLL_MS
                 startLevelling()
             }
             Phase.LEVELLING, Phase.LEVEL -> {
-                val h = helper ?: return stop()
-                if (h.playerError != null) return stop()
-                val remaining = remainingMs() ?: return stop()
-                if (main.currentMediaItemIndex != levellingIndex) return stop()
+                val h = helper ?: run { stop(); return ACTIVE_POLL_MS }
+                if (h.playerError != null) { stop(); return ACTIVE_POLL_MS }
+                val remaining = remainingMs() ?: run { stop(); return ACTIVE_POLL_MS }
+                if (main.currentMediaItemIndex != levellingIndex) { stop(); return ACTIVE_POLL_MS }
                 if (h.isPlaying) {
                     val drift = h.currentPosition - main.currentPosition
                     val user = userParameters()
@@ -131,7 +142,7 @@ internal class Crossfader(
                 }
             }
             Phase.FADING -> {
-                val h = helper ?: return stop()
+                val h = helper ?: run { stop(); return ACTIVE_POLL_MS }
                 val now = SystemClock.elapsedRealtime()
                 val p = ((now - fadeStartedAt).toFloat() / fadeLengthMs).coerceIn(0f, 1f)
                 h.volume = if (h.playbackState == Player.STATE_ENDED) {
@@ -150,6 +161,11 @@ internal class Crossfader(
                     finish()
                 }
             }
+        }
+        return if (phase == Phase.IDLE || phase == Phase.LEVEL) {
+            ACTIVE_POLL_MS
+        } else {
+            FADE_POLL_MS
         }
     }
 
@@ -187,6 +203,7 @@ internal class Crossfader(
     private fun startLevelling() {
         val item = main.currentMediaItem ?: return
         val h = helper ?: newHelper().also { helper = it }
+        onHelperStart()
         levellingIndex = main.currentMediaItemIndex
         h.volume = 0f
         h.playbackParameters = userParameters()
@@ -197,7 +214,7 @@ internal class Crossfader(
     }
 
     private fun beginFade(remaining: Long) {
-        val h = helper ?: return stop()
+        val h = helper ?: run { stop(); return }
         // The same audio, level in both players: swap it to the helper.
         h.volume = 1f
         main.volume = 0f
@@ -240,6 +257,9 @@ internal class Crossfader(
 
     private companion object {
         const val PREPARE_AHEAD_MS = 4_000L
+        const val IDLE_POLL_MS = 1_000L
+        const val ACTIVE_POLL_MS = 250L
+        const val FADE_POLL_MS = 50L
         const val MIN_FADE_MS = 500L
         const val LEAD_MS = 250L
     }

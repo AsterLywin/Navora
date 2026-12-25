@@ -29,7 +29,18 @@ data class LyricLine(
             }
             return count
         }
-        val wordCount = text.split(Regex("\\s+")).count { it.isNotEmpty() }
+        // Count words without split()/Regex: this runs per position tick
+        // and used to compile a regex + allocate a list every call.
+        var wordCount = 0
+        var inWord = false
+        for (ch in text) {
+            if (ch.isWhitespace()) {
+                inWord = false
+            } else if (!inWord) {
+                inWord = true
+                wordCount++
+            }
+        }
         if (wordCount == 0) return 0
         val end = nextLineTimeMs?.takeIf { it > start } ?: return wordCount
         if (positionMs >= end) return wordCount

@@ -21,17 +21,27 @@ data class ReplayGainTags(
  */
 object ReplayGainTagsReader {
 
-    private const val MAX_HEADER_BYTES = 2 * 1024 * 1024
+    private const val MAX_HEADER_BYTES = 16 * 1024 * 1024
+    private const val MAX_TXXX_BYTES = 64 * 1024
+    private const val MAX_COMMENT_BYTES = 1024 * 1024
+    private const val MAX_OGG_WINDOW_BYTES = 512 * 1024
 
     fun read(input: InputStream): ReplayGainTags {
         return try {
-            val head = ByteArray(10)
-            val read = readFully(input, head)
-            if (read < 4) return ReplayGainTags()
+            val magic = ByteArray(4)
+            if (readFully(input, magic) < 4) return ReplayGainTags()
             when {
-                head.startsWith("ID3") -> readId3(input, head)
-                head.startsWith("fLaC") -> readFlac(input)
-                head.startsWith("OggS") -> readOgg(input, head)
+                magic.startsWith("ID3") -> {
+                    val head = ByteArray(10)
+                    magic.copyInto(head)
+                    if (readFully(input, head, offset = 4) < 6) {
+                        ReplayGainTags()
+                    } else {
+                        readId3(input, head)
+                    }
+                }
+                magic.startsWith("fLaC") -> readFlac(input)
+                magic.startsWith("OggS") -> readOgg(input, magic)
                 else -> ReplayGainTags()
             }
         } catch (e: Exception) {
@@ -46,31 +56,47 @@ object ReplayGainTagsReader {
         if (major != 3 && major != 4) return ReplayGainTags()
         val size = syncSafe(header, 6)
         if (size <= 0 || size > MAX_HEADER_BYTES) return ReplayGainTags()
-        val body = ByteArray(size)
-        val got = readFully(input, body)
         var trackGain: Float? = null
         var albumGain: Float? = null
         var trackPeak: Float? = null
         var albumPeak: Float? = null
 
-        var pos = 0
-        while (pos + 10 <= got) {
-            val id = String(body, pos, 4, Charsets.US_ASCII)
+        // Stream the frames: non-TXXX payloads (embedded artwork is usually
+        // the bulk of the tag) are skipped, never loaded into memory. This
+        // runs once per file during a library scan.
+        var remaining = size
+        var frames = 0
+        val frameHeader = ByteArray(10)
+        while (remaining >= 10 && frames < 10_000) {
+            if (readFully(input, frameHeader) < 10) break
+            remaining -= 10
+            frames++
+            val id = String(frameHeader, 0, 4, Charsets.US_ASCII)
             if (!id.all { it.isLetterOrDigit() }) break
-            val frameSize = if (major == 4) syncSafe(body, pos + 4) else beInt(body, pos + 4)
-            if (frameSize < 0 || frameSize > got - pos - 10) break // overflow-safe
-            if (id == "TXXX" && frameSize >= 2) {
-                val encoding = body[pos + 10].toInt() and 0xFF
-                val payload = body.copyOfRange(pos + 11, pos + 10 + frameSize)
-                val (description, value) = splitEncoded(payload, encoding)
+            val frameSize = if (major == 4) syncSafe(frameHeader, 4) else beInt(frameHeader, 4)
+            if (frameSize < 0 || frameSize > remaining) break // overflow-safe
+            remaining -= frameSize
+            if (id == "TXXX" && frameSize in 2..MAX_TXXX_BYTES) {
+                val payload = ByteArray(frameSize)
+                if (readFully(input, payload) < frameSize) break
+                val encoding = payload[0].toInt() and 0xFF
+                val (description, value) = splitEncoded(
+                    payload.copyOfRange(1, payload.size), encoding,
+                )
                 when (description?.lowercase()) {
                     "replaygain_track_gain" -> trackGain = parseGain(value)
                     "replaygain_album_gain" -> albumGain = parseGain(value)
                     "replaygain_track_peak" -> trackPeak = parsePeak(value)
                     "replaygain_album_peak" -> albumPeak = parsePeak(value)
                 }
+                if (trackGain != null && albumGain != null &&
+                    trackPeak != null && albumPeak != null
+                ) {
+                    break
+                }
+            } else if (!skipFully(input, frameSize.toLong())) {
+                break
             }
-            pos += 10 + frameSize
         }
         return ReplayGainTags(trackGain, albumGain, trackPeak, albumPeak)
     }
@@ -115,17 +141,34 @@ object ReplayGainTagsReader {
     // FLAC / Ogg Vorbis comments ----------------------------------------------
 
     private fun readFlac(input: InputStream): ReplayGainTags {
-        // The Vorbis comment block sits near the start of a FLAC file; scan the header
-        // window for its REPLAYGAIN_* keys (values must parse as plain numbers).
-        val window = ByteArray(MAX_HEADER_BYTES)
-        val got = readFully(input, window)
-        return scanVorbisComments(window, got)
+        // Walk the metadata blocks and read only the Vorbis comment block
+        // (type 4). The old code loaded a flat 2 MB window per file, so a
+        // FLAC library scan read ~2 MB x track count of mostly artwork.
+        val blockHeader = ByteArray(4)
+        var blocks = 0
+        while (blocks < 64) {
+            if (readFully(input, blockHeader) < 4) return ReplayGainTags()
+            blocks++
+            val last = blockHeader[0].toInt() and 0x80 != 0
+            val type = blockHeader[0].toInt() and 0x7F
+            val length = ((blockHeader[1].toInt() and 0xFF) shl 16) or
+                ((blockHeader[2].toInt() and 0xFF) shl 8) or
+                (blockHeader[3].toInt() and 0xFF)
+            if (type == 4) {
+                val toRead = minOf(length, MAX_COMMENT_BYTES)
+                val window = ByteArray(toRead)
+                val got = readFully(input, window)
+                return scanVorbisComments(window, got)
+            }
+            if (last || !skipFully(input, length.toLong())) return ReplayGainTags()
+        }
+        return ReplayGainTags()
     }
 
     private fun readOgg(input: InputStream, head: ByteArray): ReplayGainTags {
-        val window = ByteArray(MAX_HEADER_BYTES)
+        val window = ByteArray(MAX_OGG_WINDOW_BYTES)
         head.copyInto(window)
-        val got = 10 + readFully(input, window, offset = 10)
+        val got = head.size + readFully(input, window, offset = head.size)
         return scanVorbisComments(window, got)
     }
 
@@ -182,6 +225,26 @@ object ReplayGainTagsReader {
             ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
             ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
             (bytes[offset + 3].toInt() and 0xFF)
+
+    private fun skipFully(input: InputStream, count: Long): Boolean {
+        var remaining = count
+        val scratch = ByteArray(8 * 1024)
+        while (remaining > 0) {
+            val skipped = try {
+                input.skip(remaining)
+            } catch (e: Exception) {
+                0L
+            }
+            if (skipped > 0) {
+                remaining -= skipped
+                continue
+            }
+            val read = input.read(scratch, 0, minOf(scratch.size.toLong(), remaining).toInt())
+            if (read <= 0) return false
+            remaining -= read
+        }
+        return true
+    }
 
     private fun readFully(input: InputStream, buffer: ByteArray, offset: Int = 0): Int {
         var total = 0

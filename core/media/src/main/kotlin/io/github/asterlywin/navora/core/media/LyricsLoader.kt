@@ -46,10 +46,14 @@ class LyricsLoader(
             contentResolver.openInputStream(uri)?.use { input ->
                 val buffer = ByteArray(64 * 1024)
                 val out = java.io.ByteArrayOutputStream()
+                var zeroReads = 0
                 while (true) {
                     val n = input.read(buffer)
                     if (n < 0) break
-                    if (n == 0) continue
+                    if (n == 0) {
+                        if (++zeroReads > 100) break else continue
+                    }
+                    zeroReads = 0
                     if (out.size() + n > MAX_LYRICS_BYTES) return null
                     out.write(buffer, 0, n)
                 }

@@ -306,7 +306,9 @@ class NavoraDesktopApp(
         volume.addChangeListener {
             player.setVolume(volume.value)
             state = state.copy(volumePercent = volume.value)
-            persistState()
+            // persistState rewrites the whole queue file; per drag tick
+            // that is disk IO on the EDT. Save once on release.
+            if (!volume.valueIsAdjusting) persistState()
         }
         buttons.add(volume)
         transport.add(buttons, BorderLayout.CENTER)

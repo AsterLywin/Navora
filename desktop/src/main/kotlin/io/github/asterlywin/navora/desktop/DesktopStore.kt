@@ -116,9 +116,13 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
     fun loadPlaylists(library: List<Track>): List<DesktopPlaylist> {
         val files = playlistsDir.listFiles { f -> f.extension.lowercase() in setOf("m3u", "m3u8", "xspf") }
             ?: return emptyList()
-        return files.sortedBy { it.name.lowercase() }.mapNotNull { file ->
-            runCatching { readPlaylistFile(file, library) }.getOrNull()
-        }
+        // One index for all playlists: resolveEntry used to linear-scan
+        // the library per entry (50k entries x 100k tracks).
+        val byPath = library.associateBy { it.uri.lowercase() }
+        return files.sortedBy { it.name.lowercase() }.take(MAX_PLAYLIST_FILES)
+            .mapNotNull { file ->
+                runCatching { readPlaylistFile(file, library, byPath) }.getOrNull()
+            }
     }
 
     fun savePlaylist(playlist: DesktopPlaylist) {
@@ -131,10 +135,17 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
         File(playlistsDir, safeFileName(name) + ".xspf").delete()
     }
 
-    fun readPlaylistFile(file: File, library: List<Track>): DesktopPlaylist {
+    fun readPlaylistFile(file: File, library: List<Track>): DesktopPlaylist =
+        readPlaylistFile(file, library, library.associateBy { it.uri.lowercase() })
+
+    private fun readPlaylistFile(
+        file: File,
+        library: List<Track>,
+        byPath: Map<String, Track>,
+    ): DesktopPlaylist {
         val text = readBounded(file) ?: return DesktopPlaylist(file.nameWithoutExtension, 0L, emptyList())
         val parsed = if (Xspf.looksLike(text, file.name)) Xspf.read(text) else M3u.read(text)
-        val tracks = parsed.entries.mapNotNull { resolveEntry(it, file.parentFile, library) }
+        val tracks = parsed.entries.mapNotNull { resolveEntry(it, file.parentFile, byPath) }
         return DesktopPlaylist(
             name = parsed.name?.ifBlank { null } ?: file.nameWithoutExtension,
             createdAtMs = file.lastModified(),
@@ -151,7 +162,11 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
         writeAtomic(target, text)
     }
 
-    private fun resolveEntry(entry: M3uEntry, base: File?, library: List<Track>): Track? {
+    private fun resolveEntry(
+        entry: M3uEntry,
+        base: File?,
+        byPath: Map<String, Track>,
+    ): Track? {
         val location = entry.location.trim()
         if (location.isEmpty() || location.contains('\u0000')) return null
         // Remote entries are not desktop-library tracks; never fetch them here.
@@ -163,15 +178,15 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
             val resolved = if (raw.isAbsolute) raw else File(base, raw.path)
             resolved.canonicalFile
         }.getOrNull() ?: return null
-        library.firstOrNull { it.uri.equals(candidate.path, ignoreCase = true) }
-            ?.let { return it }
+        byPath[candidate.path.lowercase()]?.let { return it }
         if (!candidate.isFile) return null
         if (Formats.extensionOf(candidate) !in Formats.libraryExtensions) return null
-        return LibraryScanner.trackOf(candidate).copy(
-            title = entry.title?.ifBlank { null }
-                ?: LibraryScanner.trackOf(candidate).title,
+        // trackOf once: the title fallback used to re-read the file's tags.
+        val scanned = LibraryScanner.trackOf(candidate)
+        return scanned.copy(
+            title = entry.title?.ifBlank { null } ?: scanned.title,
             artist = entry.artist ?: "",
-            durationMs = (entry.durationSec ?: 0L) * 1000,
+            durationMs = (entry.durationSec ?: 0L).coerceIn(0L, 7L * 24 * 3600) * 1000,
         )
     }
 
@@ -207,17 +222,22 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
     )
 
     fun loadState(): DesktopState {
-        if (!stateFile.isFile) return DesktopState()
+        if (!stateFile.isFile || stateFile.length() > MAX_STATE_BYTES) {
+            return DesktopState()
+        }
         val props = Properties()
         runCatching { stateFile.inputStream().use { props.load(it) } }
             .getOrElse { return DesktopState() }
-        fun list(key: String): List<String> =
-            props.getProperty(key)?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
+        fun list(key: String, cap: Int): List<String> =
+            props.getProperty(key)?.split('\n')?.asSequence()
+                ?.map { it.take(8_192) }?.filter { it.isNotBlank() }
+                ?.take(cap)?.toList() ?: emptyList()
         return DesktopState(
-            roots = list("roots"),
-            queuePaths = list("queue"),
+            roots = list("roots", 64),
+            queuePaths = list("queue", 100_000),
             queueIndex = props.getProperty("queueIndex")?.toIntOrNull() ?: -1,
-            queuePositionMs = props.getProperty("queuePositionMs")?.toLongOrNull() ?: 0L,
+            queuePositionMs = (props.getProperty("queuePositionMs")?.toLongOrNull() ?: 0L)
+                .coerceAtLeast(0L),
             volumePercent = (props.getProperty("volume")?.toIntOrNull() ?: 80).coerceIn(0, 100),
         )
     }
@@ -229,13 +249,19 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
         props.setProperty("queueIndex", state.queueIndex.toString())
         props.setProperty("queuePositionMs", state.queuePositionMs.toString())
         props.setProperty("volume", state.volumePercent.coerceIn(0, 100).toString())
-        val tmp = File(baseDir, stateFile.name + ".tmp")
-        tmp.outputStream().use { props.store(it, "Navora desktop state") }
-        moveAtomic(tmp, stateFile)
+        val tmp = File.createTempFile(stateFile.name + ".", ".tmp", baseDir)
+        try {
+            tmp.outputStream().use { props.store(it, "Navora desktop state") }
+            moveAtomic(tmp, stateFile)
+        } finally {
+            tmp.delete()
+        }
     }
 
     companion object {
         const val MAX_IMPORT_BYTES = 25 * 1024 * 1024
+        private const val MAX_PLAYLIST_FILES = 1_000
+        private const val MAX_STATE_BYTES = 16L * 1024 * 1024
 
         fun defaultBaseDir(): File {
             val os = System.getProperty("os.name", "").lowercase()
@@ -250,10 +276,18 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
 
         fun safeFileName(name: String): String {
             val cleaned = name.map { c ->
-                if (c.isLetterOrDigit() || c in " -_") c else '-'
-            }.joinToString("").trim().trim('.').take(80)
-            return cleaned.ifEmpty { "playlist" }
+                if (c.isLetterOrDigit() || c in " -_.") c else '-'
+            }.joinToString("").trim().trim('.').take(80).trim().trim('.').trim()
+            val base = cleaned.ifEmpty { "playlist" }
+            // Windows reserved device names cannot be created as files.
+            return if (base.uppercase() in WINDOWS_RESERVED) "$base-playlist" else base
         }
+
+        private val WINDOWS_RESERVED = setOf(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        )
 
         private fun normalize(text: String): String = text.lowercase()
             .replace('ي', 'ی').replace('ك', 'ک')
@@ -262,16 +296,37 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
 
     private fun readBounded(file: File, maxBytes: Int = MAX_IMPORT_BYTES): String? {
         if (!file.isFile) return null
-        val length = runCatching { file.length() }.getOrDefault(-1L)
-        if (length < 0 || length > maxBytes) return null
-        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        // Streamed with the cap enforced while reading: length-then-readText
+        // trusted a length that could grow between check and read.
+        return runCatching {
+            file.inputStream().use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > maxBytes) return null
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray().decodeToString()
+            }
+        }.getOrNull()
     }
 
     private fun writeAtomic(target: File, text: String) {
         target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, target.name + ".tmp")
-        tmp.writeText(text, Charsets.UTF_8)
-        moveAtomic(tmp, target)
+        // Unique temp name: a fixed ".tmp" raced concurrent saves of the
+        // same file into each other's half-written content.
+        val tmp = File.createTempFile(target.name + ".", ".tmp", target.parentFile)
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(text.encodeToByteArray())
+                out.channel.force(true)
+            }
+            moveAtomic(tmp, target)
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun moveAtomic(tmp: File, target: File) {

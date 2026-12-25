@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,39 +75,73 @@ class TrackActionCallbacks(
 enum class TrackListMode { NORMAL, SORTING, SELECTION, SEARCH }
 
 /**
- * Multi-selection over track ids (ids, not positions, so a rescan/reorder
- * cannot silently retarget the selection). Pure logic, unit-tested.
+ * Multi-selection over track occurrences: (index, id) pairs, so a playlist or
+ * queue holding the same track twice can select/remove each occurrence on its
+ * own instead of collapsing duplicates by id. The id-only calls stay for
+ * callers that only know ids; they record the position in the id list they
+ * were handed, which is the list order on screen. Pure logic, unit-tested.
  */
 class TrackSelection {
-    var selectedIds: Set<Long> by mutableStateOf(emptySet())
+    var selectedOccurrences: Set<Pair<Int, Long>> by mutableStateOf(emptySet())
         private set
 
-    val count: Int get() = selectedIds.size
-    val isEmpty: Boolean get() = selectedIds.isEmpty()
+    /** Ids of the selected occurrences (duplicates collapse in the set). */
+    val selectedIds: Set<Long> get() = selectedOccurrences.mapTo(HashSet()) { it.second }
+
+    val count: Int get() = selectedOccurrences.size
+    val isEmpty: Boolean get() = selectedOccurrences.isEmpty()
+
+    fun isSelected(index: Int, id: Long): Boolean =
+        (index to id) in selectedOccurrences
+
+    fun toggle(index: Int, id: Long) {
+        val occurrence = index to id
+        selectedOccurrences =
+            if (occurrence in selectedOccurrences) {
+                selectedOccurrences - occurrence
+            } else {
+                selectedOccurrences + occurrence
+            }
+    }
 
     fun toggle(id: Long) {
-        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+        val existing = selectedOccurrences.filter { it.second == id }
+        selectedOccurrences = if (existing.isNotEmpty()) {
+            selectedOccurrences - existing.toSet()
+        } else {
+            selectedOccurrences + (-1 to id)
+        }
     }
 
     fun selectOnly(id: Long) {
-        selectedIds = setOf(id)
+        selectedOccurrences = setOf(-1 to id)
     }
 
     fun selectAll(ids: Collection<Long>) {
-        selectedIds = ids.toSet()
+        selectedOccurrences = ids.mapIndexed { index, id -> index to id }.toSet()
     }
 
     fun invert(ids: Collection<Long>) {
-        selectedIds = ids.toSet() - selectedIds
+        val all = ids.mapIndexed { index, id -> index to id }.toSet()
+        selectedOccurrences = all - selectedOccurrences
     }
 
     fun retain(ids: Collection<Long>) {
-        selectedIds = selectedIds intersect ids.toSet()
+        val keep = ids.toSet()
+        selectedOccurrences = selectedOccurrences.filter { it.second in keep }.toSet()
     }
 
     fun clear() {
-        selectedIds = emptySet()
+        selectedOccurrences = emptySet()
     }
+
+    /** The selected occurrences of [tracks], in list order, duplicates kept. */
+    fun selectedTracks(tracks: List<Track>): List<Track> =
+        tracks.filterIndexed { index, track -> isSelected(index, track.id) }
+
+    /** Indices of the selected occurrences of [tracks], ascending. */
+    fun selectedIndices(tracks: List<Track>): List<Int> =
+        tracks.indices.filter { isSelected(it, tracks[it].id) }
 }
 
 /**
@@ -132,6 +167,8 @@ class TrackMenuActions(
     val setRingtone: (() -> Unit)? = null,
     val removeFromPlaylist: (() -> Unit)? = null,
     val removeFromDevice: (() -> Unit)? = null,
+    /** W7 queue-manager item menu: Remove sits on the main page (audit §3-8). */
+    val queueRemove: (() -> Unit)? = null,
     val toggleFavorite: (() -> Unit)? = null,
     val isFavorite: Boolean = false,
     val rate: (() -> Unit)? = null,
@@ -147,7 +184,7 @@ fun TrackContextMenu(
     onDismiss: () -> Unit,
 ) {
     var page by remember(expanded) { mutableStateOf(MenuPage.MAIN) }
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    NavoraDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
@@ -189,6 +226,7 @@ fun TrackContextMenu(
                 )
                 MenuItem(R.string.menu_rate, actions.rate, onDismiss)
                 MenuItem(R.string.menu_set_ringtone, actions.setRingtone, onDismiss)
+                MenuItem(R.string.menu_remove_from_queue, actions.queueRemove, onDismiss)
                 MenuItem(R.string.menu_remove_from_playlist, actions.removeFromPlaylist, onDismiss)
                 MenuItem(R.string.menu_remove_from_device, actions.removeFromDevice, onDismiss)
             }
@@ -368,6 +406,22 @@ private fun ModeBar(modifier: Modifier, content: @Composable androidx.compose.fo
 }
 
 /**
+ * Stable lazy keys for a track list that may hold the same track twice:
+ * id + occurrence number. Index-based keys ("$index:${'$'}id") renumbered
+ * every row below a removal/reorder, disposing row state (artwork,
+ * menus) and restarting the drag detector mid-drag; occurrence keys
+ * follow the track. Pure logic, unit-tested.
+ */
+internal fun occurrenceKeys(ids: List<Long>): List<String> {
+    val seen = HashMap<Long, Int>()
+    return ids.map { id ->
+        val occurrence = seen.getOrDefault(id, 0)
+        seen[id] = occurrence + 1
+        "$id#$occurrence"
+    }
+}
+
+/**
  * Dense professional track list shared by library, playlists, queue and
  * search results: fixed 53.3dp rows, long-press opens the full track menu
  * (AIMP), selection mode toggles on tap, manual-sort mode drags by the grip.
@@ -385,6 +439,8 @@ fun ProfessionalTrackList(
     onModeChange: (TrackListMode) -> Unit,
     onPlay: (index: Int) -> Unit,
     menuActions: (tracks: List<Track>) -> TrackMenuActions,
+    /** Occurrence-aware menu: receives the tapped row index (duplicates). */
+    menuActionsAt: ((index: Int, tracks: List<Track>) -> TrackMenuActions)? = null,
     modifier: Modifier = Modifier,
     showQueueNumbers: Boolean = false,
     onReorder: ((List<Track>) -> Unit)? = null,
@@ -396,7 +452,9 @@ fun ProfessionalTrackList(
         selection.clear()
         onModeChange(TrackListMode.NORMAL)
     }
-    var menuTrack by remember { mutableStateOf<Track?>(null) }
+    // Menu anchored to the row's occurrence key, not its index: a list
+    // change under an open menu must not move it to a different track.
+    var menuKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val rowHeightPx = with(density) { 53.3.dp.toPx() }
@@ -404,10 +462,17 @@ fun ProfessionalTrackList(
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var dragOrder by remember { mutableStateOf<List<Track>?>(null) }
     val shown = dragOrder ?: tracks
+    val shownKeys = remember(shown) { occurrenceKeys(shown.map { it.id }) }
+    // Drag callbacks read live values: the detector is keyed by occurrence
+    // (below) and must not restart — or act on a stale list — mid-drag.
+    val currentShown by rememberUpdatedState(shown)
+    val currentOnReorder by rememberUpdatedState(onReorder)
+    val currentOnReorderEnd by rememberUpdatedState(onReorderEnd)
 
     Box(modifier) {
         LazyColumn(state = listState, userScrollEnabled = mode != TrackListMode.SORTING, modifier = Modifier.fillMaxWidth()) {
-            itemsIndexed(shown, key = { _, t -> t.id }) { index, track ->
+            itemsIndexed(shown, key = { index, _ -> shownKeys[index] }) { index, track ->
+                val itemKey = shownKeys[index]
                 if (sectionLabel != null && mode != TrackListMode.SORTING) {
                     val label = sectionLabel(track)
                     val prev = shown.getOrNull(index - 1)?.let(sectionLabel)
@@ -429,6 +494,30 @@ fun ProfessionalTrackList(
                     }
                 }
                 val isDragging = index == draggingIndex
+                // Stable row lambdas (keyed by occurrence) so a parent
+                // recomposition — selection toggle, current-track change —
+                // can skip untouched rows instead of recomposing all visible.
+                val currentIndex by rememberUpdatedState(index)
+                val currentMode by rememberUpdatedState(mode)
+                val currentOnPlay by rememberUpdatedState(onPlay)
+                val rowClick = remember(itemKey, selection) {
+                    {
+                        if (currentMode == TrackListMode.SELECTION) {
+                            selection.toggle(currentIndex, track.id)
+                        } else if (currentMode != TrackListMode.SORTING) {
+                            currentOnPlay(currentIndex)
+                        }
+                    }
+                }
+                val rowLongClick = remember(itemKey) {
+                    {
+                        if (currentMode == TrackListMode.NORMAL ||
+                            currentMode == TrackListMode.SEARCH
+                        ) {
+                            menuKey = itemKey
+                        }
+                    }
+                }
                 Box(
                     Modifier
                         .zIndex(if (isDragging) 1f else 0f)
@@ -442,28 +531,16 @@ fun ProfessionalTrackList(
                         isCurrent = track.id == currentTrackId,
                         queueNumber = if (showQueueNumbers) index + 1 else null,
                         selected = if (mode == TrackListMode.SELECTION) {
-                            track.id in selection.selectedIds
+                            selection.isSelected(index, track.id)
                         } else {
                             null
                         },
-                        onClick = {
-                            if (mode == TrackListMode.SELECTION) {
-                                selection.toggle(track.id)
-                            } else if (mode != TrackListMode.SORTING) {
-                                onPlay(index)
-                            }
-                        },
-                        onLongClick = {
-                            if (mode == TrackListMode.NORMAL ||
-                                mode == TrackListMode.SEARCH
-                            ) {
-                                menuTrack = track
-                            }
-                        },
+                        onClick = rowClick,
+                        onLongClick = rowLongClick,
                         onOverflow = if (mode == TrackListMode.NORMAL ||
                             mode == TrackListMode.SEARCH
                         ) {
-                            { menuTrack = track }
+                            rowLongClick
                         } else {
                             null
                         },
@@ -478,12 +555,16 @@ fun ProfessionalTrackList(
                                     ),
                                     modifier = Modifier
                                         .size(44.dp)
-                                        .pointerInput(track.id) {
+                                        // Keyed by occurrence, NOT index: the
+                                        // index changes as the row moves, and
+                                        // restarting the detector there killed
+                                        // the in-progress drag.
+                                        .pointerInput(itemKey) {
                                             detectDragGestures(
                                                 onDragStart = {
-                                                    draggingIndex = index
+                                                    draggingIndex = currentIndex
                                                     dragOffsetPx = 0f
-                                                    dragOrder = shown
+                                                    dragOrder = currentShown
                                                 },
                                                 onDragEnd = {
                                                     val order = dragOrder
@@ -491,7 +572,7 @@ fun ProfessionalTrackList(
                                                     dragOffsetPx = 0f
                                                     dragOrder = null
                                                     if (order != null) {
-                                                        onReorderEnd?.invoke(order)
+                                                        currentOnReorderEnd?.invoke(order)
                                                     }
                                                 },
                                                 onDragCancel = {
@@ -521,7 +602,7 @@ fun ProfessionalTrackList(
                                                         dragOffsetPx -=
                                                             (to - from) * rowHeightPx
                                                         draggingIndex = to
-                                                        onReorder(next)
+                                                        currentOnReorder?.invoke(next)
                                                     }
                                                 }
                                             }
@@ -532,15 +613,13 @@ fun ProfessionalTrackList(
                             null
                         },
                     )
-                    if (menuTrack?.id == track.id && index == shown.indexOfFirst {
-                            it.id == track.id
-                        }
-                    ) {
+                    if (menuKey == itemKey) {
                         TrackContextMenu(
                             expanded = true,
                             title = track.title,
-                            actions = menuActions(listOf(track)),
-                            onDismiss = { menuTrack = null },
+                            actions = menuActionsAt?.invoke(index, listOf(track))
+                                ?: menuActions(listOf(track)),
+                            onDismiss = { menuKey = null },
                         )
                     }
                 }

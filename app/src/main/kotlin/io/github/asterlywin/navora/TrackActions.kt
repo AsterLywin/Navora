@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -52,6 +53,7 @@ fun rememberTrackActions(
     val ringtonePermMsg = stringResource(R.string.ringtone_permission)
     val copyMsg = stringResource(R.string.copy_done)
     val moveMsg = stringResource(R.string.move_done)
+    val moveDeleteFailedMsg = stringResource(R.string.move_delete_failed)
 
     var pendingCopy by remember { mutableStateOf<Pair<List<Track>, Boolean>?>(null) }
     val treeLauncher = rememberLauncherForActivityResult(
@@ -62,20 +64,46 @@ fun rememberTrackActions(
         if (treeUri == null || pending == null) return@rememberLauncherForActivityResult
         val (tracks, move) = pending
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    tracks.forEach { track -> copyTrackToTree(context, track, treeUri) }
-                    if (move) {
-                        tracks.forEach { track ->
-                            runCatching {
-                                context.contentResolver.delete(Uri.parse(track.uri), null, null)
-                            }
-                        }
-                        repository.deleteTracks(tracks.map { it.id })
+            // Copy first; a move only counts as moved when the original was
+            // actually deleted. Repository rows go only for deleted originals.
+            val outcome = withContext(Dispatchers.IO) {
+                var copied = 0
+                val deleted = mutableListOf<Track>()
+                var failure: Throwable? = null
+                for (track in tracks) {
+                    val copyResult = runCatching {
+                        copyTrackToTree(context, track, treeUri)
                     }
-                }.isSuccess
+                    if (copyResult.isFailure) {
+                        failure = copyResult.exceptionOrNull()
+                        Log.e(TAG, "Copy failed for ${track.title}", failure)
+                        break
+                    }
+                    copied++
+                    if (move) {
+                        val rows = runCatching {
+                            context.contentResolver.delete(Uri.parse(track.uri), null, null)
+                        }.onFailure {
+                            Log.e(TAG, "Move: original delete failed", it)
+                        }.getOrDefault(0)
+                        if (rows > 0) deleted += track
+                    }
+                }
+                if (move && deleted.isNotEmpty()) {
+                    runCatching { repository.deleteTracks(deleted.map { it.id }) }
+                        .onFailure { Log.e(TAG, "Move: library cleanup failed", it) }
+                }
+                Triple(copied, deleted.size, failure)
             }
-            showMessage(if (ok) (if (move) moveMsg else copyMsg) else failedMsg)
+            val (copied, deletedCount, failure) = outcome
+            showMessage(
+                when {
+                    failure != null || copied < tracks.size -> failedMsg
+                    move && deletedCount < tracks.size -> moveDeleteFailedMsg
+                    move -> moveMsg
+                    else -> copyMsg
+                },
+            )
         }
     }
 
@@ -89,8 +117,12 @@ fun rememberTrackActions(
         if (tracks != null && result.resultCode == Activity.RESULT_OK) {
             scope.launch {
                 runCatching { repository.deleteTracks(tracks.map { it.id }) }
+                    .onFailure { Log.e(TAG, "Delete: library cleanup failed", it) }
                 showMessage(doneMsg)
             }
+        } else if (tracks != null) {
+            Log.e(TAG, "Delete request declined or failed")
+            showMessage(failedMsg)
         }
     }
 
@@ -108,6 +140,8 @@ fun rememberTrackActions(
             if (Build.VERSION.SDK_INT >= 30) {
                 val sender = runCatching {
                     MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
+                }.onFailure {
+                    Log.e(TAG, "Delete request creation failed", it)
                 }.getOrNull()
                 if (sender != null) {
                     pendingDelete = local
@@ -115,13 +149,16 @@ fun rememberTrackActions(
                     return@launch
                 }
             }
-            val ok = withContext(Dispatchers.IO) {
+            var recoverable = false
+            val deletedCount = withContext(Dispatchers.IO) {
                 runCatching {
-                    uris.forEach { context.contentResolver.delete(it, null, null) }
+                    uris.count { context.contentResolver.delete(it, null, null) > 0 }
                 }.onFailure { error ->
+                    Log.e(TAG, "Delete from device failed", error)
                     if (Build.VERSION.SDK_INT == 29 &&
                         error is RecoverableSecurityException
                     ) {
+                        recoverable = true
                         pendingDelete = local
                         deleteRequestLauncher.launch(
                             IntentSenderRequest.Builder(
@@ -129,11 +166,19 @@ fun rememberTrackActions(
                             ).build(),
                         )
                     }
-                }.isSuccess
+                }.getOrDefault(0)
             }
-            if (ok) {
-                runCatching { repository.deleteTracks(local.map { it.id }) }
-                showMessage(doneMsg)
+            when {
+                recoverable -> Unit // system dialog decides; launcher reports
+                deletedCount >= local.size -> {
+                    runCatching { repository.deleteTracks(local.map { it.id }) }
+                        .onFailure { Log.e(TAG, "Delete: library cleanup failed", it) }
+                    showMessage(doneMsg)
+                }
+                else -> {
+                    Log.e(TAG, "Delete removed $deletedCount of ${local.size} files")
+                    showMessage(failedMsg)
+                }
             }
         }
     }
@@ -172,7 +217,7 @@ fun rememberTrackActions(
                             }
                             repository.addBookmark(track.id, position, track.title)
                         }
-                    }.isSuccess
+                    }.onFailure { Log.e(TAG, "Add bookmark failed", it) }.isSuccess
                     showMessage(if (ok) bookmarkMsg else failedMsg)
                 }
             },
@@ -192,7 +237,10 @@ fun rememberTrackActions(
                     }
                     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     context.startActivity(Intent.createChooser(intent, null))
-                }.onFailure { showMessage(failedMsg) }
+                }.onFailure {
+                    Log.e(TAG, "Share failed", it)
+                    showMessage(failedMsg)
+                }
             },
             onCopyTo = { tracks ->
                 pendingCopy = tracks to false
@@ -212,9 +260,10 @@ fun rememberTrackActions(
                                 Uri.parse("package:" + context.packageName),
                             ),
                         )
-                    }
+                    }.onFailure { Log.e(TAG, "Write-settings launch failed", it) }
                 } else {
-                    val ok = runCatching { setRingtone(context, track) }.isSuccess
+                    val ok = runCatching { setRingtone(context, track) }
+                        .onFailure { Log.e(TAG, "Set ringtone failed", it) }.isSuccess
                     showMessage(if (ok) ringtoneMsg else failedMsg)
                 }
             },
@@ -229,8 +278,7 @@ private fun copyTrackToTree(context: Context, track: Track, treeUri: Uri) {
     val resolver = context.contentResolver
     val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
     val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
-    val name = track.uri.substringAfterLast('/').substringBefore('?')
-        .ifBlank { track.title }
+    val name = copyFileName(track)
     val mime = track.mimeType ?: "audio/*"
     val created = DocumentsContract.createDocument(resolver, parentDocUri, mime, name)
         ?: error("createDocument failed")
@@ -246,11 +294,41 @@ private fun setRingtone(context: Context, track: Track) {
         put(MediaStore.Audio.Media.IS_NOTIFICATION, false)
         put(MediaStore.Audio.Media.IS_ALARM, false)
     }
-    runCatching { context.contentResolver.update(uri, values, null, null) }
+    val updated = runCatching { context.contentResolver.update(uri, values, null, null) }
+        .onFailure { Log.e(TAG, "Ringtone MediaStore update failed", it) }
+        .getOrDefault(0)
+    if (updated <= 0) Log.e(TAG, "Ringtone MediaStore update touched no rows")
     android.media.RingtoneManager.setActualDefaultRingtoneUri(
         context,
         android.media.RingtoneManager.TYPE_RINGTONE,
         uri,
     )
     Log.i("TrackActions", "Ringtone set: ${track.title}")
+}
+
+private const val TAG = "TrackActions"
+
+/**
+ * Destination file name for copy/move: the track title (sanitized for the
+ * file system) plus an extension from the mime type, falling back to the
+ * source URI's extension. MediaStore/SAF URIs end in a numeric id, so the
+ * old URI-tail name produced files literally named e.g. "12345".
+ */
+private fun copyFileName(track: Track): String {
+    val base = track.title
+        .replace(Regex("[\\\\/:*?\"<>|\u0000-\u001F]"), "_")
+        .trim().trim('.', ' ')
+        .take(120)
+        .ifBlank { "track" }
+    val mimeExtension = track.mimeType
+        ?.substringBefore(';')?.trim()?.lowercase()
+        ?.takeIf { it.contains('/') && !it.endsWith("/*") }
+        ?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+    val uriExtension = Uri.decode(track.uri)
+        .substringBefore('?').substringAfterLast('/', "")
+        .substringAfterLast('.', "")
+        .lowercase()
+        .takeIf { it.length in 1..5 && it.all { c -> c.isLetterOrDigit() } }
+    val extension = (mimeExtension ?: uriExtension ?: "mp3").lowercase()
+    return if (base.lowercase().endsWith(".$extension")) base else "$base.$extension"
 }

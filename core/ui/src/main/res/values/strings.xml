@@ -42,4 +42,10 @@
     <string name="action_done">Done</string>
     <string name="action_manual_sort">Manual sort</string>
     <string name="action_search_mode">Search</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="dialog_name_empty">Name must not be empty</string>
+    <string name="dialog_name_duplicate">A name like this already exists</string>
+    <string name="dialog_delete">Delete</string>
+    <string name="dialog_save">Save</string>
+    <string name="dialog_close">Close</string>
 </resources>

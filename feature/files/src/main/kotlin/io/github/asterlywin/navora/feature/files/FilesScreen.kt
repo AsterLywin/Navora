@@ -1,6 +1,9 @@
 package io.github.asterlywin.navora.feature.files
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Log
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -50,7 +54,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,11 +65,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.media.AudioTags
@@ -74,13 +85,22 @@ import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.DiscEmblem
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
+import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.local.SafEntry
 import io.github.asterlywin.navora.sources.local.SafLibrary
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.withContext
 
 private val AUDIO_EXTENSIONS = setOf(
@@ -117,10 +137,31 @@ fun FilesScreen(
     showHiddenFolders: Boolean = true,
     /** W5: User-Agent for WebDAV/radio HTTP requests. */
     userAgent: String = "Navora",
+    /** Opens Now Playing after a track/folder tap (host navigation). */
+    onTrackPlayed: () -> Unit = {},
+    /** Folder play includes subfolders only when this setting is on. */
+    scanSubfolders: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var stack by remember { mutableStateOf<List<BrowseLevel>>(emptyList()) }
+    // Browse stack survives rotation (was plain remember: rotating in a
+    // deep folder dumped the user back at the roots list).
+    var stack by rememberSaveable(
+        stateSaver = listSaver<List<BrowseLevel>, String>(
+            save = { levels ->
+                levels.flatMap { listOf(it.rootUri, it.documentUri ?: "", it.title) }
+            },
+            restore = { flat ->
+                flat.chunked(3).mapNotNull { parts ->
+                    if (parts.size < 3) {
+                        null
+                    } else {
+                        BrowseLevel(parts[0], parts[1].ifEmpty { null }, parts[2])
+                    }
+                }
+            },
+        ),
+    ) { mutableStateOf<List<BrowseLevel>>(emptyList()) }
     var entries by remember { mutableStateOf<List<SafEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
@@ -132,16 +173,45 @@ fun FilesScreen(
 
     val scanDoneText = stringResource(R.string.files_scan_done, 0)
     val scanFailedText = stringResource(R.string.files_scan_failed)
+    val playFolderFailedText = stringResource(R.string.files_play_folder_failed)
+    val playFolderEmptyText = stringResource(R.string.files_play_folder_empty)
+    val tagUpdateFailedText = stringResource(R.string.files_tag_update_failed)
+    val context = LocalContext.current
+    var playingFolder by remember { mutableStateOf(false) }
 
     val addFolderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri -> if (uri != null) onAddRoot(uri.toString()) }
 
     val level = stack.lastOrNull()
-    val visibleEntries = if (showHiddenFolders) {
-        entries
-    } else {
-        entries.filterNot { it.name.startsWith(".") }
+    val visibleEntries = remember(entries, showHiddenFolders) {
+        if (showHiddenFolders) entries
+        else entries.filterNot { it.name.startsWith(".") }
+    }
+    // Lookup maps instead of firstOrNull/count scans over the whole
+    // library per root row / tap.
+    val libraryByUri = remember(libraryTracks) { libraryTracks.associateBy { it.uri } }
+    val rootCounts = remember(libraryTracks) {
+        libraryTracks.groupingBy { it.sourceRoot }.eachCount()
+    }
+    // Persisted-permission state: checked off the main thread (it is a
+    // ContentResolver IPC) and refreshed on resume — remember(root) in
+    // composition both blocked the UI and went stale when the grant was
+    // revoked/re-granted in system settings.
+    var rootPermissions by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var permissionRefresh by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permissionRefresh++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(roots, permissionRefresh) {
+        rootPermissions = withContext(Dispatchers.IO) {
+            roots.associateWith { safLibrary.hasPersistedPermission(it) }
+        }
     }
     LaunchedEffect(level) {
         if (level == null) {
@@ -152,7 +222,11 @@ fun FilesScreen(
         loadFailed = false
         safLibrary.children(level.rootUri, level.documentUri)
             .onSuccess { entries = it }
-            .onFailure { loadFailed = true; entries = emptyList() }
+            .onFailure {
+                Log.e(TAG, "Folder listing failed", it)
+                loadFailed = true
+                entries = emptyList()
+            }
         loading = false
     }
 
@@ -163,39 +237,148 @@ fun FilesScreen(
                 .onSuccess { count ->
                     snackbar.showSnackbar(scanDoneText.format(count))
                 }
-                .onFailure { snackbar.showSnackbar(scanFailedText) }
+                .onFailure {
+                    Log.e(TAG, "SAF scan failed", it)
+                    snackbar.showSnackbar(scanFailedText)
+                }
             scanningRoot = null
         }
     }
 
+    fun entryTrackId(entry: SafEntry): Long =
+        -(entry.uri.hashCode().toLong() and 0x7FFF_FFFFL) - 1
+
+    suspend fun entryTrack(entry: SafEntry, root: String): Track {
+        libraryByUri[entry.uri]?.let { return it }
+        val tags = tagEditor.readTags(Uri.parse(entry.uri), entry.name)
+        val artworkUri = tags?.artwork?.let { bytes ->
+            withContext(Dispatchers.IO) {
+                writeArtworkCacheFile(context, bytes, entry.uri)
+            }
+        }
+        return Track(
+            id = entryTrackId(entry),
+            title = tags?.title?.takeIf { it.isNotBlank() }
+                ?: entry.name.substringBeforeLast('.'),
+            artist = tags?.artist ?: "",
+            album = tags?.album ?: "",
+            albumArtist = tags?.albumArtist ?: tags?.artist ?: "",
+            genre = tags?.genre?.takeIf { it.isNotBlank() },
+            year = tags?.year ?: 0,
+            durationMs = tags?.durationMs ?: 0L,
+            trackNumber = tags?.trackNumber ?: 0,
+            discNumber = tags?.discNumber ?: 0,
+            uri = entry.uri,
+            artworkUri = artworkUri,
+            sizeBytes = entry.sizeBytes,
+            mimeType = entry.mimeType,
+            source = TrackSource.SAF,
+            sourceRoot = root,
+        )
+    }
+
+    var playingEntryUri by remember { mutableStateOf<String?>(null) }
     fun playEntry(entry: SafEntry, root: String) {
-        val known = libraryTracks.firstOrNull { it.uri == entry.uri }
-        if (known != null) {
-            controller.playQueue(listOf(known), 0)
+        // Tag reading can take a while over SAF; a double tap used to
+        // queue the whole play twice.
+        if (playingEntryUri == entry.uri) return
+        val known = libraryByUri[entry.uri]
+        val tappedId = known?.id ?: entryTrackId(entry)
+        if (controller.state.value.currentTrack?.id == tappedId) {
+            controller.togglePlayPause()
+            onTrackPlayed()
             return
         }
+        playingEntryUri = entry.uri
         scope.launch {
-            val tags = tagEditor.readTags(Uri.parse(entry.uri), entry.name)
-            val track = Track(
-                id = -(entry.uri.hashCode().toLong() and 0x7FFF_FFFFL) - 1,
-                title = tags?.title?.takeIf { it.isNotBlank() }
-                    ?: entry.name.substringBeforeLast('.'),
-                artist = tags?.artist ?: "",
-                album = tags?.album ?: "",
-                albumArtist = tags?.albumArtist ?: tags?.artist ?: "",
-                genre = tags?.genre?.takeIf { it.isNotBlank() },
-                year = tags?.year ?: 0,
-                durationMs = tags?.durationMs ?: 0L,
-                trackNumber = tags?.trackNumber ?: 0,
-                discNumber = tags?.discNumber ?: 0,
-                uri = entry.uri,
-                sizeBytes = entry.sizeBytes,
-                mimeType = entry.mimeType,
-                source = TrackSource.SAF,
-                sourceRoot = root,
-            )
-            runCatching { repository.upsertExternal(track) }
-            controller.playQueue(listOf(track), 0)
+            try {
+                val track = known ?: entryTrack(entry, root)
+                runCatching { repository.upsertExternal(track) }
+                    .onFailure { Log.e(TAG, "External track upsert failed", it) }
+                controller.playQueue(listOf(track), 0)
+                onTrackPlayed()
+            } finally {
+                playingEntryUri = null
+            }
+        }
+    }
+
+    /**
+     * Plays the folder on screen: audio at the current level, plus subfolder
+     * audio only when the scan-subfolders setting allows it. Never scans the
+     * whole SAF root from a deep folder. Loading and failures are surfaced.
+     */
+    fun playCurrentFolder(level: BrowseLevel) {
+        if (playingFolder) return
+        scope.launch {
+            playingFolder = true
+            try {
+                val audioEntries = mutableListOf<SafEntry>()
+                var failures = 0
+                // Breadth-first over the visible level; bounded so a hostile
+                // provider cannot keep folder-play busy forever.
+                val queue = ArrayDeque<Pair<List<SafEntry>, Int>>()
+                queue.addLast(visibleEntries to 0)
+                val seenFolders = mutableSetOf<String>()
+                while (queue.isNotEmpty() && audioEntries.size < MAX_FOLDER_PLAY_TRACKS) {
+                    val (levelEntries, depth) = queue.removeFirst()
+                    for (entry in levelEntries) {
+                        when {
+                            entry.isAudio() -> audioEntries += entry
+                            entry.isDirectory && scanSubfolders &&
+                                depth < MAX_FOLDER_PLAY_DEPTH &&
+                                seenFolders.add(entry.uri) -> {
+                                val children = safLibrary.children(
+                                    level.rootUri,
+                                    entry.uri,
+                                )
+                                children.onSuccess { childEntries ->
+                                    val visible = if (showHiddenFolders) {
+                                        childEntries
+                                    } else {
+                                        childEntries.filterNot {
+                                            it.name.startsWith(".")
+                                        }
+                                    }
+                                    queue.addLast(visible to depth + 1)
+                                }
+                                    .onFailure {
+                                        failures++
+                                        Log.e(TAG, "Subfolder listing failed", it)
+                                    }
+                            }
+                        }
+                        if (audioEntries.size >= MAX_FOLDER_PLAY_TRACKS) break
+                    }
+                }
+                if (audioEntries.isEmpty()) {
+                    snackbar.showSnackbar(
+                        if (failures > 0) playFolderFailedText else playFolderEmptyText,
+                    )
+                    return@launch
+                }
+                // Bounded-parallel tag reads: sequential SAF reads made
+                // folder-play wait for every file before starting.
+                val tracks = coroutineScope {
+                    val gate = Semaphore(4)
+                    audioEntries.map { entry ->
+                        async { gate.withPermit { entryTrack(entry, level.rootUri) } }
+                    }.awaitAll()
+                }
+                tracks.forEach { track ->
+                    runCatching { repository.upsertExternal(track) }
+                        .onFailure { Log.e(TAG, "External track upsert failed", it) }
+                }
+                controller.playQueue(tracks, 0)
+                onTrackPlayed()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Folder play failed", e)
+                snackbar.showSnackbar(playFolderFailedText)
+            } finally {
+                playingFolder = false
+            }
         }
     }
 
@@ -218,21 +401,20 @@ fun FilesScreen(
                     modifier = Modifier.weight(1f),
                 )
                 if (level != null) {
-                    IconButton(onClick = {
-                        val root = level.rootUri
-                        scope.launch {
-                            val result = safLibrary.scan(root)
-                            result.onSuccess { scanResult ->
-                                if (scanResult.tracks.isNotEmpty()) {
-                                    controller.playQueue(scanResult.tracks, 0)
-                                }
-                            }
+                    IconButton(
+                        onClick = { playCurrentFolder(level) },
+                        enabled = !playingFolder,
+                    ) {
+                        if (playingFolder) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                        } else {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(
+                                    R.string.files_play_folder,
+                                ),
+                            )
                         }
-                    }) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(R.string.files_play_folder),
-                        )
                     }
                 }
             }
@@ -304,11 +486,9 @@ fun FilesScreen(
                     }
                 }
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(roots, key = { it }) { root ->
-                        val hasPermission = remember(root) {
-                            safLibrary.hasPersistedPermission(root)
-                        }
-                        val count = libraryTracks.count { it.sourceRoot == root }
+                    itemsIndexed(roots, key = { _, it -> it }) { _, root ->
+                        val hasPermission = rootPermissions[root] ?: true
+                        val count = rootCounts[root] ?: 0
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -388,7 +568,7 @@ fun FilesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     else -> LazyColumn(Modifier.fillMaxSize()) {
-                        items(visibleEntries, key = { it.uri }) { entry ->
+                        itemsIndexed(visibleEntries, key = { _, it -> it.uri }) { _, entry ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -436,9 +616,7 @@ fun FilesScreen(
                                 }
                                 if (entry.isAudio()) {
                                     IconButton(onClick = {
-                                        val known = libraryTracks.firstOrNull {
-                                            it.uri == entry.uri
-                                        }
+                                        val known = libraryByUri[entry.uri]
                                         infoTrack = known ?: Track(
                                             id = -(entry.uri.hashCode().toLong() and
                                                 0x7FFF_FFFFL) - 1,
@@ -474,8 +652,15 @@ fun FilesScreen(
             track = track,
             tagEditor = tagEditor,
             onDismiss = { infoTrack = null },
-            onEdited = { tags ->
+            onEdited = { tags, artworkChanged ->
                 scope.launch {
+                    val artworkUri = when {
+                        !artworkChanged -> track.artworkUri
+                        tags.artwork != null -> withContext(Dispatchers.IO) {
+                            writeArtworkCacheFile(context, tags.artwork!!, track.uri)
+                        }
+                        else -> null
+                    }
                     runCatching {
                         repository.updateTrackMetadata(
                             track.copy(
@@ -487,8 +672,18 @@ fun FilesScreen(
                                 year = tags.year,
                                 trackNumber = tags.trackNumber,
                                 discNumber = tags.discNumber,
+                                artworkUri = artworkUri,
                             ),
                         )
+                    }.onFailure {
+                        Log.e(TAG, "Tag edit library update failed", it)
+                        snackbar.showSnackbar(tagUpdateFailedText)
+                    }
+                    if (artworkChanged) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { clearArtworkCache(context) }
+                                .onFailure { Log.e(TAG, "Artwork cache clear failed", it) }
+                        }
                     }
                 }
             },
@@ -519,13 +714,13 @@ fun FileInfoDialog(
     track: Track,
     tagEditor: TagEditor,
     onDismiss: () -> Unit,
-    onEdited: (AudioTags) -> Unit = {},
+    onEdited: (AudioTags, Boolean) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tags by remember(track.uri) { mutableStateOf<AudioTags?>(null) }
     var loadFailed by remember(track.uri) { mutableStateOf(false) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(0) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -569,25 +764,49 @@ fun FileInfoDialog(
         }
     }
 
+    val coverTooLargeText = stringResource(R.string.tag_cover_too_large)
+    val coverFailedText = stringResource(R.string.tag_cover_failed)
     val coverLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val bytes = withContext(Dispatchers.IO) {
+                // Stream with a hard cap: abort as soon as the image passes
+                // 8 MB instead of reading a huge file whole into memory.
+                val result = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.use { input ->
-                            val data = input.readBytes()
-                            data.takeIf { it.size <= 8 * 1024 * 1024 }
-                        }
-                    }.getOrNull()
+                            val output = ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_COVER_BYTES) {
+                                    error("cover too large")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                            output.toByteArray()
+                        } ?: error("cover unreadable")
+                    }
                 }
-                if (bytes != null) {
+                result.onSuccess { bytes ->
                     newArtwork = bytes
                     newArtworkMime = runCatching {
                         context.contentResolver.getType(uri)
+                    }.onFailure {
+                        Log.e(TAG, "Cover mime lookup failed", it)
                     }.getOrNull() ?: "image/jpeg"
                     removeArtwork = false
+                }.onFailure { error ->
+                    Log.e(TAG, "Cover pick failed", error)
+                    message = if (error.message == "cover too large") {
+                        coverTooLargeText
+                    } else {
+                        coverFailedText
+                    }
                 }
             }
         }
@@ -623,17 +842,21 @@ fun FileInfoDialog(
         scope.launch {
             when (val outcome = tagEditor.editTags(Uri.parse(track.uri), changes)) {
                 is TagEditOutcome.Success -> {
+                    val artworkChanged = newArtwork != null || removeArtwork
                     tags = outcome.tags
                     newArtwork = null
                     removeArtwork = false
                     message = savedText
-                    onEdited(outcome.tags)
+                    onEdited(outcome.tags, artworkChanged)
                 }
                 is TagEditOutcome.Unsupported -> message = unsupportedText
                 TagEditOutcome.ReadOnly -> message = readOnlyText
                 TagEditOutcome.TooLarge -> message = tooLargeText
                 TagEditOutcome.PermissionLost -> message = permissionText
-                is TagEditOutcome.Failed -> message = failedText
+                is TagEditOutcome.Failed -> {
+                    Log.e(TAG, "Tag edit failed: ${outcome.reason}")
+                    message = failedText
+                }
             }
             saving = false
         }
@@ -674,7 +897,14 @@ fun FileInfoDialog(
                     }
                     tab == 0 -> Column(
                         Modifier
-                            .heightIn(max = 420.dp)
+                            // Fixed 420dp overflowed short landscape
+                            // screens (title+tabs+buttons on top).
+                            .heightIn(
+                                max = minOf(
+                                    420.dp,
+                                    (LocalConfiguration.current.screenHeightDp * 0.5f).dp,
+                                ),
+                            )
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -717,10 +947,26 @@ fun FileInfoDialog(
                         label = { Text(stringResource(R.string.tag_lyrics_hint)) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 240.dp, max = 420.dp),
+                            .heightIn(
+                                min = minOf(
+                                    240.dp,
+                                    (LocalConfiguration.current.screenHeightDp * 0.35f).dp,
+                                ),
+                                max = minOf(
+                                    420.dp,
+                                    (LocalConfiguration.current.screenHeightDp * 0.5f).dp,
+                                ),
+                            ),
                     )
                     else -> Column(
-                        Modifier.verticalScroll(rememberScrollState()),
+                        Modifier
+                            .heightIn(
+                                max = minOf(
+                                    420.dp,
+                                    (LocalConfiguration.current.screenHeightDp * 0.5f).dp,
+                                ),
+                            )
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         InfoRow(R.string.file_name, track.title)
@@ -776,9 +1022,15 @@ fun FileInfoDialog(
 
 @Composable
 private fun CoverEditor(artwork: ByteArray?, onChange: () -> Unit, onRemove: () -> Unit) {
-    val bitmap = remember(artwork) {
-        artwork?.let {
-            runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull()
+    // Bounds-decode + sample down to <=512px off the main thread: embedded
+    // covers can be multi-megapixel and must not jank/OOM the dialog.
+    val bitmap by produceState<Bitmap?>(null, artwork) {
+        value = artwork?.let { bytes ->
+            withContext(Dispatchers.IO) {
+                runCatching { decodeSampledArtwork(bytes) }
+                    .onFailure { Log.e(TAG, "Cover decode failed", it) }
+                    .getOrNull()
+            }
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -792,7 +1044,7 @@ private fun CoverEditor(artwork: ByteArray?, onChange: () -> Unit, onRemove: () 
         ) {
             if (bitmap != null) {
                 Image(
-                    bitmap = bitmap.asImageBitmap(),
+                    bitmap = bitmap!!.asImageBitmap(),
                     contentDescription = stringResource(R.string.tag_cover),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -850,3 +1102,42 @@ private fun InfoRow(labelRes: Int, value: String) {
         )
     }
 }
+
+private const val TAG = "FilesScreen"
+private const val MAX_COVER_BYTES = 8 * 1024 * 1024
+private const val MAX_FOLDER_PLAY_TRACKS = 2_000
+private const val MAX_FOLDER_PLAY_DEPTH = 10
+private const val MAX_ARTWORK_PX = 512
+
+/** Decodes [bytes] sampled so neither side exceeds [MAX_ARTWORK_PX]. */
+private fun decodeSampledArtwork(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > MAX_ARTWORK_PX) {
+        sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+}
+
+/**
+ * Writes embedded artwork to a downsampled cache file and returns its file://
+ * URI (Coil cannot load raw tag bytes). Call off the main thread.
+ */
+private fun writeArtworkCacheFile(
+    context: Context,
+    bytes: ByteArray,
+    keySeed: String,
+): String? = runCatching {
+    val bitmap = decodeSampledArtwork(bytes) ?: return@runCatching null
+    val dir = File(context.cacheDir, "artwork").apply { mkdirs() }
+    val name = "cover-" + (keySeed.hashCode().toLong() and 0xFFFF_FFFFL) +
+        "-" + bytes.size + "-" + bytes.contentHashCode() + ".jpg"
+    val file = File(dir, name)
+    FileOutputStream(file).use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    }
+    Uri.fromFile(file).toString()
+}.onFailure { Log.e(TAG, "Artwork cache write failed", it) }.getOrNull()

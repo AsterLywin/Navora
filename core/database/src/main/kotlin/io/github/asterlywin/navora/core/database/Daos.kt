@@ -31,6 +31,7 @@ interface TrackDao {
         JOIN tracks_fts ON tracks.id = tracks_fts.rowid
         WHERE tracks_fts MATCH :query
         ORDER BY tracks.title COLLATE NOCASE
+        LIMIT 1000
         """,
     )
     fun search(query: String): Flow<List<TrackEntity>>
@@ -92,6 +93,7 @@ data class PlaylistWithCount(
     val kind: String,
     val autoUpdate: Boolean,
     val rules: String?,
+    val modifiedAtMs: Long = 0L,
 )
 
 @Dao
@@ -99,7 +101,7 @@ interface PlaylistDao {
 
     @Query(
         """
-        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount, p.kind, p.autoUpdate, p.rules
+        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount, p.kind, p.autoUpdate, p.rules, p.modifiedAtMs
         FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId = p.id
         GROUP BY p.id ORDER BY p.name COLLATE NOCASE
         """,
@@ -109,8 +111,12 @@ interface PlaylistDao {
     @Insert
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
-    @Query("UPDATE playlists SET name = :name WHERE id = :id")
-    suspend fun rename(id: Long, name: String)
+    @Query("UPDATE playlists SET name = :name, modifiedAtMs = :modifiedAtMs WHERE id = :id")
+    suspend fun rename(id: Long, name: String, modifiedAtMs: Long)
+
+    /** W7: stamp a content change for the manager's modified sort. */
+    @Query("UPDATE playlists SET modifiedAtMs = :modifiedAtMs WHERE id = :id")
+    suspend fun touch(id: Long, modifiedAtMs: Long)
 
     @Query("SELECT * FROM playlists WHERE id = :id")
     suspend fun playlistById(id: Long): PlaylistEntity?
@@ -167,6 +173,15 @@ interface PlaylistDao {
     @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position")
     suspend fun playlistTrackIds(playlistId: Long): List<Long>
 
+    /** Every smart playlist's track ids in one query (refresh must not N+1). */
+    @Query(
+        """SELECT playlist_tracks.* FROM playlist_tracks
+           JOIN playlists ON playlists.id = playlist_tracks.playlistId
+           WHERE playlists.kind = 'SMART'
+           ORDER BY playlist_tracks.playlistId, playlist_tracks.position""",
+    )
+    suspend fun smartPlaylistTracks(): List<PlaylistTrackEntity>
+
     @Transaction
     suspend fun replaceTracks(playlistId: Long, trackIds: List<Long>) {
         clearTracks(playlistId)
@@ -190,6 +205,24 @@ interface QueueDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMeta(meta: QueueMetaEntity)
+
+    /**
+     * Meta-only update (position/index/shuffle/repeat) without rewriting the
+     * queue items. Returns rows updated: 0 means no persisted queue exists
+     * yet and the caller must do a full save instead.
+     */
+    @Query(
+        """UPDATE queue_meta SET currentIndex = :currentIndex,
+           positionMs = :positionMs, shuffle = :shuffle, repeat = :repeat,
+           smartShuffle = :smartShuffle WHERE id = 1""",
+    )
+    suspend fun updateMeta(
+        currentIndex: Int,
+        positionMs: Long,
+        shuffle: Boolean,
+        repeat: String,
+        smartShuffle: Boolean,
+    ): Int
 
     @Query("DELETE FROM queue_items")
     suspend fun clearItems()
@@ -226,8 +259,18 @@ interface BookmarkDao {
     @Insert
     suspend fun insert(bookmark: BookmarkEntity): Long
 
+    @Insert
+    suspend fun insertAll(bookmarks: List<BookmarkEntity>)
+
     @Query("DELETE FROM bookmarks WHERE id = :id")
     suspend fun delete(id: Long)
+
+    /** W7 bookmark manager: rename / move the resume point. */
+    @Query("UPDATE bookmarks SET label = :label WHERE id = :id")
+    suspend fun rename(id: Long, label: String)
+
+    @Query("UPDATE bookmarks SET positionMs = :positionMs WHERE id = :id")
+    suspend fun setPosition(id: Long, positionMs: Long)
 
     @Query("DELETE FROM bookmarks WHERE trackId = :trackId AND isAuto = 1")
     suspend fun deleteAuto(trackId: Long)

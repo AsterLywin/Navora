@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -62,6 +64,11 @@ fun EqCurve(
     onGainChange: (band: Int, gainDb: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // pointerInput is keyed only by band count (restarting mid-drag
+    // would cancel it), so the callback must be read live: capturing it
+    // froze the first composition's settings snapshot and dragging the
+    // curve reverted every other change made since.
+    val currentOnGainChange by rememberUpdatedState(onGainChange)
     val lineColor = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outline
     val panelColor = MaterialTheme.colorScheme.surface
@@ -76,7 +83,7 @@ fun EqCurve(
             .pointerInput(gainsDb.size) {
                 detectTapGestures { offset ->
                     val band = EqCurveMath.bandAt(offset.x - 16f, size.width - 32f, gainsDb.size)
-                    onGainChange(band, EqCurveMath.gainAt(offset.y, size.height.toFloat()))
+                    currentOnGainChange(band, EqCurveMath.gainAt(offset.y, size.height.toFloat()))
                 }
             }
             .pointerInput(gainsDb.size) {
@@ -85,7 +92,7 @@ fun EqCurve(
                     val band = EqCurveMath.bandAt(
                         change.position.x - 16f, size.width - 32f, gainsDb.size,
                     )
-                    onGainChange(
+                    currentOnGainChange(
                         band,
                         EqCurveMath.gainAt(change.position.y, size.height.toFloat()),
                     )

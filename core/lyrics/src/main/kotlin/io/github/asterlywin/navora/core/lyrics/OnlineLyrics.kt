@@ -104,6 +104,13 @@ object LrclibCodec {
  */
 object LyricsMatcher {
 
+    // Compiled once: normalize() runs 6x per candidate and used to compile
+    // three regexes on every call.
+    private val BRACKET_NOISE = Regex("""[\(\[][^\]\)]*[\)\]]""")
+    private val FEAT_NOISE =
+        Regex("""\b(feat|ft|featuring|remaster(ed)?|live|acoustic|version|edit|mix)\b.*$""")
+    private val WHITESPACE = Regex("""\s+""")
+
     /** Duration may differ by at most this (intro/outro trims, rounding). */
     const val MAX_DURATION_DIFF_SEC: Double = 12.0
 
@@ -137,7 +144,7 @@ object LyricsMatcher {
                 else -> builder.append(' ')
             }
         }
-        return builder.toString().replace(Regex("""\s+"""), " ").trim()
+        return builder.toString().replace(WHITESPACE, " ").trim()
     }
 
     /**
@@ -201,38 +208,54 @@ object TtmlParser {
     const val MAX_INPUT_CHARS: Int = 2_000_000
     private const val MAX_LINES: Int = 20_000
     private const val MAX_WORDS_PER_LINE: Int = 200
+    private const val MAX_TIME_MS: Double = 7.0 * 24 * 60 * 60 * 1000
 
-    private val paragraphRegex = Regex(
-        """<p\b[^>]*\bbegin="([^"]+)"[^>]*>(.*?)</p>""",
-        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
-    )
-    private val spanRegex = Regex(
-        """<span\b[^>]*\bbegin="([^"]+)"[^>]*>(.*?)</span>""",
-        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
-    )
     private val tagRegex = Regex("""<[^>]+>""")
+    private val whitespaceRegex = Regex("""\s+""")
 
+    /**
+     * Linear scan for `<p ... begin="...">...</p>` and inner
+     * `<span ... begin="...">...</span>`. The regex form
+     * (`<p\\b[^>]*>(.*?)</p>`, DOTALL) backtracks quadratically on a
+     * document of unclosed `<p>` tags — a crafted 2 MB TTML hung parsing.
+     */
     fun parse(raw: String): LyricsDocument {
         if (raw.length > MAX_INPUT_CHARS || raw.contains("<!DOCTYPE", ignoreCase = true)) {
             return LyricsDocument(emptyList(), "", isSynced = false)
         }
         val lines = ArrayList<LyricLine>()
-        for (match in paragraphRegex.findAll(raw)) {
-            if (lines.size >= MAX_LINES) break
-            val lineTime = parseTime(match.groupValues[1]) ?: continue
-            val inner = match.groupValues[2]
+        var cursor = 0
+        while (lines.size < MAX_LINES) {
+            val pStart = findTagStart(raw, "p", cursor) ?: break
+            val openEnd = raw.indexOf('>', pStart)
+            if (openEnd < 0) break
+            val lineTime = beginTime(raw.substring(pStart, openEnd))
+            val closeStart = raw.indexOf("</p>", openEnd + 1, ignoreCase = true)
+            if (closeStart < 0) break
+            cursor = closeStart + 4
+            if (lineTime == null) continue
+            val inner = raw.substring(openEnd + 1, closeStart)
             val words = ArrayList<LyricWord>()
-            for (span in spanRegex.findAll(inner)) {
-                if (words.size >= MAX_WORDS_PER_LINE) break
-                val wordTime = parseTime(span.groupValues[1]) ?: continue
-                val wordText = decodeEntities(tagRegex.replace(span.groupValues[2], ""))
-                    .trim().take(200)
+            var spanCursor = 0
+            while (words.size < MAX_WORDS_PER_LINE) {
+                val spanStart = findTagStart(inner, "span", spanCursor) ?: break
+                val spanOpenEnd = inner.indexOf('>', spanStart)
+                if (spanOpenEnd < 0) break
+                val wordTime = beginTime(inner.substring(spanStart, spanOpenEnd))
+                val spanClose = inner.indexOf("</span>", spanOpenEnd + 1, ignoreCase = true)
+                if (spanClose < 0) break
+                spanCursor = spanClose + 7
+                if (wordTime == null) continue
+                val wordText = decodeEntities(
+                    tagRegex.replace(inner.substring(spanOpenEnd + 1, spanClose), ""),
+                ).trim().take(200)
                 if (wordText.isNotEmpty()) words.add(LyricWord(wordTime, wordText))
             }
             val text = if (words.isNotEmpty()) {
                 words.joinToString(" ") { it.text }
             } else {
-                decodeEntities(tagRegex.replace(inner, "")).replace(Regex("""\s+"""), " ")
+                decodeEntities(tagRegex.replace(inner, ""))
+                    .replace(whitespaceRegex, " ")
                     .trim().take(5_000)
             }
             if (text.isEmpty()) continue
@@ -247,17 +270,42 @@ object TtmlParser {
         )
     }
 
+    /** Index of `<name` followed by whitespace/`>` (a real tag open), or null. */
+    private fun findTagStart(text: String, name: String, from: Int): Int? {
+        var cursor = from
+        while (true) {
+            val start = text.indexOf("<$name", cursor, ignoreCase = true)
+            if (start < 0) return null
+            val after = start + name.length + 1
+            if (after >= text.length) return null
+            val next = text[after]
+            if (next == '>' || next.isWhitespace() || next == '/') return start
+            cursor = start + 1
+        }
+    }
+
+    /** The begin="..." time inside one opening tag's text, or null. */
+    private fun beginTime(openTag: String): Long? {
+        val begin = openTag.indexOf("begin=\"", ignoreCase = true)
+        if (begin < 0) return null
+        val valueStart = begin + "begin=\"".length
+        val valueEnd = openTag.indexOf('"', valueStart)
+        if (valueEnd < 0) return null
+        return parseTime(openTag.substring(valueStart, valueEnd))
+    }
+
     /** TTML time: "mm:ss.fff", "hh:mm:ss.fff" or offset "12.5s" / "500ms". */
     internal fun parseTime(raw: String): Long? {
         val text = raw.trim()
         if (text.isEmpty() || text.length > 32) return null
         if (text.endsWith("ms")) {
             return text.dropLast(2).toDoubleOrNull()
-                ?.takeIf { it.isFinite() && it >= 0 }?.toLong()
+                ?.takeIf { it.isFinite() && it >= 0 && it <= MAX_TIME_MS }?.toLong()
         }
         if (text.endsWith("s")) {
             return text.dropLast(1).toDoubleOrNull()
-                ?.takeIf { it.isFinite() && it >= 0 }?.let { (it * 1000).toLong() }
+                ?.takeIf { it.isFinite() && it >= 0 && it * 1000 <= MAX_TIME_MS }
+                ?.let { (it * 1000).toLong() }
         }
         val parts = text.split(":")
         if (parts.size !in 2..3) return null

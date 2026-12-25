@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -29,7 +30,10 @@ import kotlin.math.sin
  * [seed]); Navora does not decode the file for real peaks, so the shape is
  * stable decoration, never a claim about the audio. Played bars are silver,
  * the live point is mask-eye red, an A-B region is tinted red.
- * Tap or drag seeks; semantics expose progress + setProgress for a11y/tests.
+ * Tap seeks immediately; drag only previews (via [onScrubFraction] and the
+ * bar's own live point) and seeks once on release through [onSeekFraction] —
+ * a drag must not fire a seek (and a queue persist) per pointer move.
+ * Semantics expose progress + setProgress for a11y/tests (immediate seek).
  */
 @Composable
 fun WaveformSeekBar(
@@ -38,13 +42,22 @@ fun WaveformSeekBar(
     contentDescription: String,
     onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    /** Drag preview position while scrubbing; seek happens on release. */
+    onScrubFraction: (Float) -> Unit = {},
     abStartFraction: Float? = null,
     abEndFraction: Float? = null,
 ) {
     val played = MaterialTheme.colorScheme.primary
     val unplayed = MaterialTheme.colorScheme.outline
+    // pointerInput(Unit) below never restarts (restarting mid-drag would
+    // cancel the scrub), so callbacks must be read through updated state:
+    // capturing them directly froze the first composition's lambda, e.g.
+    // seeking with the previous track's duration after a track change.
+    val currentOnSeek by rememberUpdatedState(onSeekFraction)
+    val currentOnScrub by rememberUpdatedState(onScrubFraction)
     var size by remember { mutableStateOf(IntSize.Zero) }
-    val clamped = fraction.coerceIn(0f, 1f)
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    val clamped = (dragFraction ?: fraction).coerceIn(0f, 1f)
     Canvas(
         modifier
             .onSizeChanged { size = it }
@@ -52,22 +65,37 @@ fun WaveformSeekBar(
                 this.contentDescription = contentDescription
                 progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
                 setProgress { target ->
-                    onSeekFraction(target.coerceIn(0f, 1f))
+                    currentOnSeek(target.coerceIn(0f, 1f))
                     true
                 }
             }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     if (size.width > 0) {
-                        onSeekFraction((offset.x / size.width).coerceIn(0f, 1f))
+                        currentOnSeek((offset.x / size.width).coerceIn(0f, 1f))
                     }
                 }
             }
             .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        if (size.width > 0) {
+                            val target = (offset.x / size.width).coerceIn(0f, 1f)
+                            dragFraction = target
+                            currentOnScrub(target)
+                        }
+                    },
+                    onDragEnd = {
+                        dragFraction?.let { currentOnSeek(it) }
+                        dragFraction = null
+                    },
+                    onDragCancel = { dragFraction = null },
+                ) { change, _ ->
                     change.consume()
                     if (size.width > 0) {
-                        onSeekFraction((change.position.x / size.width).coerceIn(0f, 1f))
+                        val target = (change.position.x / size.width).coerceIn(0f, 1f)
+                        dragFraction = target
+                        currentOnScrub(target)
                     }
                 }
             },

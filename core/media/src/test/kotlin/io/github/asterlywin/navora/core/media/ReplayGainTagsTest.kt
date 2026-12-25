@@ -49,9 +49,19 @@ class ReplayGainTagsTest {
     }
 
     @Test
-    fun `reads replaygain from flac vorbis comment window`() {
+    fun `reads replaygain from flac vorbis comment block after picture block`() {
+        fun block(type: Int, payload: ByteArray, last: Boolean = false): ByteArray =
+            byteArrayOf(
+                (type or if (last) 0x80 else 0).toByte(),
+                (payload.size ushr 16).toByte(),
+                (payload.size ushr 8).toByte(),
+                payload.size.toByte(),
+            ) + payload
         val comment = "REPLAYGAIN_TRACK_GAIN=-3.25 dB".toByteArray(Charsets.UTF_8)
-        val bytes = "fLaC".toByteArray(Charsets.US_ASCII) + ByteArray(40) + comment + ByteArray(40)
+        val bytes = "fLaC".toByteArray(Charsets.US_ASCII) +
+            block(0, ByteArray(34)) + // STREAMINFO
+            block(6, ByteArray(100_000)) + // PICTURE: skipped, not loaded
+            block(4, comment, last = true)
         val tags = ReplayGainTagsReader.read(ByteArrayInputStream(bytes))
         assertEquals(-3.25f, tags.trackGainDb!!, 0.001f)
     }

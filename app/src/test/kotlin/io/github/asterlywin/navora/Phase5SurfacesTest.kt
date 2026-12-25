@@ -37,20 +37,22 @@ class Phase5SurfacesTest {
     }
 
     @Test
-    fun `widget follows the live playback snapshot`() {
+    fun `widget does not trust a stale bus when the service is dead`() {
+        // Functional fix W4: PlaybackBus keeps its last value after the
+        // service dies; without a live service instance the widget must
+        // fall back to persisted state with playing=false, not repaint a
+        // pause icon for a dead player.
         val track = Track(
             id = 5, title = "دارمت", artist = "دمونز", album = "آلبوم",
             uri = "content://media/5", durationMs = 200_000,
         )
+        PlaybackService.instance.value = null
         PlaybackBus.state.value = PlaybackState(
             queue = listOf(track), currentIndex = 0, isPlaying = true,
         )
         try {
             val state = WidgetPrefs.lastState(context)
-            assertEquals("دارمت", state.title)
-            assertEquals("دمونز", state.artist)
-            assertTrue(state.playing)
-            assertTrue(state.hasTrack)
+            assertFalse(state.playing)
         } finally {
             PlaybackBus.state.value = PlaybackState()
         }
@@ -58,7 +60,7 @@ class Phase5SurfacesTest {
 
     @Test
     fun `surface update broadcast stores last state for a fresh process`() {
-        val provider = NavoraWidgetProvider()
+        val provider = NavoraWidgetActionReceiver()
         provider.onReceive(
             context,
             Intent(PlaybackService.ACTION_SURFACE_UPDATE).apply {

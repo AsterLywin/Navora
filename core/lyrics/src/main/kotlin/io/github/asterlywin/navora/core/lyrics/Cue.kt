@@ -42,9 +42,11 @@ object CueParser {
     const val MAX_INPUT_CHARS: Int = 1_000_000
     const val MAX_TRACKS: Int = 999
     const val MAX_FIELD_CHARS: Int = 1_000
+    private const val MAX_LINE_CHARS: Int = 8_192
 
     // mm:ss:ff — ff is CD frames, 75 per second.
     private val timeRegex = Regex("""^(\d{1,6}):(\d{2}):(\d{2})$""")
+    private val WHITESPACE = Regex("""\s+""")
 
     private class TrackBuilder(val number: Int) {
         var title: String = ""
@@ -68,6 +70,7 @@ object CueParser {
         var skippingTrack = false
 
         for (rawLine in text.split('\n')) {
+            if (rawLine.length > MAX_LINE_CHARS) continue
             val line = rawLine.trimEnd('\r').trim()
             if (line.isEmpty()) continue
 
@@ -97,7 +100,7 @@ object CueParser {
                     skippingTrack = true
                     if (fileName == null) continue // tracks before FILE: drop.
                     if (tracks.size >= MAX_TRACKS) continue
-                    val parts = argument.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val parts = argument.split(WHITESPACE).filter { it.isNotEmpty() }
                     val number = parts.getOrNull(0)?.toIntOrNull() ?: continue
                     val type = parts.getOrNull(1)?.uppercase()
                     if (number !in 1..MAX_TRACKS) continue
@@ -128,7 +131,7 @@ object CueParser {
                 }
                 "INDEX" -> {
                     val track = current ?: continue
-                    val parts = argument.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val parts = argument.split(WHITESPACE).filter { it.isNotEmpty() }
                     if (parts.size < 2) continue
                     val indexNumber = parts[0].toIntOrNull() ?: continue
                     val timeMs = parseCueTime(parts[1]) ?: continue
@@ -204,7 +207,7 @@ object CueParser {
                 }
                 c == '"' -> return sanitize(out.toString())
                 else -> {
-                    out.append(c)
+                    if (out.length < MAX_FIELD_CHARS) out.append(c)
                     i++
                 }
             }

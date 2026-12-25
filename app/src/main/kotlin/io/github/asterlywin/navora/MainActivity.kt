@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -14,6 +16,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.WindowManager
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +37,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -59,6 +65,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
@@ -72,6 +79,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -90,6 +99,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.asterlywin.navora.core.database.LibraryRepository
@@ -117,10 +129,13 @@ import io.github.asterlywin.navora.core.ui.LinearSeekBar
 import io.github.asterlywin.navora.core.ui.ShakeDetector
 import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.ui.formatDuration
+import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
 import io.github.asterlywin.navora.feature.dsp.DspScreen
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryViewModel
+import io.github.asterlywin.navora.feature.nowplaying.BookmarkManagerScreen
 import io.github.asterlywin.navora.feature.nowplaying.NowPlayingScreen
+import io.github.asterlywin.navora.feature.nowplaying.QueueManagerScreen
 import io.github.asterlywin.navora.feature.playlists.PlaylistsScreen
 import io.github.asterlywin.navora.feature.files.FileInfoDialog
 import io.github.asterlywin.navora.feature.files.FilesScreen
@@ -136,10 +151,13 @@ import io.github.asterlywin.navora.sources.local.LocalMusicSource
 import io.github.asterlywin.navora.sources.local.SafLibrary
 import io.github.asterlywin.navora.sources.network.CredentialStore
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Calendar
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -220,8 +238,17 @@ class MainActivity : ComponentActivity() {
                 }
             // A corrupt/missing installed theme falls back to the ready
             // theme; it can never break the app (phase 7 acceptance).
-            val fileTheme = remember(settings.activeFileThemeId) {
-                container.themeStore.get(settings.activeFileThemeId)
+            // ThemeStore.get reads + decodes a file; doing it in
+            // composition blocked the main thread on every theme switch
+            // (and first frame). Load on IO; the ready theme shows until
+            // it lands, a missing/corrupt file stays null as before.
+            val fileTheme by produceState<FileTheme?>(
+                initialValue = null,
+                settings.activeFileThemeId,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    container.themeStore.get(settings.activeFileThemeId)
+                }
             }
             NavoraTheme(
                 themeMode = effectiveThemeMode,
@@ -234,6 +261,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     NavoraApp(
                         container = container,
+                        settings = settings,
                         externalUri = pendingExternalUri,
                         onExternalConsumed = { pendingExternalUri = null },
                         onLanguageChanged = { recreate() },
@@ -319,8 +347,13 @@ internal enum class Destination { LIBRARY, PLAYLISTS, FILES, SOUND, SETTINGS }
  * back stack; now-playing is a layer over content, not a peer destination.
  * Pure logic so back behaviour is unit-testable without a device.
  */
-internal class NavBackStack {
-    private val stack = mutableListOf(Destination.LIBRARY)
+internal class NavBackStack(
+    initial: List<Destination> = listOf(Destination.LIBRARY),
+) {
+    private val stack = initial.ifEmpty { listOf(Destination.LIBRARY) }
+        .toMutableList()
+
+    fun snapshot(): List<Destination> = stack.toList()
     val current: Destination get() = stack.last()
     val canGoBack: Boolean get() = stack.size > 1
     fun navigate(destination: Destination) {
@@ -345,6 +378,7 @@ internal class NavBackStack {
 @Composable
 private fun NavoraApp(
     container: AppContainer,
+    settings: io.github.asterlywin.navora.core.settingsschema.NavoraSettings,
     externalUri: Uri?,
     onExternalConsumed: () -> Unit,
     onLanguageChanged: () -> Unit,
@@ -356,24 +390,44 @@ private fun NavoraApp(
     val context = LocalContext.current
     val resources = androidx.compose.ui.platform.LocalResources.current
     val scope = rememberCoroutineScope()
-    val settings by container.settingsStore.settings.collectAsStateWithLifecycle()
-    val backStack = remember { NavBackStack() }
-    var destination by remember { mutableStateOf(backStack.current) }
+    // Back stack + destination survive rotation/process death: plain
+    // remember reset the user to Library on every config change.
+    val backStack = rememberSaveable(
+        saver = listSaver<NavBackStack, String>(
+            save = { it.snapshot().map { dest -> dest.name } },
+            restore = { names ->
+                NavBackStack(
+                    names.mapNotNull { name ->
+                        Destination.entries.firstOrNull { it.name == name }
+                    },
+                )
+            },
+        ),
+    ) { NavBackStack() }
+    var destination by rememberSaveable { mutableStateOf(backStack.current) }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    // W7 dedicated managers opened from Playlists (audit G12): a layer over
+    // the content like now-playing, not a peer destination. "QUEUE" /
+    // "BOOKMARKS", null = closed; survives rotation like nowPlayingOpen.
+    var managerOverlay by rememberSaveable { mutableStateOf<String?>(null) }
     // Mirrored as Compose state: reading backStack.canGoBack alone would not
     // recompose this scope (destination is only read in Scaffold lambdas),
     // leaving BackHandler disabled.
-    var canGoBack by remember { mutableStateOf(backStack.canGoBack) }
+    var canGoBack by rememberSaveable { mutableStateOf(backStack.canGoBack) }
     fun navigate(dest: Destination) {
         nowPlayingOpen = false
+        managerOverlay = null
         backStack.navigate(dest)
         destination = backStack.current
         canGoBack = backStack.canGoBack
     }
-    // System back: close the now-playing layer first, then pop the content
-    // stack; only at the root does back leave the app (audit G1).
-    BackHandler(enabled = nowPlayingOpen || canGoBack) {
-        if (nowPlayingOpen) {
+    // System back: close the manager layer, then the now-playing layer,
+    // then pop the content stack; only at the root does back leave the
+    // app (audit G1).
+    BackHandler(enabled = managerOverlay != null || nowPlayingOpen || canGoBack) {
+        if (managerOverlay != null) {
+            managerOverlay = null
+        } else if (nowPlayingOpen) {
             nowPlayingOpen = false
         } else if (backStack.back()) {
             destination = backStack.current
@@ -413,13 +467,14 @@ private fun NavoraApp(
                 val position = controller.state.value.positionMs
                 scope.launch {
                     runCatching { container.repository.addBookmark(track.id, position) }
+                        .onFailure { Log.e("NavoraApp", "Gesture bookmark failed", it) }
                 }
             }
             GestureAction.TOGGLE_FAVORITE -> if (track != null) {
                 scope.launch {
                     runCatching {
                         container.repository.setFavorite(track.id, !track.isFavorite)
-                    }
+                    }.onFailure { Log.e("NavoraApp", "Gesture favorite failed", it) }
                 }
             }
             GestureAction.SEND_TO_PLAYLIST -> if (track != null) {
@@ -466,7 +521,12 @@ private fun NavoraApp(
     var scanFailed by remember { mutableStateOf(false) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     var pendingRestore by remember { mutableStateOf<NavoraBackup?>(null) }
-    var installedThemes by remember { mutableStateOf(container.themeStore.list()) }
+    // themeStore.list() reads + decodes every installed theme file; it
+    // ran on the main thread in composition. Load/refresh on IO instead.
+    var installedThemes by remember { mutableStateOf<List<FileTheme>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        installedThemes = withContext(Dispatchers.IO) { container.themeStore.list() }
+    }
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     var downloadedUpdate by remember { mutableStateOf<java.io.File?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -490,6 +550,22 @@ private fun NavoraApp(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> hasPermission = granted }
 
+    // Permission can be revoked (or granted) in system settings while the
+    // app is backgrounded; the one-shot check above never saw that, so a
+    // revoked permission left a silently empty library instead of the
+    // permission screen. Re-check on every resume.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, audioPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasPermission = ContextCompat.checkSelfPermission(
+                    context, audioPermission,
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -563,8 +639,10 @@ private fun NavoraApp(
             // Debounce: MediaStore can fire bursts of changes; one rescan
             // after the burst, and an observer failure must not crash the UI.
             try {
+                // collectLatest, not collect+delay: bursts used to queue
+                // one delayed rescan per change instead of coalescing.
                 container.scanner.observeChanges()
-                    .collect { kotlinx.coroutines.delay(1_500); rescan() }
+                    .collectLatest { kotlinx.coroutines.delay(1_500); rescan() }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -614,17 +692,18 @@ private fun NavoraApp(
             MainActivity.SHORTCUT_SHUFFLE_ALL -> {
                 val tracks = withContext(Dispatchers.IO) {
                     runCatching { container.repository.allTracksOnce() }
+                        .onFailure { Log.e("NavoraApp", "Load tracks failed", it) }
                         .getOrDefault(emptyList())
                 }
                 if (tracks.isNotEmpty()) {
-                    container.controller.playQueue(tracks, 0)
-                    container.controller.setShuffle(true)
+                    container.controller.playQueue(tracks, 0, 0L, shuffle = true)
                     nowPlayingOpen = true
                 }
             }
             MainActivity.SHORTCUT_FAVORITES -> {
                 val tracks = withContext(Dispatchers.IO) {
                     runCatching { container.repository.allTracksOnce() }
+                        .onFailure { Log.e("NavoraApp", "Load tracks failed", it) }
                         .getOrDefault(emptyList())
                 }.filter { it.isFavorite }
                 if (tracks.isNotEmpty()) {
@@ -641,7 +720,9 @@ private fun NavoraApp(
         if (!hasPermission) return@LaunchedEffect
         onVoiceQueryConsumed()
         val tracks = withContext(Dispatchers.IO) {
-            runCatching { container.repository.allTracksOnce() }.getOrDefault(emptyList())
+            runCatching { container.repository.allTracksOnce() }
+                .onFailure { Log.e("NavoraApp", "Load tracks failed", it) }
+                .getOrDefault(emptyList())
         }
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val matches = if (words.isEmpty()) {
@@ -676,6 +757,80 @@ private fun NavoraApp(
         onOpenQueue = { nowPlayingOpen = true },
         showMessage = ::showMessage,
     )
+
+    // W7 "Create playlist from folder…": SAF tree picker owned by the host.
+    // The picked folder becomes a persisted SAF root (same grant flow as
+    // Files) so its tracks are real library rows the playlist can point at
+    // and auto-scan keeps them fresh; the scan result goes back to
+    // PlaylistsScreen, which creates the playlist.
+    var pendingFolderPlaylist by remember {
+        mutableStateOf<((List<Track>, String) -> Unit)?>(null)
+    }
+    val playlistFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        val callback = pendingFolderPlaylist
+        pendingFolderPlaylist = null
+        if (uri == null || callback == null) {
+            return@rememberLauncherForActivityResult
+        }
+        val root = uri.toString()
+        // Persisted grant, read+write with read-only fallback (Files flow).
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }.onFailure { firstError ->
+            Log.e("NavoraApp", "SAF write grant failed, retrying read", firstError)
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }.onFailure {
+                Log.e("NavoraApp", "SAF read grant failed", it)
+                showMessage(resources.getString(R.string.saf_permission_failed))
+            }
+        }
+        if (root !in settings.safRoots) {
+            container.settingsStore.update {
+                it.copy(safRoots = it.safRoots + root)
+            }
+        }
+        scope.launch {
+            val scanned = container.safLibrary.scan(
+                root,
+                includeSubfolders = settings.scanSubfolders,
+            )
+            scanned.onSuccess { scan ->
+                val applied = runCatching {
+                    container.repository.applySafScan(root, scan.tracks)
+                }.onFailure {
+                    Log.e("NavoraApp", "SAF playlist-folder apply failed", it)
+                }
+                if (applied.isFailure) {
+                    showMessage(resources.getString(R.string.scan_failed))
+                } else if (scan.tracks.isEmpty()) {
+                    showMessage(
+                        resources.getString(
+                            io.github.asterlywin.navora.feature.files.R
+                                .string.files_play_folder_empty,
+                        ),
+                    )
+                } else {
+                    val name = withContext(Dispatchers.IO) {
+                        safFolderDisplayName(context, uri)
+                    }
+                    callback(scan.tracks, name)
+                }
+            }.onFailure {
+                Log.e("NavoraApp", "SAF playlist-folder scan failed", it)
+                showMessage(resources.getString(R.string.scan_failed))
+            }
+        }
+    }
 
     fun checkForUpdate(announce: Boolean) {
         if (updateState is UpdateUiState.Checking ||
@@ -731,6 +886,7 @@ private fun NavoraApp(
                     } ?: error("No output stream")
                 }
             }
+            result.onFailure { Log.e("NavoraApp", "Backup export failed", it) }
             showMessage(
                 resources.getString(
                     if (result.isSuccess) R.string.backup_done else R.string.backup_failed,
@@ -774,6 +930,7 @@ private fun NavoraApp(
                     } ?: error("No output stream")
                 }
             }
+            result.onFailure { Log.e("NavoraApp", "Settings export failed", it) }
             showMessage(
                 resources.getString(
                     if (result.isSuccess) {
@@ -833,7 +990,9 @@ private fun NavoraApp(
             }
             when (result) {
                 is ThemeFileResult.Ok -> {
-                    installedThemes = container.themeStore.list()
+                    installedThemes = withContext(Dispatchers.IO) {
+                        container.themeStore.list()
+                    }
                     showMessage(
                         resources.getString(R.string.theme_imported, result.theme.name),
                     )
@@ -867,6 +1026,7 @@ private fun NavoraApp(
                     } ?: error("No output stream")
                 }
             }
+            result.onFailure { Log.e("NavoraApp", "Theme export failed", it) }
             showMessage(
                 resources.getString(
                     if (result.isSuccess) R.string.theme_exported else R.string.backup_failed,
@@ -910,8 +1070,6 @@ private fun NavoraApp(
         return
     }
 
-    val playback by container.controller.state.collectAsStateWithLifecycle()
-
     val destinations = listOf(
         Triple(Destination.LIBRARY, Icons.Filled.LibraryMusic, R.string.nav_library),
         Triple(Destination.PLAYLISTS, Icons.Filled.QueueMusic, R.string.nav_playlists),
@@ -924,20 +1082,20 @@ private fun NavoraApp(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column {
-                if (!nowPlayingOpen && playback.currentTrack != null) {
-                    MiniPlayer(
-                        playback = playback,
-                        onOpen = { nowPlayingOpen = true },
-                        onTogglePlayPause = { container.controller.togglePlayPause() },
-                        onPrevious = { container.controller.previous() },
-                        onNext = { container.controller.next() },
-                        onSeek = { container.controller.seekTo(it) },
+                if (!nowPlayingOpen) {
+                    // Playback state is collected inside the host, not at
+                    // the NavoraApp root: the 500ms position ticker then
+                    // recomposes only the mini-player, not the scaffold
+                    // and whichever screen is showing under it.
+                    MiniPlayerHost(
+                        container = container,
+                        speed = settings.speed,
                         gesturesEnabled = settings.gesturesEnabled,
                         gestureActions = settings.gestureActions,
+                        onOpen = { nowPlayingOpen = true },
                         onGestureAction = { gestureAction(it) },
                         onVolumeSteps = { volumeSteps(it) },
                     )
-                    CrackDivider()
                 }
                 if (!wideLayout) {
                     NavigationBar {
@@ -1034,6 +1192,7 @@ private fun NavoraApp(
                         controller = container.controller,
                         onAddToPlaylist = { addToPlaylistTracks = it },
                         trackActions = trackActions,
+                        onTrackPlayed = { nowPlayingOpen = true },
                     )
                 }
                 Destination.PLAYLISTS -> PlaylistsScreen(
@@ -1043,6 +1202,31 @@ private fun NavoraApp(
                     trackActions = trackActions,
                     askPlaylistName = settings.askPlaylistName,
                     showNumbers = settings.playlistShowNumbers,
+                    onTrackPlayed = { nowPlayingOpen = true },
+                    // W7 manager sort is a persisted settings field
+                    // (playlistManagerSort, backup map round-trips it).
+                    managerSort = settings.playlistManagerSort,
+                    onManagerSortChange = { sort ->
+                        container.settingsStore.update {
+                            it.copy(playlistManagerSort = sort)
+                        }
+                    },
+                    onOpenQueueManager = { managerOverlay = "QUEUE" },
+                    onOpenBookmarkManager = { managerOverlay = "BOOKMARKS" },
+                    onCreateFromFolder = { callback ->
+                        pendingFolderPlaylist = callback
+                        playlistFolderLauncher.launch(null)
+                    },
+                    fetchPlaylistText = { url ->
+                        fetchPlaylistTextFromUrl(
+                            url,
+                            userAgent = when (settings.userAgent) {
+                                UserAgentChoice.BROWSER ->
+                                    MainActivity.BROWSER_USER_AGENT
+                                UserAgentChoice.NAVORA -> "Navora"
+                            },
+                        )
+                    },
                 )
                 Destination.FILES -> FilesScreen(
                     roots = settings.safRoots,
@@ -1058,11 +1242,17 @@ private fun NavoraApp(
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                             )
-                        }.onFailure {
+                        }.onFailure { firstError ->
+                            Log.e("NavoraApp", "SAF write grant failed, retrying read", firstError)
                             runCatching {
                                 context.contentResolver.takePersistableUriPermission(
                                     Uri.parse(root),
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                )
+                            }.onFailure {
+                                Log.e("NavoraApp", "SAF read grant failed", it)
+                                showMessage(
+                                    resources.getString(R.string.saf_permission_failed),
                                 )
                             }
                         }
@@ -1099,6 +1289,8 @@ private fun NavoraApp(
                         UserAgentChoice.BROWSER -> MainActivity.BROWSER_USER_AGENT
                         UserAgentChoice.NAVORA -> "Navora"
                     },
+                    onTrackPlayed = { nowPlayingOpen = true },
+                    scanSubfolders = settings.scanSubfolders,
                 )
                 Destination.SOUND -> DspScreen(
                     settings = settings,
@@ -1148,10 +1340,10 @@ private fun NavoraApp(
                         },
                         onDeleteTheme = { theme ->
                             scope.launch {
-                                withContext(Dispatchers.IO) {
+                                installedThemes = withContext(Dispatchers.IO) {
                                     container.themeStore.delete(theme.id)
+                                    container.themeStore.list()
                                 }
-                                installedThemes = container.themeStore.list()
                                 if (settings.activeFileThemeId == theme.id) {
                                     container.settingsStore.update {
                                         it.copy(activeFileThemeId = null)
@@ -1207,6 +1399,8 @@ private fun NavoraApp(
                                                 Uri.parse("package:" + context.packageName),
                                             ),
                                         )
+                                    }.onFailure {
+                                        Log.e("NavoraApp", "Unknown-sources launch failed", it)
                                     }
                                 }
                             }
@@ -1252,7 +1446,8 @@ private fun NavoraApp(
                                             .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
                                     ),
                                 )
-                            }.onFailure {
+                            }.onFailure { firstError ->
+                                Log.e("NavoraApp", "Battery settings failed", firstError)
                                 runCatching {
                                     context.startActivity(
                                         Intent(
@@ -1261,6 +1456,8 @@ private fun NavoraApp(
                                             Uri.parse("package:" + context.packageName),
                                         ),
                                     )
+                                }.onFailure {
+                                    Log.e("NavoraApp", "App details launch failed", it)
                                 }
                             }
                         },
@@ -1338,6 +1535,26 @@ private fun NavoraApp(
                     }
                 }
             }
+            // W7 managers as a layer over the content (opened from
+            // Playlists); system back closes the layer first.
+            if (managerOverlay != null) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    when (managerOverlay) {
+                        "QUEUE" -> QueueManagerScreen(
+                            controller = container.controller,
+                            repository = container.repository,
+                            onBack = { managerOverlay = null },
+                            trackActions = trackActions,
+                        )
+                        else -> BookmarkManagerScreen(
+                            controller = container.controller,
+                            repository = container.repository,
+                            onBack = { managerOverlay = null },
+                            trackActions = trackActions,
+                        )
+                    }
+                }
+            }
             }
         }
         }
@@ -1411,8 +1628,15 @@ private fun NavoraApp(
             track = track,
             tagEditor = container.tagEditor,
             onDismiss = { infoTrack = null },
-            onEdited = { tags ->
+            onEdited = { tags, artworkChanged ->
                 scope.launch {
+                    val artworkUri = when {
+                        !artworkChanged -> track.artworkUri
+                        tags.artwork != null -> withContext(Dispatchers.IO) {
+                            writeArtworkCacheFile(context, tags.artwork!!, track.uri)
+                        }
+                        else -> null
+                    }
                     runCatching {
                         container.repository.updateTrackMetadata(
                             track.copy(
@@ -1424,9 +1648,21 @@ private fun NavoraApp(
                                 year = tags.year,
                                 trackNumber = tags.trackNumber,
                                 discNumber = tags.discNumber,
+                                artworkUri = artworkUri,
                             ),
                         )
-                    }.onFailure { Log.e("NavoraApp", "Tag edit library update failed", it) }
+                    }.onFailure {
+                        Log.e("NavoraApp", "Tag edit library update failed", it)
+                        showMessage(resources.getString(R.string.tag_edit_update_failed))
+                    }
+                    if (artworkChanged) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { clearArtworkCache(context) }
+                                .onFailure {
+                                    Log.e("NavoraApp", "Artwork cache clear failed", it)
+                                }
+                        }
+                    }
                 }
             },
         )
@@ -1436,6 +1672,8 @@ private fun NavoraApp(
         AddToPlaylistDialog(
             container = container,
             tracks = addToPlaylistTracks,
+            askPlaylistName = settings.askPlaylistName,
+            showMessage = ::showMessage,
             onDismiss = { addToPlaylistTracks = emptyList() },
         )
     }
@@ -1447,6 +1685,34 @@ private fun NavoraApp(
  * play 37.3dp. Tapping the text area opens the now-playing layer.
  */
 @Composable
+private fun MiniPlayerHost(
+    container: AppContainer,
+    speed: Float,
+    gesturesEnabled: Boolean,
+    gestureActions: Map<io.github.asterlywin.navora.core.settingsschema.GestureSlot, GestureAction>,
+    onOpen: () -> Unit,
+    onGestureAction: (GestureAction) -> Unit,
+    onVolumeSteps: (Int) -> Unit,
+) {
+    val playback by container.controller.state.collectAsStateWithLifecycle()
+    if (playback.currentTrack == null) return
+    MiniPlayer(
+        playback = playback,
+        onOpen = onOpen,
+        onTogglePlayPause = { container.controller.togglePlayPause() },
+        onPrevious = { container.controller.previous() },
+        onNext = { container.controller.next() },
+        onSeek = { container.controller.seekTo(it) },
+        speed = speed,
+        gesturesEnabled = gesturesEnabled,
+        gestureActions = gestureActions,
+        onGestureAction = onGestureAction,
+        onVolumeSteps = onVolumeSteps,
+    )
+    CrackDivider()
+}
+
+@Composable
 internal fun MiniPlayer(
     playback: io.github.asterlywin.navora.player.api.PlaybackState,
     onOpen: () -> Unit,
@@ -1454,6 +1720,7 @@ internal fun MiniPlayer(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
+    speed: Float = 1f,
     gesturesEnabled: Boolean = false,
     gestureActions: Map<
         io.github.asterlywin.navora.core.settingsschema.GestureSlot,
@@ -1465,9 +1732,18 @@ internal fun MiniPlayer(
     val track = playback.currentTrack ?: return
     val seekLabel = stringResource(R.string.mini_seek)
     val duration = playback.durationMs.coerceAtLeast(1L)
-    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    // Keyed by track: a scrub fraction left over from the previous track
+    // must not be applied to the next one.
+    var scrubbing by remember(track.id) { mutableStateOf<Float?>(null) }
+    val interpolated = rememberInterpolatedPositionMs(
+        positionMs = playback.positionMs,
+        isPlaying = playback.isPlaying,
+        durationMs = playback.durationMs,
+        speed = speed,
+        resetKey = track.id,
+    )
     val shownPosition = scrubbing?.let { (it * duration).toLong() }
-        ?: playback.positionMs
+        ?: interpolated
     Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
         LinearSeekBar(
             fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
@@ -1488,7 +1764,7 @@ internal fun MiniPlayer(
                 .padding(horizontal = 5.3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Artwork(track.artworkUri, null, Modifier.size(50.dp))
+            Artwork(track.artworkUri, null, Modifier.size(50.dp), requestSizePx = 160)
             Column(
                 Modifier
                     .weight(1f)
@@ -1566,45 +1842,153 @@ internal fun MiniPlayer(
 private fun AddToPlaylistDialog(
     container: AppContainer,
     tracks: List<Track>,
+    askPlaylistName: Boolean = true,
+    showMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val playlists by container.repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    var namingNew by rememberSaveable { mutableStateOf(false) }
+    var newName by rememberSaveable { mutableStateOf("") }
+
+    /**
+     * Only real library tracks can join a playlist: radio/network/external
+     * entries carry negative ids and rows the library no longer has would be
+     * pruned as orphans. Skips are reported, never silent.
+     */
+    suspend fun validTracks(): List<Track> {
+        val libraryIds = runCatching { container.repository.allTracksOnce() }
+            .onFailure { Log.e("NavoraApp", "Load library for playlist failed", it) }
+            .getOrDefault(emptyList())
+            .mapTo(HashSet()) { it.id }
+        return tracks.filter { it.id > 0 && it.id in libraryIds }
+    }
+
+    fun report(validCount: Int) {
+        val skipped = tracks.size - validCount
+        showMessage(
+            when {
+                validCount == 0 ->
+                    resources.getString(R.string.add_to_playlist_none)
+                skipped > 0 -> resources.getString(
+                    R.string.add_to_playlist_skipped,
+                    validCount,
+                    skipped,
+                )
+                else -> resources.getString(R.string.add_to_playlist_done)
+            },
+        )
+    }
+
+    fun addTo(playlistId: Long) {
+        scope.launch {
+            val valid = validTracks()
+            if (valid.isNotEmpty()) {
+                runCatching {
+                    container.repository.addToPlaylist(playlistId, valid.map { it.id })
+                }.onFailure {
+                    Log.e("NavoraApp", "Add to playlist failed", it)
+                    showMessage(resources.getString(R.string.add_to_playlist_failed))
+                    return@launch
+                }
+            }
+            report(valid.size)
+        }
+        onDismiss()
+    }
+
+    fun createAndAdd(name: String) {
+        scope.launch {
+            val valid = validTracks()
+            if (valid.isEmpty()) {
+                report(0)
+                return@launch
+            }
+            runCatching {
+                val id = container.repository.createPlaylist(name)
+                container.repository.addToPlaylist(id, valid.map { it.id })
+            }.onFailure {
+                Log.e("NavoraApp", "Create playlist failed", it)
+                showMessage(resources.getString(R.string.add_to_playlist_failed))
+                return@launch
+            }
+            report(valid.size)
+        }
+        onDismiss()
+    }
+
+    if (namingNew) {
+        AlertDialog(
+            onDismissRequest = { namingNew = false },
+            title = { Text(stringResource(R.string.add_to_playlist_new)) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text(stringResource(R.string.playlist_name_label)) },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        namingNew = false
+                        createAndAdd(newName.trim())
+                    },
+                    enabled = newName.isNotBlank(),
+                ) { Text(stringResource(R.string.playlist_create_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { namingNew = false }) {
+                    Text(stringResource(R.string.playlist_create_cancel))
+                }
+            },
+        )
+        return
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.add_to_playlist_title)) },
         text = {
-            Column {
-                // Smart playlists own their contents; only manual ones accept tracks.
-                playlists.filter { !it.isSmart }.forEach { playlist ->
+            // Scrollable with a height cap: many playlists must not push the
+            // dialog off screen. Smart playlists own their contents; only
+            // manual ones accept tracks.
+            val manual = playlists.filter { !it.isSmart }
+            LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                itemsIndexed(
+                    manual,
+                    key = { _, playlist -> playlist.id },
+                ) { _, playlist ->
                     TextButton(
-                        onClick = {
-                            scope.launch {
-                                runCatching {
-                                    container.repository.addToPlaylist(playlist.id, tracks.map { it.id })
-                                }.onFailure { Log.e("NavoraApp", "Add to playlist failed", it) }
-                            }
-                            onDismiss()
-                        },
+                        onClick = { addTo(playlist.id) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(playlist.name, Modifier.fillMaxWidth())
                     }
                 }
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            runCatching {
-                                val id = container.repository.createPlaylist(tracks.first().title)
-                                container.repository.addToPlaylist(id, tracks.map { it.id })
-                            }.onFailure { Log.e("NavoraApp", "Create playlist failed", it) }
-                        }
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.add_to_playlist_new), Modifier.fillMaxWidth())
+                item(key = "new-playlist") {
+                    TextButton(
+                        onClick = {
+                            if (askPlaylistName) {
+                                newName = tracks.firstOrNull()?.title.orEmpty()
+                                namingNew = true
+                            } else {
+                                createAndAdd(
+                                    tracks.firstOrNull()?.title
+                                        ?.takeIf { it.isNotBlank() } ?: "Playlist",
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            stringResource(R.string.add_to_playlist_new),
+                            Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         },
@@ -1634,6 +2018,10 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
         val fileTags = kotlinx.coroutines.runBlocking {
             container.tagEditor.readTags(uri)
         }
+        // Embedded cover bytes -> downsampled cache file Coil can load.
+        val artworkUri = fileTags?.artwork?.let { bytes ->
+            writeArtworkCacheFile(context, bytes, uri.toString())
+        }
         Track(
             // Negative id: never collides with MediaStore ids, stable per URI.
             id = -(uri.toString().hashCode().toLong() and 0x7FFF_FFFFL) - 1,
@@ -1648,6 +2036,10 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
             discNumber = fileTags?.discNumber ?: 0,
             durationMs = duration.coerceAtLeast(0L),
             uri = uri.toString(),
+            artworkUri = artworkUri,
+            mimeType = runCatching { context.contentResolver.getType(uri) }
+                .onFailure { Log.e("NavoraApp", "External mime lookup failed", it) }
+                .getOrNull(),
             source = TrackSource.EXTERNAL,
             replayGainTrackDb = tags.trackGainDb,
             replayGainAlbumDb = tags.albumGainDb,
@@ -1655,9 +2047,11 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
             replayGainAlbumPeak = tags.albumPeak,
         )
     } catch (e: Exception) {
+        Log.e("NavoraApp", "External track read failed", e)
         null
     } finally {
         runCatching { retriever.release() }
+            .onFailure { Log.e("NavoraApp", "Retriever release failed", it) }
     }
 }
 
@@ -1769,3 +2163,130 @@ private fun readCappedText(context: Context, uri: Uri, maxBytes: Int): String? =
             output.toByteArray().decodeToString()
         }
     }.getOrNull()
+
+/**
+ * Writes embedded artwork bytes to a downsampled (<=512px) cache file and
+ * returns its file:// URI. Call off the main thread.
+ */
+private fun writeArtworkCacheFile(
+    context: Context,
+    bytes: ByteArray,
+    keySeed: String,
+): String? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 512) {
+        sampleSize *= 2
+    }
+    val bitmap = BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize },
+    ) ?: return@runCatching null
+    val dir = java.io.File(context.cacheDir, "artwork").apply { mkdirs() }
+    val name = "cover-" + (keySeed.hashCode().toLong() and 0xFFFF_FFFFL) +
+        "-" + bytes.size + "-" + bytes.contentHashCode() + ".jpg"
+    val file = java.io.File(dir, name)
+    java.io.FileOutputStream(file).use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    }
+    Uri.fromFile(file).toString()
+}.onFailure { Log.e("NavoraApp", "Artwork cache write failed", it) }.getOrNull()
+
+/**
+ * W7 "Import playlist from URL…": one bounded HTTP(S) GET. Only http/https
+ * with a real host, 10s connect/read timeouts, 2MB hard cap (declared and
+ * streamed), non-2xx and every failure come back null — the caller shows
+ * the import-failed message. Runs on IO; cancellation is rethrown.
+ */
+private suspend fun fetchPlaylistTextFromUrl(
+    rawUrl: String,
+    userAgent: String,
+): String? = withContext(Dispatchers.IO) {
+    val url = runCatching { URL(rawUrl.trim()) }.getOrNull()
+        ?: return@withContext null
+    if (url.protocol != "http" && url.protocol != "https") {
+        return@withContext null
+    }
+    if (url.host.isNullOrBlank()) return@withContext null
+    val connection = runCatching {
+        url.openConnection() as HttpURLConnection
+    }.getOrNull() ?: return@withContext null
+    try {
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 10_000
+        connection.instanceFollowRedirects = true
+        connection.setRequestProperty("User-Agent", userAgent)
+        connection.setRequestProperty(
+            "Accept",
+            "audio/x-mpegurl, application/x-mpegurl, text/plain, */*",
+        )
+        if (connection.responseCode !in 200..299) return@withContext null
+        if (connection.contentLengthLong > PLAYLIST_FETCH_MAX_BYTES) {
+            return@withContext null
+        }
+        val charset = connection.contentType
+            ?.substringAfter("charset=", "")
+            ?.substringBefore(';')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { name -> runCatching { charset(name) }.getOrNull() }
+            ?: Charsets.UTF_8
+        val bytes = connection.inputStream.use { input ->
+            val buffer = ByteArray(64 * 1024)
+            val output = java.io.ByteArrayOutputStream()
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                if (output.size() + read > PLAYLIST_FETCH_MAX_BYTES) {
+                    return@withContext null
+                }
+                output.write(buffer, 0, read)
+            }
+            output.toByteArray()
+        }
+        bytes.toString(charset)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("NavoraApp", "Playlist URL fetch failed", e)
+        null
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private const val PLAYLIST_FETCH_MAX_BYTES = 2 * 1024 * 1024
+
+/**
+ * Display name of a picked SAF tree root for the suggested playlist name;
+ * falls back to the last path segment of the tree document id. Call off
+ * the main thread (provider query).
+ */
+private fun safFolderDisplayName(context: Context, treeUri: Uri): String {
+    val queried = runCatching {
+        val documentUri = DocumentsContract.buildDocumentUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri),
+        )
+        context.contentResolver.query(
+            documentUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+    if (!queried.isNullOrBlank()) return queried
+    val documentId = runCatching {
+        DocumentsContract.getTreeDocumentId(treeUri)
+    }.getOrNull().orEmpty()
+    return documentId.substringAfterLast('/').substringAfterLast(':')
+        .ifBlank { "Playlist" }
+}

@@ -25,11 +25,23 @@ object M3u {
 
     private const val MAX_ITEMS = 50_000
 
+    /** 50k entries of realistic paths fit well under this; beyond it is abuse. */
+    const val MAX_INPUT_CHARS = 16_000_000
+    private const val MAX_LINE_CHARS = 16_384
+    private const val MAX_LOCATION_CHARS = 8_192
+    private const val MAX_FIELD_CHARS = 2_048
+    private const val MAX_DURATION_SEC = 7L * 24 * 60 * 60
+
     fun looksLike(text: String, fileName: String?): Boolean =
         text.trimStart().startsWith("#EXTM3U", ignoreCase = true) ||
             fileName?.lowercase()?.let { it.endsWith(".m3u") || it.endsWith(".m3u8") } == true
 
-    fun read(text: String): M3uPlaylist {
+    fun read(rawText: String): M3uPlaylist {
+        val text = if (rawText.length > MAX_INPUT_CHARS) {
+            rawText.substring(0, MAX_INPUT_CHARS)
+        } else {
+            rawText
+        }
         var name: String? = null
         var pendingTitle: String? = null
         var pendingArtist: String? = null
@@ -45,11 +57,12 @@ object M3u {
         }
 
         for (rawLine in text.lineSequence()) {
+            if (rawLine.length > MAX_LINE_CHARS) continue
             val line = rawLine.trim().trimStart('﻿')
             when {
                 line.isEmpty() -> Unit
                 line.startsWith("#PLAYLIST:", ignoreCase = true) ->
-                    name = line.substringAfter(':').trim().ifEmpty { null }
+                    name = line.substringAfter(':').trim().take(200).ifEmpty { null }
                 line.startsWith("#EXTINF:", ignoreCase = true) -> {
                     flushPendingAsEntry()
                     val body = line.substringAfter(':')
@@ -57,9 +70,11 @@ object M3u {
                     val head = if (comma < 0) body else body.substring(0, comma)
                     val words = if (comma < 0) "" else body.substring(comma + 1).trim()
                     pendingDuration = head.trim().substringBefore(' ').toLongOrNull()
-                        ?.takeIf { it > 0 }
+                        ?.takeIf { it in 1..MAX_DURATION_SEC }
                     val attrArtist = ATTR_ARTIST.find(head)?.groupValues?.get(1)
+                        ?.take(MAX_FIELD_CHARS)
                     val attrTitle = ATTR_TITLE.find(head)?.groupValues?.get(1)
+                        ?.take(MAX_FIELD_CHARS)
                     if (attrArtist != null || attrTitle != null) {
                         pendingArtist = attrArtist
                         pendingTitle = attrTitle
@@ -67,16 +82,18 @@ object M3u {
                         val dash = words.indexOf(" - ")
                         if (dash > 0) {
                             pendingArtist = words.substring(0, dash).trim()
-                            pendingTitle = words.substring(dash + 3).trim()
+                                .take(MAX_FIELD_CHARS)
+                            pendingTitle = words.take(MAX_FIELD_CHARS).substring(dash + 3).trim()
+                                .take(MAX_FIELD_CHARS)
                         } else {
-                            pendingTitle = words
+                            pendingTitle = words.take(MAX_FIELD_CHARS)
                         }
                     }
                 }
                 line.startsWith("#") -> Unit
                 else -> {
                     entries += M3uEntry(
-                        location = line,
+                        location = line.take(MAX_LOCATION_CHARS),
                         title = pendingTitle,
                         artist = pendingArtist,
                         durationSec = pendingDuration,

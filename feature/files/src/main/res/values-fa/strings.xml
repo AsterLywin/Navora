@@ -93,4 +93,9 @@
   <string name="network_error_protocol">سرور پاسخی داد که ناوُرا نمی‌فهمد.</string>
   <string name="network_error_invalid">تنظیمات منبع را بررسی کن.</string>
   <string name="network_error_unknown">عملیات شبکه ناموفق بود.</string>
+  <string name="files_play_folder_failed">پخش این پوشه ممکن نشد. دسترسی پوشه را بررسی کنید.</string>
+  <string name="files_play_folder_empty">فایل صوتی‌ای در این پوشه نیست.</string>
+  <string name="tag_cover_too_large">آن تصویر کاور خیلی بزرگ است (بیش از ۸ مگابایت).</string>
+  <string name="tag_cover_failed">آن تصویر کاور خوانده نشد.</string>
+  <string name="files_tag_update_failed">تگ‌ها ذخیره شدند، اما کتابخانه به‌روز نشد.</string>
 </resources>

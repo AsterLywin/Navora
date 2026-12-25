@@ -14,7 +14,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -34,23 +43,40 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
             Log.w(TAG, "MediaStore rejected optional columns, retrying with core projection", e)
             queryTracks(CORE_PROJECTION)
         }
-        if (!readReplayGain) {
+        if (!readReplayGain || tracks.isEmpty()) {
             tracks
         } else {
-            tracks.map { track ->
-                val tags = readReplayGainTags(Uri.parse(track.uri))
-                if (tags.isEmpty) track
-                else track.copy(
-                    replayGainTrackDb = tags.trackGainDb,
-                    replayGainAlbumDb = tags.albumGainDb,
-                    replayGainTrackPeak = tags.trackPeak,
-                    replayGainAlbumPeak = tags.albumPeak,
-                )
+            // One file open per track: sequential probing made a large
+            // library scan take minutes. Bounded parallelism (storage is
+            // the bottleneck; more workers just thrash it), order preserved.
+            // Chunked: one async per track materialised 10k+ deferreds
+            // (and their closures) before the semaphore let 4 run.
+            val gate = Semaphore(REPLAY_GAIN_WORKERS)
+            val out = ArrayList<Track>(tracks.size)
+            for (chunk in tracks.chunked(RG_CHUNK)) {
+                currentCoroutineContext().ensureActive()
+                out += coroutineScope {
+                    chunk.map { track ->
+                        async {
+                            gate.withPermit {
+                                val tags = readReplayGainTags(Uri.parse(track.uri))
+                                if (tags.isEmpty) track
+                                else track.copy(
+                                    replayGainTrackDb = tags.trackGainDb,
+                                    replayGainAlbumDb = tags.albumGainDb,
+                                    replayGainTrackPeak = tags.trackPeak,
+                                    replayGainAlbumPeak = tags.albumPeak,
+                                )
+                            }
+                        }
+                    }.awaitAll()
+                }
             }
+            out
         }
     }
 
-    private fun queryTracks(projection: Array<String>): List<Track> {
+    private suspend fun queryTracks(projection: Array<String>): List<Track> {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         val tracks = ArrayList<Track>()
@@ -82,7 +108,10 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
             fun int(c: Int): Int =
                 if (c < 0 || cursor.isNull(c)) 0 else cursor.getInt(c)
 
+            var rows = 0
             while (cursor.moveToNext()) {
+                // A cancelled scan must stop walking a huge cursor.
+                if (++rows % 1024 == 0) currentCoroutineContext().ensureActive()
                 // One hostile row (bad type, huge blob, duplicate id) must not
                 // take the whole library down with it.
                 try {
@@ -90,7 +119,12 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
                     if (id <= 0 || !seenIds.add(id)) continue
                     val uri = ContentUris.withAppendedId(collection, id)
                     val albumId = long(albumIdCol)
-                    val artworkUri = if (albumId > 0) {
+                    val album = cleanUnknown(str(albumCol))
+                    // No known album means no trustworthy cover: MediaStore
+                    // still hands out an albumart URI for the shared
+                    // "<unknown>" album bucket, which loads as a broken or
+                    // wrong image. Null lets the emblem placeholder show.
+                    val artworkUri = if (albumId > 0 && album.isNotEmpty()) {
                         ContentUris.withAppendedId(ALBUM_ART_URI, albumId).toString()
                     } else {
                         null
@@ -99,11 +133,11 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
                     val artist = cleanUnknown(str(artistCol))
                     tracks += Track(
                         id = id,
-                        title = str(titleCol)?.takeIf { it.isNotBlank() } ?: UNKNOWN,
+                        title = str(titleCol)?.take(2_048)?.takeIf { it.isNotBlank() } ?: UNKNOWN,
                         artist = artist,
-                        album = cleanUnknown(str(albumCol)),
+                        album = album,
                         albumArtist = cleanUnknown(str(albumArtistCol)).ifBlank { artist },
-                        genre = str(genreCol)?.takeIf { it.isNotBlank() },
+                        genre = str(genreCol)?.take(512)?.takeIf { it.isNotBlank() },
                         year = int(yearCol).coerceIn(0, 9999),
                         durationMs = long(durationCol).coerceAtLeast(0L),
                         // MediaStore packs disc*1000 + track into TRACK.
@@ -111,10 +145,10 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
                         discNumber = rawTrack / 1000,
                         uri = uri.toString(),
                         artworkUri = artworkUri,
-                        folderPath = str(pathCol)?.trimEnd('/') ?: "",
+                        folderPath = str(pathCol)?.take(2_048)?.trimEnd('/') ?: "",
                         dateAddedSec = long(addedCol).coerceAtLeast(0L),
                         sizeBytes = long(sizeCol).coerceAtLeast(0L),
-                        mimeType = str(mimeCol),
+                        mimeType = str(mimeCol)?.take(128),
                         source = TrackSource.MEDIASTORE,
                     )
                 } catch (e: CancellationException) {
@@ -139,6 +173,9 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
 
     /** Emits whenever the audio collection changes, so the library can rescan. */
     fun observeChanges(): Flow<Unit> = callbackFlow {
+        // CONFLATED: a slow collector (rescan running) keeps the latest
+        // change pending instead of trySend dropping it once the default
+        // buffer filled, which left the library stale.
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 trySend(Unit)
@@ -150,13 +187,15 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
             observer,
         )
         awaitClose { contentResolver.unregisterContentObserver(observer) }
-    }
+    }.buffer(Channel.CONFLATED)
 
     private fun cleanUnknown(value: String?): String =
-        value?.takeIf { it.isNotBlank() && it != UNKNOWN } ?: ""
+        value?.take(2_048)?.takeIf { it.isNotBlank() && it != UNKNOWN } ?: ""
 
     companion object {
         private const val TAG = "MediaStoreScanner"
+        private const val REPLAY_GAIN_WORKERS = 4
+        private const val RG_CHUNK = 256
         private const val UNKNOWN = "<unknown>"
 
         private val CORE_PROJECTION = arrayOf(

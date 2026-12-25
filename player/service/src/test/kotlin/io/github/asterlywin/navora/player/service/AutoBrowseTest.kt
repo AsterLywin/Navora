@@ -122,4 +122,24 @@ class AutoBrowseTest {
         assertEquals(listOf(3L, 1L), playlistQueue.map { it.id })
         assertEquals(0, playlistStart)
     }
+
+    @Test
+    fun `children window pages without building every node`() {
+        val many = (1L..50L).map { track(it, "Song %02d".format(it)) }
+        val page = AutoBrowse.children(
+            AutoBrowse.SONGS_ID, many, playlists, playlistTracks, titles,
+            offset = 10, limit = 5,
+        )
+        assertEquals(5, page.size)
+        val all = AutoBrowse.children(
+            AutoBrowse.SONGS_ID, many, playlists, playlistTracks, titles,
+        )
+        assertEquals(all.drop(10).take(5).map { it.mediaId }, page.map { it.mediaId })
+        assertTrue(
+            AutoBrowse.children(
+                AutoBrowse.SONGS_ID, many, playlists, playlistTracks, titles,
+                offset = 1_000, limit = 5,
+            ).isEmpty(),
+        )
+    }
 }

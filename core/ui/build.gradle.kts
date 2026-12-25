@@ -43,6 +43,7 @@ dependencies {
     api(project(":core:model"))
     api(project(":core:settings-schema"))
     implementation(libs.coil.compose)
+    implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

@@ -11,7 +11,11 @@ import io.github.asterlywin.navora.core.model.TrackSource
 
 @Entity(
     tableName = "tracks",
-    indices = [Index("album"), Index("artist"), Index("folderPath"), Index("source")],
+    // Only indices a real query uses: (source, folderPath) serves the
+    // folder list, (source, sourceRoot) the SAF-root delete. Album/artist
+    // grouping happens in memory, so indices on them only taxed every
+    // scan upsert. Favorites are a small subset filtered by scan + sort.
+    indices = [Index("source", "folderPath"), Index("source", "sourceRoot")],
 )
 data class TrackEntity(
     @PrimaryKey val id: Long,
@@ -131,6 +135,8 @@ data class PlaylistEntity(
     /** PlaylistKind name; unknown values read back as MANUAL. */
     val kind: String = PlaylistKind.MANUAL.name,
     val autoUpdate: Boolean = true,
+    /** W7: last name/content change; 0 on pre-W7 rows (sort falls back to created). */
+    val modifiedAtMs: Long = 0L,
     /** Encoded SmartPlaylistRules for smart playlists, null for manual ones. */
     val rules: String? = null,
 )
@@ -138,7 +144,9 @@ data class PlaylistEntity(
 @Entity(
     tableName = "playlist_tracks",
     primaryKeys = ["playlistId", "position"],
-    indices = [Index("playlistId"), Index("trackId")],
+    // No playlistId index: the (playlistId, position) PK already covers
+    // that prefix; a second index only slowed bulk replaceTracks writes.
+    indices = [Index("trackId")],
 )
 data class PlaylistTrackEntity(
     val playlistId: Long,
@@ -163,6 +171,8 @@ data class QueueMetaEntity(
     val shuffle: Boolean,
     val repeat: String,
     val smartShuffle: Boolean = true,
+    /** W7: queue suspended (audit §3-8) — survives restart with the queue. */
+    val suspended: Boolean = false,
 ) {
     companion object {
         const val SINGLETON_ID = 1
@@ -170,7 +180,7 @@ data class QueueMetaEntity(
 }
 
 /** A resume point inside a track; the automatic one is unique per track by repository rule. */
-@Entity(tableName = "bookmarks", indices = [Index("trackId")])
+@Entity(tableName = "bookmarks", indices = [Index("trackId", "isAuto")])
 data class BookmarkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val trackId: Long,

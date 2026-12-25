@@ -14,6 +14,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -1335,7 +1341,14 @@ fun SettingsScreen(
     )
 
     // -- Flatten pages + build the search registry from the same tree. ------
-    val pagesById = remember(roots) {
+    // roots is rebuilt every recomposition (leaves capture live settings),
+    // so remember(roots) never actually cached: flattening + registry ran
+    // on every slider tick. Build each only when it is actually shown —
+    // pagesById when drilled into a page, the registry when searching or
+    // a choice dialog is open.
+    val pagesById = if (path.isEmpty()) {
+        emptyMap()
+    } else {
         val map = mutableMapOf<String, SettingsPage>()
         fun walk(page: SettingsPage) {
             map[page.id] = page
@@ -1346,7 +1359,11 @@ fun SettingsScreen(
     }
     val separator = stringResource(R.string.settings_path_separator)
     val settingsTitle = stringResource(R.string.settings_title)
-    val registry: List<RegistryEntry> = remember(roots, separator, settingsTitle) {
+    fun buildRegistry(
+        roots: List<SettingsPage>,
+        separator: String,
+        settingsTitle: String,
+    ): List<RegistryEntry> {
         val entries = mutableListOf<RegistryEntry>()
         fun walk(page: SettingsPage, pagePath: List<String>, titles: List<String>) {
             val here = pagePath + page.id
@@ -1366,8 +1383,14 @@ fun SettingsScreen(
             page.children.forEach { walk(it, here, hereTitles) }
         }
         roots.forEach { walk(it, emptyList(), emptyList()) }
-        entries
+        return entries
     }
+    val registry: List<RegistryEntry> =
+        if (searchQuery.isBlank() && choiceLeafId == null) {
+            emptyList()
+        } else {
+            buildRegistry(roots, separator, settingsTitle)
+        }
 
     // -- Row rendering -------------------------------------------------------
     @Composable
@@ -1650,7 +1673,11 @@ fun SettingsScreen(
 
     // -- Screen --------------------------------------------------------------
     val currentPage = path.lastOrNull()?.let { pagesById[it] }
-    val scrollState = remember(path) { ScrollState(0) }
+    // Root scroll survives drilling in and back (remember(path) reset it
+    // on every navigation); page scroll resets per page as before.
+    val rootScrollState = rememberScrollState()
+    val pageScrollState = remember(path) { ScrollState(0) }
+    val searchListState = rememberLazyListState()
     Column(
         modifier
             .fillMaxSize()
@@ -1718,74 +1745,88 @@ fun SettingsScreen(
             }
         }
         Spacer(Modifier.size(8.dp))
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(scrollState),
-        ) {
+        Box(Modifier.weight(1f)) {
             when {
-                currentPage != null -> {
+                currentPage != null -> Column(
+                    Modifier.fillMaxSize().verticalScroll(pageScrollState),
+                ) {
                     currentPage.groups.forEach { GroupCard(it) }
                     Spacer(Modifier.size(24.dp))
                 }
                 searchQuery.isNotBlank() -> {
                     // Search filters every leaf in the tree by title, summary
                     // and section path; tapping a result navigates to its
-                    // page (never toggles from search).
-                    val query = searchQuery.trim().lowercase()
-                    val results = registry.filter { entry ->
-                        entry.leaf.titleText.lowercase().contains(query) ||
-                            entry.leaf.summaryText.lowercase().contains(query) ||
-                            entry.breadcrumbText.lowercase().contains(query)
+                    // page (never toggles from search). Lazy + remembered:
+                    // a one-letter query matches most leaves, and composing
+                    // all of them in a scroll Column janked per keystroke.
+                    val results = remember(searchQuery, registry) {
+                        val query = searchQuery.trim().lowercase()
+                        registry.filter { entry ->
+                            entry.leaf.titleText.lowercase().contains(query) ||
+                                entry.leaf.summaryText.lowercase().contains(query) ||
+                                entry.breadcrumbText.lowercase().contains(query)
+                        }
                     }
                     if (results.isEmpty()) {
-                        Spacer(Modifier.size(16.dp))
                         Text(
                             text = stringResource(R.string.settings_search_no_results),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 16.dp),
                         )
                     }
-                    results.forEach { entry ->
-                        Spacer(Modifier.size(8.dp))
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .border(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outline,
-                                    shape = RoundedCornerShape(6.dp),
-                                )
-                                .clickable {
-                                    path = entry.pagePath
-                                    highlightLeafId = entry.leaf.id
+                    LazyColumn(
+                        state = searchListState,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(
+                            results,
+                            key = { it.pagePath.joinToString("/") + ":" + it.leaf.id },
+                        ) { entry ->
+                            Spacer(Modifier.size(8.dp))
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outline,
+                                        shape = RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable {
+                                        path = entry.pagePath
+                                        highlightLeafId = entry.leaf.id
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.leaf.titleText,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    Text(
+                                        text = entry.breadcrumbText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = entry.leaf.titleText,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                Text(
-                                    text = entry.breadcrumbText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        }
+                        item(key = "search-bottom-spacer") {
+                            Spacer(Modifier.size(24.dp))
                         }
                     }
-                    Spacer(Modifier.size(24.dp))
                 }
-                else -> {
+                else -> Column(
+                    Modifier.fillMaxSize().verticalScroll(rootScrollState),
+                ) {
                     roots.forEach { section ->
                         Spacer(Modifier.size(8.dp))
                         Row(
@@ -1829,7 +1870,15 @@ fun SettingsScreen(
             onDismissRequest = { choiceLeafId = null },
             title = { Text(choiceLeaf.titleText) },
             text = {
-                Column(Modifier.verticalScroll(remember { ScrollState(0) })) {
+                // Long option lists (gesture actions) overflowed short
+                // screens with no height cap.
+                Column(
+                    Modifier
+                        .heightIn(
+                            max = (LocalConfiguration.current.screenHeightDp * 0.55f).dp,
+                        )
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     choiceLeaf.options.forEach { option ->
                         Row(
                             Modifier
@@ -1885,7 +1934,8 @@ private fun FileThemesBlock(
             )
             Spacer(Modifier.size(12.dp))
         }
-        var previewTheme by remember { mutableStateOf<FileTheme?>(null) }
+        var previewThemeId by rememberSaveable { mutableStateOf<String?>(null) }
+        val previewTheme = installedThemes.firstOrNull { it.id == previewThemeId }
         installedThemes.forEach { theme ->
             val active = settings.activeFileThemeId == theme.id
             Row(
@@ -1900,7 +1950,7 @@ private fun FileThemesBlock(
                         },
                         shape = RoundedCornerShape(6.dp),
                     )
-                    .clickable { previewTheme = theme }
+                    .clickable { previewThemeId = theme.id }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1950,7 +2000,7 @@ private fun FileThemesBlock(
         }
         previewTheme?.let { theme ->
             AlertDialog(
-                onDismissRequest = { previewTheme = null },
+                onDismissRequest = { previewThemeId = null },
                 title = { Text(theme.name) },
                 text = {
                     Column {
@@ -2015,12 +2065,12 @@ private fun FileThemesBlock(
                     TextButton(
                         onClick = {
                             onSettingsChange(settings.copy(activeFileThemeId = theme.id))
-                            previewTheme = null
+                            previewThemeId = null
                         },
                     ) { Text(stringResource(R.string.theme_apply)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { previewTheme = null }) {
+                    TextButton(onClick = { previewThemeId = null }) {
                         Text(stringResource(R.string.theme_cancel))
                     }
                 },

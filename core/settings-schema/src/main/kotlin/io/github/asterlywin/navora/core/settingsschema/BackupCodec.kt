@@ -44,6 +44,7 @@ object BackupCodec {
     private const val MAX_TRACK_DATA = 200_000
     private const val MAX_BOOKMARKS = 100_000
     private const val MAX_SETTINGS = 500
+    private const val MAX_TOTAL_PLAYLIST_TRACKS = 500_000
     private const val MAX_STRING = 4_096
 
     fun encodeBackup(backup: NavoraBackup): String {
@@ -104,6 +105,9 @@ object BackupCodec {
         return try {
             val root = payload as? Map<*, *> ?: corrupt()
             val playlistsRaw = root.list("playlists", MAX_PLAYLISTS)
+            // Per-playlist caps alone allow 2000 x 100k refs; the node cap
+            // bounds parsing, this bounds restore work/memory.
+            var totalPlaylistTracks = 0
             val trackDataRaw = root.list("trackData", MAX_TRACK_DATA)
             val bookmarksRaw = root.list("bookmarks", MAX_BOOKMARKS)
             BackupResult.Ok(
@@ -121,6 +125,12 @@ object BackupCodec {
                             autoUpdate = obj.bool("autoUpdate"),
                             rules = obj.nullableString("rules"),
                             tracks = obj.list("tracks", MAX_TRACKS_PER_PLAYLIST)
+                                .also {
+                                    totalPlaylistTracks += it.size
+                                    if (totalPlaylistTracks > MAX_TOTAL_PLAYLIST_TRACKS) {
+                                        corrupt()
+                                    }
+                                }
                                 .map { decodeRef(it) },
                         )
                     },
@@ -178,9 +188,9 @@ object BackupCodec {
 
     private fun envelope(format: String, payloadJson: String): String {
         // Checksum over the canonical form, matching what decode recomputes.
-        val canonicalPayload = canonical(JsonParser(payloadJson).parse())
+        val payloadHash = canonicalChecksum(JsonParser(payloadJson).parse())
         return "{\"format\":${jsonString(format)},\"version\":$CURRENT_VERSION," +
-            "\"checksum\":${jsonString(checksum(canonicalPayload))},\"payload\":$payloadJson}"
+            "\"checksum\":${jsonString(payloadHash)},\"payload\":$payloadJson}"
     }
 
     /** Parses and verifies the envelope; returns the payload value. */
@@ -204,7 +214,7 @@ object BackupCodec {
             ?: return BackupResult.Failed(BackupError.CORRUPT)
         // Re-serialize canonically: the checksum covers the canonical form,
         // so whitespace edits are fine but content edits are caught.
-        if (checksum(canonical(payload)) != storedChecksum) {
+        if (canonicalChecksum(payload) != storedChecksum) {
             return BackupResult.Failed(BackupError.CORRUPT)
         }
         return BackupResult.Ok(payload)
@@ -223,35 +233,89 @@ object BackupCodec {
         return hash.toULong().toString(16).padStart(16, '0')
     }
 
-    /** Canonical JSON: sorted object keys, minimal numbers — checksum-stable. */
-    private fun canonical(value: Any?): String = buildString { appendCanonical(value) }
-
-    private fun StringBuilder.appendCanonical(value: Any?) {
-        when (value) {
-            null -> append("null")
-            is Boolean -> append(value)
-            is Number -> append(value.toLong())
-            is String -> append(jsonString(value))
-            is List<*> -> {
-                append('[')
-                value.forEachIndexed { i, item ->
-                    if (i > 0) append(',')
-                    appendCanonical(item)
-                }
-                append(']')
-            }
-            is Map<*, *> -> {
-                append('{')
-                value.entries.sortedBy { it.key.toString() }
-                    .forEachIndexed { i, (key, item) ->
-                        if (i > 0) append(',')
-                        append(jsonString(key.toString())).append(':')
-                        appendCanonical(item)
+    /**
+     * FNV-1a over the canonical form (sorted keys, minimal numbers),
+     * streamed into the hash: building the canonical string first meant
+     * two extra full copies of a payload that may be 25 MB, plus a third
+     * as UTF-8 bytes for the checksum. Byte-identical to hashing
+     * canonical-JSON.encodeToByteArray(), so existing files still verify.
+     */
+    private fun canonicalChecksum(value: Any?): String {
+        var hash = -3750763034362895579L // FNV offset basis
+        fun feed(text: String) {
+            // UTF-8 encode on the fly, matching encodeToByteArray().
+            var i = 0
+            while (i < text.length) {
+                val ch = text[i]
+                when {
+                    ch.code < 0x80 -> {
+                        hash = (hash xor ch.code.toLong()) * 1099511628211L
+                        i++
                     }
-                append('}')
+                    ch.code < 0x800 -> {
+                        hash = (hash xor (0xC0 or (ch.code shr 6)).toLong()) * 1099511628211L
+                        hash = (hash xor (0x80 or (ch.code and 0x3F)).toLong()) * 1099511628211L
+                        i++
+                    }
+                    ch.isHighSurrogate() && i + 1 < text.length &&
+                        text[i + 1].isLowSurrogate() -> {
+                        val cp = Character.toCodePoint(ch, text[i + 1])
+                        hash = (hash xor (0xF0 or (cp shr 18)).toLong()) * 1099511628211L
+                        hash = (hash xor (0x80 or ((cp shr 12) and 0x3F)).toLong()) *
+                            1099511628211L
+                        hash = (hash xor (0x80 or ((cp shr 6) and 0x3F)).toLong()) *
+                            1099511628211L
+                        hash = (hash xor (0x80 or (cp and 0x3F)).toLong()) * 1099511628211L
+                        i += 2
+                    }
+                    ch.isSurrogate() -> {
+                        // encodeToByteArray() replaces lone surrogates with
+                        // U+FFFD (EF BF BD); mirror it exactly.
+                        hash = (hash xor 0xEFL) * 1099511628211L
+                        hash = (hash xor 0xBFL) * 1099511628211L
+                        hash = (hash xor 0xBDL) * 1099511628211L
+                        i++
+                    }
+                    else -> {
+                        hash = (hash xor (0xE0 or (ch.code shr 12)).toLong()) * 1099511628211L
+                        hash = (hash xor (0x80 or ((ch.code shr 6) and 0x3F)).toLong()) *
+                            1099511628211L
+                        hash = (hash xor (0x80 or (ch.code and 0x3F)).toLong()) * 1099511628211L
+                        i++
+                    }
+                }
             }
-            else -> corrupt()
         }
+        fun walk(v: Any?) {
+            when (v) {
+                null -> feed("null")
+                is Boolean -> feed(v.toString())
+                is Number -> feed(v.toLong().toString())
+                is String -> feed(jsonString(v))
+                is List<*> -> {
+                    feed("[")
+                    v.forEachIndexed { index, item ->
+                        if (index > 0) feed(",")
+                        walk(item)
+                    }
+                    feed("]")
+                }
+                is Map<*, *> -> {
+                    feed("{")
+                    v.entries.sortedBy { it.key.toString() }
+                        .forEachIndexed { index, (key, item) ->
+                            if (index > 0) feed(",")
+                            feed(jsonString(key.toString()))
+                            feed(":")
+                            walk(item)
+                        }
+                    feed("}")
+                }
+                else -> corrupt()
+            }
+        }
+        walk(value)
+        return hash.toULong().toString(16).padStart(16, '0')
     }
 
     // Pieces -----------------------------------------------------------------

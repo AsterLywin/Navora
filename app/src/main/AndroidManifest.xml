@@ -77,20 +77,30 @@
             </intent-filter>
         </activity>
 
+        <!-- Exported only for the widget host's APPWIDGET_UPDATE. -->
         <receiver
             android:name=".NavoraWidgetProvider"
             android:exported="true"
             android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
+
+        <!-- Widget clicks + the service's package-targeted surface update;
+             not exported, so other apps cannot drive playback. -->
+        <receiver
+            android:name=".NavoraWidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
                 <action android:name="io.github.asterlywin.navora.action.WIDGET_TOGGLE" />
                 <action android:name="io.github.asterlywin.navora.action.WIDGET_NEXT" />
                 <action android:name="io.github.asterlywin.navora.action.WIDGET_PREVIOUS" />
                 <action android:name="io.github.asterlywin.navora.action.SURFACE_UPDATE" />
             </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/widget_info" />
         </receiver>
 
         <service

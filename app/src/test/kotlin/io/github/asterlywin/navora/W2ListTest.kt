@@ -277,7 +277,7 @@ class W2FlowTest {
         // Open the track menu in the first panel for the preview.
         compose.onAllNodesWithTextPreview()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
-        val out = File("/home/hatch/workspace/your_files/navora-w2-preview.png")
+        val out = previewFile("navora-w2-preview.png")
         out.parentFile?.mkdirs()
         FileOutputStream(out).use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)

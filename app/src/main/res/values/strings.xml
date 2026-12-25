@@ -81,4 +81,13 @@
     <string name="move_done">Moved</string>
   <string name="mini_previous">Previous</string>
   <string name="mini_seek">Seek</string>
+  <string name="move_delete_failed">Copied, but the original file could not be deleted.</string>
+  <string name="add_to_playlist_skipped">Added %1$d track(s) to the playlist; %2$d skipped (not in the library).</string>
+  <string name="add_to_playlist_none">None of these tracks are in the library, so nothing was added.</string>
+  <string name="add_to_playlist_failed">Could not add to the playlist.</string>
+  <string name="playlist_name_label">Playlist name</string>
+  <string name="playlist_create_confirm">Create</string>
+  <string name="playlist_create_cancel">Cancel</string>
+  <string name="saf_permission_failed">Could not keep access to that folder.</string>
+  <string name="tag_edit_update_failed">Tags saved, but the library could not be updated.</string>
 </resources>

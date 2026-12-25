@@ -2,6 +2,9 @@
 
 package io.github.asterlywin.navora.player.service
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
@@ -11,6 +14,8 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.media.AudioManager
 import android.net.Uri
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +60,7 @@ import io.github.asterlywin.navora.player.api.ControlBus
 import io.github.asterlywin.navora.player.api.ControlCommand
 import io.github.asterlywin.navora.player.api.DspBus
 import io.github.asterlywin.navora.player.api.PlaybackBus
+import io.github.asterlywin.navora.player.api.PlaybackErrorPolicy
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
 import io.github.asterlywin.navora.player.api.StreamBus
@@ -63,15 +69,24 @@ import io.github.asterlywin.navora.sources.network.NetworkDataSource
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
 import io.github.asterlywin.navora.sources.network.ReconnectPolicy
 import io.github.asterlywin.navora.player.api.RepeatMode
+import io.github.asterlywin.navora.player.api.SleepEvent
+import io.github.asterlywin.navora.player.api.SleepTimerLogic
+import io.github.asterlywin.navora.player.api.SleepTimerPlan
+import io.github.asterlywin.navora.player.api.SleepTimerState
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Background playback: Media3 ExoPlayer + MediaSession (notification, headset and
@@ -98,10 +113,13 @@ class PlaybackService : MediaLibraryService() {
     private var lastAutoCloseIdleMinutes: Int = -1
 
     // One DSP chain per player: crossfade's helper must sound identical.
-    private class DspChain(onLevel: (io.github.asterlywin.navora.core.dspmath.LevelReading) -> Unit) {
+    private class DspChain(
+        onLevel: (io.github.asterlywin.navora.core.dspmath.LevelReading) -> Unit,
+        hasMeterSubscribers: () -> Boolean = { false },
+    ) {
         val equalizer = EqualizerProcessor()
         val gain = GainProcessor()
-        val dynamics = DynamicsProcessor(onLevel)
+        val dynamics = DynamicsProcessor(onLevel, hasMeterSubscribers)
 
         fun apply(settings: DspSettings, bypassed: Boolean) {
             equalizer.update(settings.equalizer)
@@ -112,8 +130,12 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private val mainChain = DspChain { reading -> DspBus.level.value = reading }
-    private val helperChain = DspChain { /* meter follows the main player */ }
+    private val mainChain = DspChain(
+        onLevel = { reading -> DspBus.level.value = reading },
+        // Meter publishes only while the DSP page actually collects it.
+        hasMeterSubscribers = { DspBus.level.subscriptionCount.value > 0 },
+    )
+    private val helperChain = DspChain(onLevel = { /* meter follows main */ })
     private var crossfader: Crossfader? = null
     private lateinit var outputMonitor: OutputMonitor
     private var bitPerfectState: BitPerfectState = BitPerfectState.OFF
@@ -128,10 +150,33 @@ class PlaybackService : MediaLibraryService() {
     private var reconnecting: Boolean = false
     private var reconnectAttempt: Int = 0
     private var reconnectJob: Job? = null
-    private var sleepEndsAtMs: Long? = null
+    /** W7 sleep timer (audit §4-4): full event state, not just a deadline. */
+    private var sleepState: SleepTimerState? = null
+    /**
+     * W7: the player playlist is trimmed to the current track only while the
+     * queue is suspended or the sleep timer stops at this track's end, so
+     * Media3 cannot auto-advance/consume the queue. QueueManager keeps the
+     * full queue; untrimming reloads it at the current index/position.
+     */
+    private var playerTrimmed: Boolean = false
     private var abRepeatStartMs: Long? = null
     private var abRepeatEndMs: Long? = null
     private var restored = false
+
+    // Restore serialization: one restore job at a time; commands arriving
+    // during it record intent instead of racing a second restore.
+    private var restoreJob: Job? = null
+    private var pendingPlayIntent: Boolean = false
+    private var pendingRestoreAction: (() -> Unit)? = null
+    /** Sleep-timer-from-settings arms once, at first playback after restore. */
+    private var sleepTimerFromSettingsArmed: Boolean = false
+    /** Consecutive local-error auto-skips since the last STATE_READY. */
+    private var consecutiveErrorSkips: Int = 0
+    /** Serial conflated persist (see launchPersist). */
+    private var persistJob: Job? = null
+    private var persistJobIsFull: Boolean = false
+    /** True while our own minimal FGS notification (widget command) is up. */
+    private var ownForegroundNotification: Boolean = false
 
     // Phase 2 statistics: listened time accumulates per media item while
     // actually playing; a play is counted once per item instance.
@@ -156,12 +201,23 @@ class PlaybackService : MediaLibraryService() {
             .setDataSourceFactory(DefaultDataSource.Factory(this, networkFactory))
     }
 
-    private fun loadControl(): DefaultLoadControl {
+    private fun loadControl(helper: Boolean = false): DefaultLoadControl {
+        if (helper) {
+            // The crossfade helper only ever carries the outgoing track's
+            // last seconds (fade <= 12 s + prepare-ahead): buffering the
+            // full stream target again doubles IO/memory during every fade.
+            return DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 20_000, 1_000, 2_500)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
         val bufferMs = StreamBus.settings.value.sanitized().bufferSeconds * 1000
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ bufferMs,
-                /* maxBufferMs = */ (bufferMs * 2).coerceAtLeast(bufferMs),
+                // Capped: bufferSeconds=120 used to mean a 240 s max buffer
+                // (tens of MB of decoded-ahead audio for lossless streams).
+                /* maxBufferMs = */ (bufferMs * 2).coerceIn(bufferMs, 90_000),
                 /* bufferForPlaybackMs = */ minOf(2_500, bufferMs),
                 /* bufferForPlaybackAfterRebufferMs = */ minOf(5_000, bufferMs),
             )
@@ -199,7 +255,12 @@ class PlaybackService : MediaLibraryService() {
                     .build(),
                 /* handleAudioFocus = */ true,
             )
-            .setHandleAudioBecomingNoisy(true)
+            // Becoming-noisy follows the user's pause-on-disconnect choice
+            // directly (updated live below) instead of pausing then racing
+            // to counter-play in the broadcast receiver.
+            .setHandleAudioBecomingNoisy(
+                ControlBus.settings.value.sanitized().pauseOnHeadsetDisconnect,
+            )
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
@@ -223,7 +284,7 @@ class PlaybackService : MediaLibraryService() {
             newHelper = {
                 ExoPlayer.Builder(this, renderersFactory(helperChain))
                     .setMediaSourceFactory(mediaSourceFactory())
-                    .setLoadControl(loadControl())
+                    .setLoadControl(loadControl(helper = true))
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(C.USAGE_MEDIA)
@@ -245,18 +306,59 @@ class PlaybackService : MediaLibraryService() {
                     PlaybackParameters(dsp.speed, dsp.pitchRatio)
                 }
             },
+            onHelperStart = {
+                // Helper chain is synced here, not on every DSP tick.
+                helperChain.apply(
+                    DspBus.settings.value.sanitized(),
+                    bitPerfectState == BitPerfectState.ACTIVE,
+                )
+                applyReplayGain()
+            },
         )
 
-        // Live DSP settings from the UI.
+        // Live DSP settings from the UI, coalesced: a slider drag emits per
+        // frame and each apply rebuilds EQ coefficients (measured ~0.2-0.35
+        // ms of curve math per chain on a fast JVM, several x that on the
+        // target phone) plus output-device queries, all on Main. Apply at
+        // most every DSP_COALESCE_MS, always trailing with the latest value
+        // so the final position is never lost.
         scope.launch {
-            DspBus.settings.collect { applyDsp(it) }
+            var lastAppliedAt = 0L
+            var pending: DspSettings? = null
+            var trailing: Job? = null
+            DspBus.settings.collect { settings ->
+                if (settings == pending) return@collect
+                pending = settings
+                val now = android.os.SystemClock.elapsedRealtime()
+                val wait = DSP_COALESCE_MS - (now - lastAppliedAt)
+                if (wait <= 0L) {
+                    trailing?.cancel()
+                    trailing = null
+                    lastAppliedAt = now
+                    applyDsp(settings)
+                } else if (trailing?.isActive != true) {
+                    trailing = launch {
+                        delay(wait)
+                        lastAppliedAt = android.os.SystemClock.elapsedRealtime()
+                        pending?.let { applyDsp(it) }
+                    }
+                }
+            }
         }
 
-        // Position ticker for the UI + periodic queue persistence.
+        // Position ticker for the UI + periodic queue persistence. While
+        // paused/empty it must not publish a fresh state 2x/s forever
+        // (allocation + StateFlow emission + widget signature string on
+        // Main, waking every collector): it polls slowly and publishes
+        // only when something visible actually changed. Explicit actions
+        // (seek/pause/transition) still publish immediately.
         scope.launch {
             var ticks = 0
+            var lastIdleKey: String? = null
             while (true) {
-                delay(500)
+                val active = ::player.isInitialized &&
+                    (player.isPlaying || player.playWhenReady)
+                delay(if (active) 500L else 2_000L)
                 if (::player.isInitialized) {
                     val now = System.currentTimeMillis()
                     if (player.isPlaying && lastTickAtMs > 0) {
@@ -271,10 +373,34 @@ class PlaybackService : MediaLibraryService() {
                     ) {
                         player.seekTo(abStart)
                     }
-                    publishState()
+                    if (player.isPlaying || player.playWhenReady) {
+                        lastIdleKey = null
+                        publishState()
+                    } else {
+                        val key = listOf(
+                            player.currentMediaItemIndex,
+                            player.currentPosition,
+                            player.playbackState,
+                            queueManager.queue.size,
+                            queueManager.currentIndex,
+                            streamTitle,
+                            reconnecting,
+                            sleepState?.endsAtMs,
+                            sleepState?.tracksRemaining,
+                            sleepState?.waitingForTrackFinish,
+                            abRepeatStartMs,
+                            abRepeatEndMs,
+                            _state.value.errorMessage,
+                        ).joinToString("|")
+                        if (key != lastIdleKey) {
+                            lastIdleKey = key
+                            publishState()
+                        }
+                    }
                     ticks++
                     if (player.isPlaying && ticks % 10 == 0) {
-                        persistQueue()
+                        // Position tick: meta row only, never a queue rewrite.
+                        persistQueueMeta()
                         saveAutoBookmark()
                     }
                     if (ticks % 20 == 0) publishOutput()
@@ -286,7 +412,11 @@ class PlaybackService : MediaLibraryService() {
         // Idle auto-close reacts live to its setting changing.
         scope.launch {
             ControlBus.settings.collect { settings ->
-                val minutes = settings.sanitized().autoCloseIdleMinutes
+                val safe = settings.sanitized()
+                if (::player.isInitialized) {
+                    player.setHandleAudioBecomingNoisy(safe.pauseOnHeadsetDisconnect)
+                }
+                val minutes = safe.autoCloseIdleMinutes
                 if (minutes != lastAutoCloseIdleMinutes) {
                     lastAutoCloseIdleMinutes = minutes
                     refreshIdleCloseTimer()
@@ -328,13 +458,10 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
-                    // ExoPlayer already pauses (handleAudioBecomingNoisy);
-                    // honour the user's choice to keep playing instead.
-                    if (!settings.pauseOnHeadsetDisconnect &&
-                        ::player.isInitialized && queueManager.current != null
-                    ) {
-                        player.play()
-                    }
+                    // Handled by ExoPlayer itself: handleAudioBecomingNoisy
+                    // is wired to the user's pause-on-disconnect setting, so
+                    // there is no pause-then-counter-play race here.
+                    Unit
                 }
             }
         }
@@ -415,7 +542,8 @@ class PlaybackService : MediaLibraryService() {
             if (::player.isInitialized && !player.isPlaying) {
                 flushItemStats(completed = false)
                 saveAutoBookmark()
-                persistQueue()
+                persistQueueBlocking()
+                broadcastFinalSurfaceState()
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                     .onFailure { Log.e(TAG, "stopForeground failed", it) }
                 stopSelf()
@@ -450,6 +578,94 @@ class PlaybackService : MediaLibraryService() {
         controllerInfo: MediaSession.ControllerInfo,
     ): MediaLibrarySession? = mediaSession
 
+    /**
+     * Widget/Tile command entry point. A surface that cannot bind (dead
+     * process) starts this service with [ACTION_COMMAND] + [EXTRA_COMMAND]
+     * ("TOGGLE"/"NEXT"/"PREVIOUS", any [ControlCommand] name works) via
+     * startForegroundService. That contract requires startForeground()
+     * promptly: Media3 only promotes once playback is user-engaged, so when
+     * nothing is playing we post our own minimal foreground notification
+     * first, run the command (restoring the persisted queue if needed), and
+     * then either hand the foreground slot to Media3 (playing) or drop it
+     * with STOP_FOREGROUND_REMOVE (still not playing). Everything else
+     * (media-button intents) stays with MediaSessionService.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action != ACTION_COMMAND) {
+            return super.onStartCommand(intent, flags, startId)
+        }
+        val command = intent.getStringExtra(EXTRA_COMMAND)
+            ?.let { name -> ControlCommand.entries.firstOrNull { it.name == name } }
+            ?: ControlCommand.TOGGLE
+        val engaged = ::player.isInitialized &&
+            (player.isPlaying || player.playWhenReady)
+        if (!engaged) postOwnForegroundNotification()
+        runCommand(command) { settleOwnForegroundNotification() }
+        if (ownForegroundNotification) {
+            // Safety net: a hung restore must not leave our notification up
+            // forever (the FGS contract is already satisfied by posting it).
+            scope.launch {
+                delay(OWN_FOREGROUND_TIMEOUT_MS)
+                settleOwnForegroundNotification()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun postOwnForegroundNotification() {
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.createNotificationChannel(
+                NotificationChannel(
+                    COMMAND_CHANNEL_ID,
+                    getString(R.string.auto_app_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
+            )
+            val notification = Notification.Builder(this, COMMAND_CHANNEL_ID)
+                .setContentTitle(
+                    queueManager.current?.title ?: getString(R.string.auto_app_name),
+                )
+                .setContentText(queueManager.current?.artistDisplay.orEmpty())
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setOngoing(true)
+                .build()
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(
+                    COMMAND_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(COMMAND_NOTIFICATION_ID, notification)
+            }
+            ownForegroundNotification = true
+        }.onFailure { Log.e(TAG, "Posting command foreground notification failed", it) }
+    }
+
+    /**
+     * After a widget command: playing means Media3 owns the foreground
+     * notification now (prompt it to replace ours); not playing means drop
+     * ours and let Media3 repost its paused notification if it wants one.
+     */
+    private fun settleOwnForegroundNotification() {
+        if (!ownForegroundNotification) return
+        ownForegroundNotification = false
+        val engaged = ::player.isInitialized &&
+            (player.isPlaying || player.playWhenReady) &&
+            player.playbackState != Player.STATE_ENDED &&
+            player.playbackState != Player.STATE_IDLE
+        if (engaged) {
+            runCatching { triggerNotificationUpdate() }
+                .onFailure { Log.e(TAG, "Notification handover failed", it) }
+        } else {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                .onFailure { Log.e(TAG, "stopForeground failed", it) }
+            runCatching { triggerNotificationUpdate() }
+                .onFailure { Log.e(TAG, "Notification update failed", it) }
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         flushItemStats(completed = false)
         saveAutoBookmark()
@@ -463,10 +679,16 @@ class PlaybackService : MediaLibraryService() {
         runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
         headsetPressJob?.cancel()
         idleCloseJob?.cancel()
+        restoreJob?.cancel()
         crossfader?.release()
         crossfader = null
         if (::outputMonitor.isInitialized) outputMonitor.clearBitPerfect()
-        persistQueue()
+        // Final surface update (playing=false) + synchronous-ish persist:
+        // the scope is about to be cancelled, so an async persist here
+        // would simply never run.
+        broadcastFinalSurfaceState()
+        persistQueueBlocking()
+        PlaybackBus.state.value = PlaybackState()
         instance.value = null
         mediaSession?.run {
             player.release()
@@ -479,10 +701,20 @@ class PlaybackService : MediaLibraryService() {
 
     // Queue control (called by ServicePlaybackController, main thread) ----------
 
-    fun playQueue(tracks: List<Track>, startIndex: Int, startPositionMs: Long) {
+    fun playQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        startPositionMs: Long,
+        shuffle: Boolean = false,
+    ) {
         flushItemStats(completed = false)
         resetItemStats()
-        queueManager.setQueue(tracks, startIndex)
+        consecutiveErrorSkips = 0
+        pendingPlayIntent = false
+        pendingRestoreAction = null
+        // Original order is preserved inside QueueManager even when the
+        // queue starts shuffled, so unshuffling restores it.
+        queueManager.setQueue(tracks, startIndex, shuffle)
         queueManager.repeat = _state.value.repeat
         loadQueueIntoPlayer(
             startIndex = queueManager.currentIndex.coerceAtLeast(0),
@@ -497,7 +729,7 @@ class PlaybackService : MediaLibraryService() {
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = true)
         } else {
-            player.addMediaItem(
+            if (!playerTrimmed) player.addMediaItem(
                 (queueManager.currentIndex + 1).coerceIn(0, player.mediaItemCount),
                 track.toMediaItem(),
             )
@@ -512,7 +744,7 @@ class PlaybackService : MediaLibraryService() {
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = false)
         } else {
-            player.addMediaItem(track.toMediaItem())
+            if (!playerTrimmed) player.addMediaItem(track.toMediaItem())
             publishState()
             persistQueue()
         }
@@ -525,7 +757,7 @@ class PlaybackService : MediaLibraryService() {
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = false)
         } else {
-            player.addMediaItems(0, tracks.map { it.toMediaItem() })
+            if (!playerTrimmed) player.addMediaItems(0, tracks.map { it.toMediaItem() })
             publishState()
             persistQueue()
         }
@@ -538,7 +770,7 @@ class PlaybackService : MediaLibraryService() {
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = false)
         } else {
-            player.addMediaItems(tracks.map { it.toMediaItem() })
+            if (!playerTrimmed) player.addMediaItems(tracks.map { it.toMediaItem() })
             publishState()
             persistQueue()
         }
@@ -551,7 +783,7 @@ class PlaybackService : MediaLibraryService() {
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = true)
         } else {
-            player.addMediaItems(
+            if (!playerTrimmed) player.addMediaItems(
                 (queueManager.currentIndex + 1).coerceIn(0, player.mediaItemCount),
                 tracks.map { it.toMediaItem() },
             )
@@ -563,13 +795,23 @@ class PlaybackService : MediaLibraryService() {
     fun removeFromQueue(index: Int) {
         if (index !in queueManager.queue.indices) return
         val removingCurrent = index == queueManager.currentIndex
+        val wasPlaying = player.playWhenReady
         queueManager.removeAt(index)
-        if (index in 0 until player.mediaItemCount) player.removeMediaItem(index)
         if (queueManager.isEmpty) {
             player.stop()
             player.clearMediaItems()
-        } else if (removingCurrent) {
-            player.seekTo(queueManager.currentIndex, 0L)
+            playerTrimmed = false
+        } else if (playerTrimmed) {
+            // The player only holds the current track; reload it if it changed.
+            if (removingCurrent) {
+                loadQueueIntoPlayer(queueManager.currentIndex, 0L, wasPlaying)
+                return
+            }
+        } else {
+            if (index in 0 until player.mediaItemCount) player.removeMediaItem(index)
+            if (removingCurrent) {
+                player.seekTo(queueManager.currentIndex, 0L)
+            }
         }
         publishState()
         persistQueue()
@@ -579,18 +821,30 @@ class PlaybackService : MediaLibraryService() {
         // A stale UI index must not reach the player: Media3 throws on
         // out-of-range moves.
         if (fromIndex !in queueManager.queue.indices ||
-            toIndex !in queueManager.queue.indices ||
-            fromIndex !in 0 until player.mediaItemCount ||
-            toIndex !in 0 until player.mediaItemCount
+            toIndex !in queueManager.queue.indices
+        ) return
+        if (!playerTrimmed &&
+            (fromIndex !in 0 until player.mediaItemCount ||
+                toIndex !in 0 until player.mediaItemCount)
         ) return
         queueManager.move(fromIndex, toIndex)
-        player.moveMediaItem(fromIndex, toIndex)
+        if (!playerTrimmed) player.moveMediaItem(fromIndex, toIndex)
         publishState()
         persistQueue()
     }
 
     fun clearQueue() {
+        persistJob?.cancel()
         queueManager.clear()
+        // No queue: a track-event sleep timer has nothing to wait for.
+        if (sleepState?.plan?.event == SleepEvent.END_OF_TRACKS ||
+            sleepState?.plan?.event == SleepEvent.END_OF_QUEUE
+        ) {
+            sleepJob?.cancel()
+            sleepJob = null
+            sleepState = null
+        }
+        playerTrimmed = false
         player.stop()
         player.clearMediaItems()
         publishState()
@@ -600,86 +854,166 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * True when the player needs prepare() before it can play again: after
+     * stop() (STATE_IDLE) or after an error. Plain player.play() there is a
+     * silent no-op, which is how "play does nothing after stop/error" felt.
+     */
+    private fun needsPrepare(): Boolean =
+        player.playbackState == Player.STATE_IDLE || player.playerError != null
+
     fun play() {
         if (queueManager.isEmpty) {
             // Widget/Tile/Auto resume after process death: restore the
-            // persisted queue first, then play it.
-            scope.launch {
-                val persisted = runCatching { repository.loadQueue() }.getOrNull()
-                if (persisted != null && queueManager.isEmpty) {
-                    restored = true
-                    queueManager.restore(
-                        tracks = persisted.tracks,
-                        originalTracks = persisted.originalTracks,
-                        currentIndex = persisted.currentIndex,
-                        shuffle = persisted.shuffle,
-                        repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
-                            .getOrDefault(RepeatMode.OFF),
-                    )
-                    queueManager.setSmartShuffle(persisted.smartShuffle)
-                    loadQueueIntoPlayer(
-                        startIndex = persisted.currentIndex,
-                        startPositionMs = persisted.positionMs,
-                        playWhenReady = true,
-                    )
-                }
-            }
+            // persisted queue first, then play it. During an in-flight
+            // restore this only records intent (applied when it lands).
+            pendingPlayIntent = true
+            restoreQueue()
         } else {
             applyJumpBackIfNeeded()
+            if (player.playbackState == Player.STATE_ENDED) {
+                // Replay the finished item from its start.
+                player.seekTo(queueManager.currentIndex.coerceAtLeast(0), 0L)
+            }
+            if (needsPrepare()) player.prepare()
             player.play()
+            maybeArmSleepTimerFromSettings()
         }
         if (!muteActionInProgress) wasPlayingBeforeMute = false
     }
+
     fun pause() {
         reconnectJob?.cancel()
         reconnecting = false
+        // A pause during restore cancels the recorded play intent.
+        pendingPlayIntent = false
+        pendingRestoreAction = null
         player.pause()
-        persistQueue()
+        persistQueueMeta()
         // A manual pause while muted cancels a pending unmute-resume.
         if (!muteActionInProgress) wasPlayingBeforeMute = false
     }
 
     fun togglePlayPause() {
-        if (player.isPlaying) pause() else play()
+        // playWhenReady, not isPlaying: toggling while buffering must pause,
+        // not "play" again.
+        when {
+            queueManager.isEmpty && restoreJob?.isActive == true ->
+                pendingPlayIntent = !pendingPlayIntent
+            queueManager.isEmpty -> play()
+            player.playWhenReady -> pause()
+            else -> play()
+        }
     }
 
     fun next() {
-        if (player.hasNextMediaItem()) {
-            player.seekToNextMediaItem()
-        } else if (queueManager.repeat == RepeatMode.ALL && queueManager.queue.isNotEmpty()) {
-            player.seekTo(0, 0L)
-            player.play()
+        if (queueManager.isEmpty) {
+            // Cold start (widget): restore, then advance and play — unless
+            // the restored queue is suspended/sleep-stopped (W7), in which
+            // case "next" must not consume it.
+            restoreQueue {
+                if (!queueManager.suspended &&
+                    sleepState?.stopAtCurrentTrackEnd != true
+                ) {
+                    nextInternal()
+                    play()
+                }
+            }
+            return
         }
+        // Suspended queue / sleep-stop: "next" must not consume the queue.
+        if (queueManager.suspended || sleepState?.stopAtCurrentTrackEnd == true) return
+        nextInternal()
+    }
+
+    private fun nextInternal() {
+        val recover = needsPrepare() ||
+            player.playbackState == Player.STATE_ENDED
+        when {
+            player.hasNextMediaItem() -> player.seekToNextMediaItem()
+            queueManager.repeat == RepeatMode.ALL &&
+                queueManager.queue.isNotEmpty() -> {
+                player.seekTo(0, 0L)
+                player.play()
+            }
+            recover && queueManager.queue.isNotEmpty() ->
+                player.seekTo(queueManager.currentIndex.coerceAtLeast(0), 0L)
+            else -> return
+        }
+        if (recover) player.prepare()
     }
 
     fun previous() {
-        // Classic behaviour: restart the track unless we are near its start.
-        if (player.currentPosition > 3_000) {
-            player.seekTo(0L)
-        } else if (player.hasPreviousMediaItem()) {
-            player.seekToPreviousMediaItem()
-        } else {
-            player.seekTo(0L)
+        if (queueManager.isEmpty) {
+            restoreQueue {
+                previousInternal()
+                play()
+            }
+            return
         }
+        previousInternal()
+    }
+
+    private fun previousInternal() {
+        val recover = needsPrepare() ||
+            player.playbackState == Player.STATE_ENDED
+        // Classic behaviour: restart the track unless we are near its start.
+        when {
+            player.currentPosition > 3_000 && !recover -> player.seekTo(0L)
+            playerTrimmed -> {
+                // Explicit pick of the previous track; suspension stays on.
+                val target = queueManager.currentIndex - 1
+                if (target >= 0) seekToIndex(target) else player.seekTo(0L)
+            }
+            player.hasPreviousMediaItem() -> player.seekToPreviousMediaItem()
+            else -> player.seekTo(
+                queueManager.currentIndex.coerceAtLeast(0), 0L,
+            )
+        }
+        if (recover) player.prepare()
     }
 
     fun seekTo(positionMs: Long) {
+        val recover = needsPrepare()
         player.seekTo(positionMs.coerceAtLeast(0L))
+        if (recover) player.prepare()
         publishState()
-        persistQueue()
+        // Meta row only: a seek must not rewrite the whole persisted queue.
+        persistQueueMeta()
     }
 
     fun seekToIndex(index: Int) {
-        if (index in queueManager.queue.indices) {
+        if (index !in queueManager.queue.indices) return
+        consecutiveErrorSkips = 0
+        if (playerTrimmed) {
+            // Explicit pick while suspended/sleep-stopped: play that track,
+            // still trimmed so the queue is not consumed afterwards.
+            queueManager.seekToIndex(index)
+            loadQueueIntoPlayer(index, 0L, playWhenReady = true)
+        } else {
+            val recover = needsPrepare()
             player.seekTo(index, 0L)
+            if (recover) player.prepare()
             player.play()
+            maybeArmSleepTimerFromSettings()
         }
+    }
+
+    /** W7: suspend/resume the queue (audit §3-8). Persisted with the queue. */
+    fun setQueueSuspended(suspended: Boolean) {
+        if (queueManager.suspended == suspended) return
+        queueManager.setSuspended(suspended)
+        if (suspended) crossfader?.stop()
+        refreshPlayerTrim()
+        publishState()
+        persistQueue()
     }
 
     fun setShuffle(enabled: Boolean) {
         if (enabled == queueManager.shuffle) return
         val position = player.currentPosition
-        val wasPlaying = player.isPlaying
+        // playWhenReady: reshuffling while buffering must not pause playback.
+        val wasPlaying = player.playWhenReady
         queueManager.setShuffle(enabled)
         loadQueueIntoPlayer(queueManager.currentIndex, position, playWhenReady = wasPlaying)
     }
@@ -687,42 +1021,77 @@ class PlaybackService : MediaLibraryService() {
     fun setSmartShuffle(enabled: Boolean) {
         if (enabled == queueManager.smartShuffle) return
         val position = player.currentPosition
-        val wasPlaying = player.isPlaying
+        val wasPlaying = player.playWhenReady
         queueManager.setSmartShuffle(enabled)
         // Re-spreading changed the tail order: mirror it into the player.
         if (queueManager.shuffle && queueManager.queue.isNotEmpty()) {
             loadQueueIntoPlayer(queueManager.currentIndex, position, playWhenReady = wasPlaying)
         } else {
             publishState()
-            persistQueue()
+            persistQueueMeta()
         }
     }
 
     fun setRepeat(mode: RepeatMode) {
         queueManager.repeat = mode
-        player.repeatMode = when (mode) {
-            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-        }
+        refreshPlayerTrim()
         publishState()
-        persistQueue()
+        persistQueueMeta()
     }
 
     fun setSleepTimer(minutes: Int) {
         val safeMinutes = minutes.coerceIn(0, 24 * 60)
+        setSleepTimerPlan(
+            if (safeMinutes > 0) {
+                SleepTimerPlan(SleepEvent.ELAPSED, minutes = safeMinutes)
+            } else {
+                null
+            },
+        )
+    }
+
+    /**
+     * W7 sleep timer (audit §4-4): elapsed, clock time, end of track N, end
+     * of queue, with optional wait-for-track-finish. Track events trim the
+     * player playlist at the last allowed track so playback stops there
+     * even with repeat-all/one on (the timer wins over repeat).
+     */
+    fun setSleepTimerPlan(plan: SleepTimerPlan?) {
         sleepJob?.cancel()
         sleepJob = null
-        sleepEndsAtMs = null
-        if (safeMinutes > 0) {
-            val endsAt = System.currentTimeMillis() + safeMinutes * 60_000L
-            sleepEndsAtMs = endsAt
+        sleepState = plan?.let {
+            SleepTimerLogic.arm(
+                plan = it,
+                nowMs = System.currentTimeMillis(),
+                zone = ZoneId.systemDefault(),
+                queueSize = queueManager.queue.size,
+                currentIndex = queueManager.currentIndex,
+            )
+        }
+        val endsAt = sleepState?.endsAtMs
+        if (endsAt != null) {
+            val waitMs = (endsAt - System.currentTimeMillis()).coerceAtLeast(1_000L)
             sleepJob = scope.launch {
-                delay(safeMinutes * 60_000L)
-                pause()
-                sleepEndsAtMs = null
-                publishState()
+                delay(waitMs)
+                onSleepTimeFired()
             }
+        }
+        if (sleepState?.stopAtCurrentTrackEnd == true) crossfader?.stop()
+        refreshPlayerTrim()
+        publishState()
+    }
+
+    private fun onSleepTimeFired() {
+        val state = sleepState ?: return
+        val next = SleepTimerLogic.onTimeFired(state, player.isPlaying)
+        sleepState = next
+        sleepJob = null
+        if (next == null) {
+            pause()
+        } else {
+            // Waiting for the track to finish: trim so it cannot advance.
+            crossfader?.stop()
+            refreshPlayerTrim()
         }
         publishState()
     }
@@ -754,7 +1123,7 @@ class PlaybackService : MediaLibraryService() {
         reconnectJob?.cancel()
         reconnecting = false
         player.stop()
-        persistQueue()
+        persistQueueMeta()
         publishState()
     }
 
@@ -785,6 +1154,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** First track of the next different album in the queue. */
     fun nextAlbum() {
+        if (queueManager.suspended) return
         val queue = queueManager.queue
         val current = queueManager.current ?: return
         val index = (queueManager.currentIndex + 1 until queue.size)
@@ -832,8 +1202,16 @@ class PlaybackService : MediaLibraryService() {
         publishState()
     }
 
-    /** Single entry point for every remote surface's command. */
-    fun runCommand(command: ControlCommand) {
+    /**
+     * Single entry point for every remote surface's command. [onSettled]
+     * runs once the command has actually been applied — after the restore
+     * when the queue had to be restored first (widget FGS handover).
+     */
+    fun runCommand(command: ControlCommand, onSettled: (() -> Unit)? = null) {
+        val restoreFirst = queueManager.isEmpty && command in setOf(
+            ControlCommand.PLAY, ControlCommand.TOGGLE,
+            ControlCommand.NEXT, ControlCommand.PREVIOUS,
+        )
         runCatching {
             when (command) {
                 ControlCommand.PLAY -> play()
@@ -852,46 +1230,190 @@ class PlaybackService : MediaLibraryService() {
                 ControlCommand.TOGGLE_FAVORITE -> toggleFavoriteCurrent()
             }
         }.onFailure { Log.e(TAG, "Control command $command failed", it) }
+        if (onSettled != null) {
+            if (restoreFirst && restoreJob?.isActive == true) {
+                val previous = pendingRestoreAction
+                pendingRestoreAction = {
+                    previous?.invoke()
+                    onSettled()
+                }
+            } else {
+                onSettled()
+            }
+        }
     }
 
     // Internals -----------------------------------------------------------------
 
-    private fun loadQueueIntoPlayer(startIndex: Int, startPositionMs: Long, playWhenReady: Boolean) {
-        pausedAtMs = 0L
-        player.setMediaItems(queueManager.queue.map { it.toMediaItem() }, startIndex, startPositionMs)
-        player.repeatMode = when (queueManager.repeat) {
+    /** True when the player must hold only the current track (see [playerTrimmed]). */
+    private fun wantsTrim(): Boolean =
+        queueManager.queue.isNotEmpty() &&
+            (queueManager.suspended || sleepState?.stopAtCurrentTrackEnd == true)
+
+    private fun playerRepeatMode(): Int = when {
+        // Sleep-stop wins over every repeat mode; a trimmed repeat-all would
+        // loop the single held track instead of stopping at its end.
+        sleepState?.stopAtCurrentTrackEnd == true -> Player.REPEAT_MODE_OFF
+        playerTrimmed && queueManager.repeat == RepeatMode.ALL ->
+            Player.REPEAT_MODE_OFF
+        else -> when (queueManager.repeat) {
             RepeatMode.OFF -> Player.REPEAT_MODE_OFF
             RepeatMode.ALL -> Player.REPEAT_MODE_ALL
             RepeatMode.ONE -> Player.REPEAT_MODE_ONE
         }
+    }
+
+    /**
+     * Reconcile the player playlist with [wantsTrim]: reload trimmed (only
+     * the current track) or full (whole queue) when the trim state flips,
+     * preserving position and play state. No-op reload otherwise.
+     */
+    private fun refreshPlayerTrim() {
+        if (!::player.isInitialized) return
+        val want = wantsTrim()
+        if (want == playerTrimmed) {
+            player.repeatMode = playerRepeatMode()
+            return
+        }
+        val position = if (player.playbackState == Player.STATE_ENDED) {
+            0L
+        } else {
+            player.currentPosition.coerceAtLeast(0L)
+        }
+        loadQueueIntoPlayer(
+            startIndex = queueManager.currentIndex.coerceAtLeast(0),
+            startPositionMs = position,
+            playWhenReady = player.playWhenReady &&
+                player.playbackState != Player.STATE_ENDED,
+        )
+    }
+
+    private fun loadQueueIntoPlayer(startIndex: Int, startPositionMs: Long, playWhenReady: Boolean) {
+        pausedAtMs = 0L
+        playerTrimmed = wantsTrim()
+        if (playerTrimmed) {
+            val current = queueManager.queue.getOrNull(startIndex)
+                ?: queueManager.current
+            if (current != null) {
+                player.setMediaItem(
+                    current.toMediaItem(), startPositionMs.coerceAtLeast(0L),
+                )
+            } else {
+                player.clearMediaItems()
+            }
+        } else {
+            player.setMediaItems(
+                queueManager.queue.map { it.toMediaItem() },
+                startIndex.coerceIn(0, maxOf(0, queueManager.queue.lastIndex)),
+                startPositionMs.coerceAtLeast(0L),
+            )
+        }
+        player.repeatMode = playerRepeatMode()
         player.prepare()
         player.playWhenReady = playWhenReady
+        updateWakeMode()
         applyReplayGain()
         publishState()
         persistQueue()
+        if (playWhenReady) maybeArmSleepTimerFromSettings()
     }
 
-    private fun restoreQueue() {
-        scope.launch {
-            val persisted = runCatching { repository.loadQueue() }
-                .onFailure { Log.e(TAG, "Restoring persisted queue failed", it) }
-                .getOrNull() ?: return@launch
-            if (restored || queueManager.queue.isNotEmpty()) return@launch
-            restored = true
-            queueManager.restore(
-                tracks = persisted.tracks,
-                originalTracks = persisted.originalTracks,
-                currentIndex = persisted.currentIndex,
-                shuffle = persisted.shuffle,
-                repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
-                    .getOrDefault(RepeatMode.OFF),
-            )
-            queueManager.setSmartShuffle(persisted.smartShuffle)
-            loadQueueIntoPlayer(
-                startIndex = persisted.currentIndex,
-                startPositionMs = persisted.positionMs,
-                playWhenReady = false,
-            )
+    /**
+     * Network streams need WAKE_MODE_NETWORK or Wi-Fi sleeps mid-radio;
+     * local files stay on WAKE_MODE_LOCAL. Updated on every transition.
+     */
+    private fun updateWakeMode() {
+        if (!::player.isInitialized) return
+        val track = queueManager.queue
+            .getOrNull(player.currentMediaItemIndex) ?: queueManager.current
+        val network = track != null && isNetworkTrack(track)
+        player.setWakeMode(
+            if (network) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL,
+        )
+    }
+
+    private fun isNetworkTrack(track: Track): Boolean =
+        track.source == io.github.asterlywin.navora.core.model.TrackSource.RADIO ||
+            track.source == io.github.asterlywin.navora.core.model.TrackSource.NETWORK ||
+            track.uri.startsWith("http://") ||
+            track.uri.startsWith("https://") ||
+            track.uri.startsWith("navora-net://")
+
+    /**
+     * The sleep-timer setting arms once per service start, when playback
+     * first actually starts after a restore (not on every play press).
+     */
+    private fun maybeArmSleepTimerFromSettings() {
+        if (sleepTimerFromSettingsArmed || !restored) return
+        val minutes = ControlBus.settings.value.sanitized().sleepTimerMinutes
+        if (minutes <= 0) return
+        sleepTimerFromSettingsArmed = true
+        setSleepTimer(minutes)
+    }
+
+    /**
+     * Serialized restore: at most one restore job; [after] actions arriving
+     * during it are queued (latest chain wins) and run once it lands, with
+     * [pendingPlayIntent] honoured. With no [after] (service start) the
+     * resumeOnStart setting decides playWhenReady.
+     */
+    private fun restoreQueue(after: (() -> Unit)? = null) {
+        if (queueManager.queue.isNotEmpty()) {
+            after?.invoke()
+            return
+        }
+        if (restoreJob?.isActive == true) {
+            if (after != null) {
+                val previous = pendingRestoreAction
+                pendingRestoreAction = {
+                    previous?.invoke()
+                    after()
+                }
+            }
+            return
+        }
+        restoreJob = scope.launch {
+            try {
+                val persisted = runCatching { repository.loadQueue() }
+                    .onFailure { Log.e(TAG, "Restoring persisted queue failed", it) }
+                    .getOrNull()
+                if (persisted != null && persisted.tracks.isNotEmpty() &&
+                    queueManager.queue.isEmpty()
+                ) {
+                    restored = true
+                    queueManager.restore(
+                        tracks = persisted.tracks,
+                        originalTracks = persisted.originalTracks,
+                        currentIndex = persisted.currentIndex,
+                        shuffle = persisted.shuffle,
+                        repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
+                            .getOrDefault(RepeatMode.OFF),
+                        suspended = persisted.suspended,
+                    )
+                    queueManager.setSmartShuffle(persisted.smartShuffle)
+                    val wantPlay = pendingPlayIntent ||
+                        (after == null &&
+                            ControlBus.settings.value.sanitized().resumeOnStart)
+                    loadQueueIntoPlayer(
+                        startIndex = persisted.currentIndex,
+                        startPositionMs = persisted.positionMs,
+                        playWhenReady = wantPlay,
+                    )
+                }
+            } finally {
+                pendingPlayIntent = false
+                val pending = pendingRestoreAction
+                pendingRestoreAction = null
+                if (isActive) {
+                    // Arrival order: the action that started the restore,
+                    // then anything queued while it ran. Skipped when the
+                    // service is being destroyed (job cancelled).
+                    runCatching { after?.invoke() }
+                        .onFailure { Log.e(TAG, "Post-restore action failed", it) }
+                    runCatching { pending?.invoke() }
+                        .onFailure { Log.e(TAG, "Queued restore action failed", it) }
+                }
+            }
         }
     }
 
@@ -954,8 +1476,86 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun persistQueue() {
+    /**
+     * Full queue persist (structural change): rewrites queue items + meta.
+     * Serial and conflated — a newer persist cancels the queued previous
+     * one, so bursts never write stale snapshots out of order. Never clears
+     * the persisted queue just because the in-memory manager is momentarily
+     * empty while the player still holds items (session-set queues sync
+     * through [syncQueueFromMediaItems] first; this is the safety net).
+     */
+    /**
+     * Serial conflated persist: a full save supersedes anything queued; a
+     * meta save conflates with a queued meta save but must never cancel a
+     * queued full save (the items would never land) — it chains after it.
+     */
+    private fun launchPersist(isFull: Boolean, block: suspend () -> Unit) {
+        val previous = persistJob
+        val cancelPrevious = isFull || !persistJobIsFull
+        if (cancelPrevious) previous?.cancel()
+        persistJobIsFull = isFull
+        persistJob = scope.launch {
+            if (!cancelPrevious) previous?.join()
+            block()
+        }
+    }
+
+    private fun persistQueue(positionOverrideMs: Long? = null) {
         if (!::player.isInitialized) return
+        if (queueManager.isEmpty && player.mediaItemCount > 0) {
+            Log.w(TAG, "Skipping persist: empty manager, player has items")
+            return
+        }
+        val tracks = queueManager.queue
+        val original = queueManager.originalQueue
+        val index = queueManager.currentIndex
+        val position = (positionOverrideMs ?: player.currentPosition)
+            .coerceAtLeast(0L)
+        val shuffle = queueManager.shuffle
+        val repeat = queueManager.repeat.name
+        val smartShuffle = queueManager.smartShuffle
+        val suspended = queueManager.suspended
+        launchPersist(isFull = true) {
+            runCatching {
+                repository.saveQueue(
+                    tracks, original, index, position, shuffle, repeat,
+                    smartShuffle, suspended,
+                )
+            }.onFailure { Log.e(TAG, "Persisting queue failed", it) }
+        }
+    }
+
+    /**
+     * Meta-only persist (ticker/seek/pause): one row update. Falls back to
+     * a full save when no queue row exists yet.
+     */
+    private fun persistQueueMeta() {
+        if (!::player.isInitialized || queueManager.isEmpty) return
+        val index = queueManager.currentIndex
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val shuffle = queueManager.shuffle
+        val repeat = queueManager.repeat.name
+        val smartShuffle = queueManager.smartShuffle
+        launchPersist(isFull = false) {
+            val updated = runCatching {
+                repository.updateQueueMeta(
+                    index, position, shuffle, repeat, smartShuffle,
+                )
+            }.onFailure { Log.e(TAG, "Persisting queue meta failed", it) }
+                .getOrDefault(false)
+            if (!updated) persistQueue()
+        }
+    }
+
+    /**
+     * Synchronous-ish persist for onDestroy/idle-close, where the service
+     * scope is about to die: bounded runBlocking on the caller thread.
+     * Room work itself runs on its own executor; the timeout keeps a stuck
+     * database from hanging teardown.
+     */
+    private fun persistQueueBlocking() {
+        if (!::player.isInitialized || queueManager.isEmpty) return
+        persistJob?.cancel()
         val tracks = queueManager.queue
         val original = queueManager.originalQueue
         val index = queueManager.currentIndex
@@ -963,20 +1563,32 @@ class PlaybackService : MediaLibraryService() {
         val shuffle = queueManager.shuffle
         val repeat = queueManager.repeat.name
         val smartShuffle = queueManager.smartShuffle
-        scope.launch {
-            runCatching {
-                repository.saveQueue(tracks, original, index, position, shuffle, repeat, smartShuffle)
-            }.onFailure { Log.e(TAG, "Persisting queue failed", it) }
-        }
+        val suspended = queueManager.suspended
+        runCatching {
+            runBlocking {
+                withTimeoutOrNull(PERSIST_BLOCKING_TIMEOUT_MS) {
+                    repository.saveQueue(
+                        tracks, original, index, position, shuffle, repeat,
+                        smartShuffle, suspended,
+                    )
+                }
+            }
+        }.onFailure { Log.e(TAG, "Blocking queue persist failed", it) }
     }
 
     /** Applies the whole DSP state live: chains, speed/pitch, crossfade, bit-perfect. */
     private fun applyDsp(raw: DspSettings) {
         val settings = raw.sanitized()
+        val previousBitPerfect = bitPerfectState
         bitPerfectState = outputMonitor.applyBitPerfect(settings.bitPerfect)
         val bypassed = bitPerfectState == BitPerfectState.ACTIVE
         mainChain.apply(settings, bypassed)
-        helperChain.apply(settings, bypassed)
+        // The helper chain is rebuilt only while it is actually audible
+        // (levelling/fading); otherwise onHelperStart syncs it once per
+        // crossfade instead of doubling every slider tick's coefficient math.
+        if (crossfader?.helperPlayer?.isPlaying == true) {
+            helperChain.apply(settings, bypassed)
+        }
         if (::player.isInitialized) {
             player.playbackParameters = if (bypassed) {
                 PlaybackParameters.DEFAULT
@@ -985,13 +1597,20 @@ class PlaybackService : MediaLibraryService() {
             }
             // Bit-perfect has room for one stream: crossfade stands down.
             crossfader?.fadeMs = if (bypassed) 0L else settings.crossfadeMs
-            publishOutput()
+            publishOutput(force = bitPerfectState != previousBitPerfect)
         }
         applyReplayGain()
     }
 
-    private fun publishOutput() {
+    private var lastOutputAtMs: Long = 0L
+
+    private fun publishOutput(force: Boolean = false) {
         if (!::player.isInitialized) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        // report() queries AudioManager devices; slider ticks and the
+        // ticker must not turn that into main-thread binder churn.
+        if (!force && now - lastOutputAtMs < 1_000L) return
+        lastOutputAtMs = now
         DspBus.output.value = outputMonitor.report(player, bitPerfectState)
     }
 
@@ -1019,7 +1638,9 @@ class PlaybackService : MediaLibraryService() {
         if (!::player.isInitialized) return
         // Keep QueueManager's index in sync with the player's.
         val playerIndex = player.currentMediaItemIndex
-        if (playerIndex in queueManager.queue.indices &&
+        // While trimmed the player index is always 0; the queue index is
+        // QueueManager's alone and must not be overwritten from the player.
+        if (!playerTrimmed && playerIndex in queueManager.queue.indices &&
             playerIndex != queueManager.currentIndex
         ) {
             queueManager.seekToIndex(playerIndex)
@@ -1028,13 +1649,17 @@ class PlaybackService : MediaLibraryService() {
             queue = queueManager.queue,
             currentIndex = queueManager.currentIndex,
             isPlaying = player.isPlaying,
+            playWhenReady = player.playWhenReady,
+            isBuffering = player.playbackState == Player.STATE_BUFFERING,
             positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.takeIf { it > 0 }
                 ?: queueManager.current?.durationMs ?: 0L,
             shuffle = queueManager.shuffle,
             repeat = queueManager.repeat,
             smartShuffle = queueManager.smartShuffle,
-            sleepTimerEndsAtMs = sleepEndsAtMs,
+            sleepTimerEndsAtMs = sleepState?.endsAtMs,
+            sleepTimer = sleepState,
+            queueSuspended = queueManager.suspended,
             abRepeatStartMs = abRepeatStartMs,
             abRepeatEndMs = abRepeatEndMs,
             errorMessage = error,
@@ -1052,25 +1677,98 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun notifySurfaces(state: PlaybackState) {
         val track = state.currentTrack
-        val signature = "${track?.id}|${state.isPlaying}|${track?.title}|${track?.artistDisplay}"
+        notifySurfaces(
+            title = track?.title.orEmpty(),
+            artist = track?.artistDisplay.orEmpty(),
+            artworkUri = track?.artworkUri,
+            playing = state.isPlaying,
+            hasTrack = track != null,
+            streamTitle = state.streamTitle,
+        )
+    }
+
+    private fun notifySurfaces(
+        title: String,
+        artist: String,
+        artworkUri: String?,
+        playing: Boolean,
+        hasTrack: Boolean,
+        streamTitle: String?,
+    ) {
+        // A live stream title replaces the station name on surfaces.
+        val shownTitle = streamTitle?.takeIf { it.isNotBlank() } ?: title
+        val signature = "$shownTitle|$playing|$artist|$artworkUri|$hasTrack"
         if (signature == lastWidgetSignature) return
         lastWidgetSignature = signature
         runCatching {
             sendBroadcast(
                 Intent(ACTION_SURFACE_UPDATE).setPackage(packageName).apply {
-                    putExtra(EXTRA_TITLE, track?.title.orEmpty())
-                    putExtra(EXTRA_ARTIST, track?.artistDisplay.orEmpty())
-                    putExtra(EXTRA_ARTWORK, track?.artworkUri)
-                    putExtra(EXTRA_PLAYING, state.isPlaying)
-                    putExtra(EXTRA_HAS_TRACK, track != null)
+                    putExtra(EXTRA_TITLE, shownTitle)
+                    putExtra(EXTRA_ARTIST, artist)
+                    putExtra(EXTRA_ARTWORK, artworkUri)
+                    putExtra(EXTRA_PLAYING, playing)
+                    putExtra(EXTRA_HAS_TRACK, hasTrack)
+                    putExtra(EXTRA_STREAM_TITLE, streamTitle)
                 },
             )
         }.onFailure { Log.e(TAG, "Surface update broadcast failed", it) }
     }
 
+    /** Final playing=false surface update before the service goes away. */
+    private fun broadcastFinalSurfaceState() {
+        val track = queueManager.current
+        lastWidgetSignature = ""
+        notifySurfaces(
+            title = track?.title.orEmpty(),
+            artist = track?.artistDisplay.orEmpty(),
+            artworkUri = track?.artworkUri,
+            playing = false,
+            hasTrack = track != null,
+            streamTitle = null,
+        )
+    }
+
+    /**
+     * Skip past a track that failed to play. Returns true when a skip was
+     * issued (error not published); the counter resets on STATE_READY.
+     */
+    private fun tryAutoSkipAfterError(): Boolean {
+        val queue = queueManager.queue
+        if (queue.isEmpty()) return false
+        val current = player.currentMediaItemIndex
+            .takeIf { it in queue.indices } ?: queueManager.currentIndex
+        val nextIndex = when {
+            current in 0 until queue.lastIndex -> current + 1
+            queueManager.repeat == RepeatMode.ALL && queue.size > 1 -> 0
+            else -> return false
+        }
+        if (!PlaybackErrorPolicy.shouldAutoSkip(
+                consecutiveSkips = consecutiveErrorSkips,
+                queueSize = queue.size,
+                hasNext = nextIndex != current,
+            )
+        ) {
+            return false
+        }
+        consecutiveErrorSkips++
+        val wantPlay = player.playWhenReady
+        Log.w(
+            TAG,
+            "Skipping unplayable track at $current " +
+                "(skip $consecutiveErrorSkips)",
+        )
+        player.seekTo(nextIndex, 0L)
+        player.prepare()
+        player.playWhenReady = wantPlay
+        publishState(error = null)
+        return true
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                // The idle ticker polls slowly; do not count the gap.
+                lastTickAtMs = System.currentTimeMillis()
                 // Covers session/headset play that bypasses play() above;
                 // play() already cleared pausedAtMs when it applied the jump.
                 applyJumpBackIfNeeded()
@@ -1084,7 +1782,7 @@ class PlaybackService : MediaLibraryService() {
             if (!isPlaying) {
                 flushItemStats(completed = false)
                 saveAutoBookmark()
-                persistQueue()
+                persistQueueMeta()
             }
             refreshIdleCloseTimer()
         }
@@ -1102,6 +1800,21 @@ class PlaybackService : MediaLibraryService() {
             flushItemStats(
                 completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
             )
+            // W7 sleep timer: a natural advance consumes one allowed track.
+            val sleep = sleepState
+            if (sleep != null &&
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            ) {
+                sleepState = SleepTimerLogic.onTrackAdvanced(
+                    sleep,
+                    queueSize = queueManager.queue.size,
+                    currentIndex = player.currentMediaItemIndex,
+                )
+                if (sleepState?.stopAtCurrentTrackEnd == true) {
+                    crossfader?.stop()
+                    refreshPlayerTrim()
+                }
+            }
             resetItemStats()
             applyReplayGain()
             val seedPeak = queueManager.queue
@@ -1109,20 +1822,37 @@ class PlaybackService : MediaLibraryService() {
                 ?.let { it.replayGainTrackPeak ?: it.replayGainAlbumPeak }
             mainChain.dynamics.onTrackChanged(seedPeak)
             helperChain.dynamics.onTrackChanged(seedPeak)
-            publishOutput()
+            publishOutput(force = true)
+            updateWakeMode()
             publishState()
-            persistQueue()
+            persistQueueMeta()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 reconnectAttempt = 0
                 reconnecting = false
+                consecutiveErrorSkips = 0
                 publishState(error = null)
+                if (player.playWhenReady) maybeArmSleepTimerFromSettings()
+            }
+            if (playbackState == Player.STATE_BUFFERING ||
+                playbackState == Player.STATE_IDLE
+            ) {
+                publishState()
             }
             if (playbackState == Player.STATE_ENDED) {
                 flushItemStats(completed = true)
-                persistQueue()
+                // W7: stopping at this track's end was the timer's job; it
+                // is done now. A suspended queue stays suspended.
+                if (sleepState?.stopAtCurrentTrackEnd == true) {
+                    sleepState = null
+                    sleepJob?.cancel()
+                    sleepJob = null
+                    refreshPlayerTrim()
+                }
+                persistQueueMeta()
+                publishState()
                 refreshIdleCloseTimer()
             }
         }
@@ -1131,7 +1861,9 @@ class PlaybackService : MediaLibraryService() {
             for (i in 0 until metadata.length()) {
                 val entry = metadata.get(i)
                 if (entry is IcyInfo) {
-                    val title = entry.title?.trim()?.takeIf { it.isNotEmpty() }
+                    // Stream-controlled text: cap it before it reaches
+                    // state, the widget broadcast and the notification.
+                    val title = entry.title?.trim()?.take(512)?.takeIf { it.isNotEmpty() }
                     if (title != streamTitle) {
                         streamTitle = title
                         publishState()
@@ -1145,13 +1877,7 @@ class PlaybackService : MediaLibraryService() {
             // bounded exponential backoff; local file errors do not.
             val track = queueManager.current
             val settings = StreamBus.settings.value.sanitized()
-            val isStream = track != null && (
-                track.source == io.github.asterlywin.navora.core.model.TrackSource.RADIO ||
-                    track.source == io.github.asterlywin.navora.core.model.TrackSource.NETWORK ||
-                    track.uri.startsWith("http://") ||
-                    track.uri.startsWith("https://") ||
-                    track.uri.startsWith("navora-net://")
-                )
+            val isStream = track != null && isNetworkTrack(track)
             val delayMs = if (isStream && settings.reconnect && player.playWhenReady) {
                 ReconnectPolicy.delayForAttempt(
                     reconnectAttempt + 1,
@@ -1162,6 +1888,11 @@ class PlaybackService : MediaLibraryService() {
             }
             if (delayMs == null) {
                 reconnecting = false
+                // Local file error: skip to the next item instead of
+                // stopping the queue, bounded so an all-corrupt queue
+                // cannot spin. The error surfaces only when there is no
+                // playable next within the skip budget.
+                if (!isStream && tryAutoSkipAfterError()) return
                 publishState(error = error.errorCodeName)
                 return
             }
@@ -1189,6 +1920,7 @@ class PlaybackService : MediaLibraryService() {
         MediaItem.Builder()
             .setMediaId(id.toString())
             .setUri(Uri.parse(uri))
+            .apply { mimeType?.let { setMimeType(it) } }
             .apply {
                 // CUE track: play only its segment of the album file.
                 if (cueStartMs > 0 || cueEndMs > cueStartMs) {
@@ -1234,19 +1966,33 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    private var snapshotCache: Triple<
+        List<Track>,
+        List<io.github.asterlywin.navora.core.model.Playlist>,
+        Map<Long, List<Track>>,
+        >? = null
+    private var snapshotCacheAtMs: Long = 0L
+
     private suspend fun librarySnapshot(): Triple<
         List<Track>,
         List<io.github.asterlywin.navora.core.model.Playlist>,
         Map<Long, List<Track>>,
         > {
-        val tracks = runCatching { repository.allTracksOnce() }.getOrDefault(emptyList())
-        val realPlaylists = runCatching { repository.playlistsOnce() }
-            .getOrDefault(emptyList())
-        val playlistTracks = realPlaylists.associate { playlist ->
-            playlist.id to runCatching { repository.playlistTracksOnce(playlist.id) }
-                .getOrDefault(emptyList())
+        // Three queries total, however many playlists exist (was
+        // 2 + 2-per-playlist on every Auto browse/item call). A short TTL
+        // cache absorbs the root -> children -> item burst Android Auto
+        // fires per screen, which remapped the whole library each time.
+        val now = android.os.SystemClock.elapsedRealtime()
+        snapshotCache?.let { cached ->
+            if (now - snapshotCacheAtMs < SNAPSHOT_TTL_MS) return cached
         }
-        return Triple(tracks, realPlaylists, playlistTracks)
+        val fresh = withContext(Dispatchers.IO) {
+            runCatching { repository.libraryWithPlaylistsOnce() }
+                .getOrDefault(Triple(emptyList(), emptyList(), emptyMap()))
+        }
+        snapshotCache = fresh
+        snapshotCacheAtMs = now
+        return fresh
     }
 
     private fun <T> future(block: suspend () -> T): ListenableFuture<T> {
@@ -1290,6 +2036,77 @@ class PlaybackService : MediaLibraryService() {
             )
         track?.let { builder.setUri(Uri.parse(it.uri)) }
         return builder.build()
+    }
+
+    /**
+     * Map session media items back to tracks: by mediaId (plain id from our
+     * own items, "track:<id>" from Auto browse) against the repository, the
+     * persisted queue and the live queue; unknown items become a minimal
+     * track built from their metadata/uri instead of being dropped.
+     */
+    private suspend fun resolveTracks(items: List<MediaItem>): List<Track> {
+        if (items.isEmpty()) return emptyList()
+        fun idOf(item: MediaItem): Long? =
+            item.mediaId.toLongOrNull() ?: AutoBrowse.trackIdOf(item.mediaId)
+        val ids = items.mapNotNull { idOf(it) }
+        val fromRepository = runCatching { repository.tracksByIds(ids) }
+            .getOrDefault(emptyMap())
+        val fromLive = queueManager.queue.associateBy { it.id }
+        // The persisted queue is a full DB read; only pay it when an id is
+        // in neither the library nor the live queue.
+        val fromPersisted = if (ids.any { it !in fromRepository && it !in fromLive }) {
+            runCatching { repository.loadQueue() }.getOrNull()
+                ?.tracks?.associateBy { it.id }.orEmpty()
+        } else {
+            emptyMap()
+        }
+        return items.mapNotNull { item ->
+            val id = idOf(item)
+            val known = id?.let {
+                fromRepository[it] ?: fromPersisted[it] ?: fromLive[it]
+            }
+            if (known != null) return@mapNotNull known
+            val uri = item.localConfiguration?.uri?.toString()
+                ?: return@mapNotNull null
+            val metadata = item.mediaMetadata
+            Track(
+                // Stable negative id for unknown items: never collides with
+                // a library id, same uri maps to the same placeholder.
+                id = id ?: -(uri.hashCode().toLong() and 0x7fff_ffffL) - 1L,
+                title = metadata.title?.toString()?.takeIf { it.isNotBlank() }
+                    ?: uri.substringAfterLast('/').substringBefore('?')
+                        .ifBlank { uri },
+                artist = metadata.artist?.toString().orEmpty(),
+                album = metadata.albumTitle?.toString().orEmpty(),
+                albumArtist = metadata.albumArtist?.toString()
+                    ?: metadata.artist?.toString().orEmpty(),
+                uri = uri,
+                artworkUri = metadata.artworkUri?.toString(),
+                mimeType = item.localConfiguration?.mimeType,
+            )
+        }
+    }
+
+    /**
+     * Session-set queues (Auto, resumption, external controllers) must land
+     * in QueueManager BEFORE anything persists, or the next persist would
+     * write the stale/empty manager over the real queue.
+     */
+    private suspend fun syncQueueFromMediaItems(
+        items: List<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+    ): List<Track> {
+        val tracks = resolveTracks(items)
+        if (tracks.isEmpty()) return tracks
+        val repeat = queueManager.repeat
+        queueManager.setQueue(
+            tracks,
+            startIndex.coerceIn(0, tracks.lastIndex),
+        )
+        queueManager.repeat = repeat
+        persistQueue(positionOverrideMs = startPositionMs)
+        return tracks
     }
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
@@ -1405,13 +2222,17 @@ class PlaybackService : MediaLibraryService() {
             params: MediaLibraryService.LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
             val (tracks, playlists, playlistTracks) = librarySnapshot()
-            val children = AutoBrowse.children(
-                parentId, tracks, playlists, playlistTracks, autoTitles(),
-                autoVisibility(),
-            )
-            val paged = children.drop(page.coerceAtLeast(0) * pageSize.coerceAtLeast(1))
-                .take(pageSize.coerceAtLeast(1))
-            LibraryResult.ofItemList(paged.map { it.toMediaItem() }, params)
+            // Grouping/sorting the whole library is CPU work: off Main,
+            // and windowed before nodes are built.
+            val children = withContext(Dispatchers.Default) {
+                AutoBrowse.children(
+                    parentId, tracks, playlists, playlistTracks, autoTitles(),
+                    autoVisibility(),
+                    offset = page.coerceAtLeast(0) * pageSize.coerceAtLeast(1),
+                    limit = pageSize.coerceAtLeast(1),
+                )
+            }
+            LibraryResult.ofItemList(children.map { it.toMediaItem() }, params)
         }
 
         override fun onGetItem(
@@ -1420,10 +2241,12 @@ class PlaybackService : MediaLibraryService() {
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = future {
             val (tracks, playlists, playlistTracks) = librarySnapshot()
-            val node = AutoBrowse.item(
-                mediaId, tracks, playlists, playlistTracks, autoTitles(),
-                autoVisibility(),
-            )
+            val node = withContext(Dispatchers.Default) {
+                AutoBrowse.item(
+                    mediaId, tracks, playlists, playlistTracks, autoTitles(),
+                    autoVisibility(),
+                )
+            }
             if (node == null) {
                 LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
             } else {
@@ -1454,7 +2277,9 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
             val tracks = runCatching { repository.allTracksOnce() }
                 .getOrDefault(emptyList())
-            val results = AutoBrowse.search(query.ifBlank { lastSearchQuery }, tracks)
+            val results = withContext(Dispatchers.Default) {
+                AutoBrowse.search(query.ifBlank { lastSearchQuery }, tracks)
+            }
             val paged = results.drop(page.coerceAtLeast(0) * pageSize.coerceAtLeast(1))
                 .take(pageSize.coerceAtLeast(1))
             LibraryResult.ofItemList(paged.map { it.toMediaItem() }, params)
@@ -1476,18 +2301,44 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> = future {
             val (tracks, playlists, playlistTracks) = librarySnapshot()
-            mediaItems.flatMap { item ->
+            val expandedItems = mediaItems.flatMap { item ->
                 val expanded = AutoBrowse.expandForPlayback(
                     item.mediaId, tracks, playlists, playlistTracks, autoTitles(),
                     autoVisibility(),
                 )
                 expanded?.first?.map { it.toMediaItem() }
-                    ?: listOfNotNull(
-                        AutoBrowse.trackIdOf(item.mediaId)
-                            ?.let { id -> tracks.firstOrNull { it.id == id } }
-                            ?.toMediaItem(),
-                    )
+                    ?: listOf(item)
             }
+            val added = resolveTracks(expandedItems)
+            if (added.isNotEmpty()) {
+                // Sync manager (appending to whatever the player already
+                // holds) before persisting, preserving shuffle/repeat.
+                val base = if (queueManager.queue.isNotEmpty()) {
+                    queueManager.queue
+                } else if (player.mediaItemCount > 0) {
+                    resolveTracks(
+                        (0 until player.mediaItemCount)
+                            .map { player.getMediaItemAt(it) },
+                    )
+                } else {
+                    emptyList()
+                }
+                val originalBase = if (queueManager.originalQueue.isNotEmpty()) {
+                    queueManager.originalQueue
+                } else {
+                    base
+                }
+                queueManager.restore(
+                    tracks = base + added,
+                    originalTracks = originalBase + added,
+                    currentIndex = queueManager.currentIndex
+                        .coerceIn(0, (base + added).lastIndex),
+                    shuffle = queueManager.shuffle,
+                    repeat = queueManager.repeat,
+                )
+                persistQueue()
+            }
+            added.map { it.toMediaItem() }
         }
 
         override fun onPlaybackResumption(
@@ -1499,6 +2350,18 @@ class PlaybackService : MediaLibraryService() {
             if (persisted == null || persisted.tracks.isEmpty()) {
                 throw UnsupportedOperationException("No queue to resume")
             }
+            // Sync the manager with what the session is about to play, so a
+            // later persist cannot clear/replace the resumed queue.
+            restored = true
+            queueManager.restore(
+                tracks = persisted.tracks,
+                originalTracks = persisted.originalTracks,
+                currentIndex = persisted.currentIndex,
+                shuffle = persisted.shuffle,
+                repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
+                    .getOrDefault(RepeatMode.OFF),
+            )
+            queueManager.setSmartShuffle(persisted.smartShuffle)
             MediaSession.MediaItemsWithStartPosition(
                 persisted.tracks.map { it.toMediaItem() },
                 persisted.currentIndex.coerceIn(0, persisted.tracks.lastIndex),
@@ -1521,8 +2384,12 @@ class PlaybackService : MediaLibraryService() {
                     first.mediaId, tracks, playlists, playlistTracks, autoTitles(),
                     autoVisibility(),
                 )?.let { (queue, start) ->
-                    // Keep our queue manager in sync with what Auto plays.
+                    // Keep our queue manager in sync with what Auto plays,
+                    // and persist that queue (not the stale previous one).
+                    val repeat = queueManager.repeat
                     queueManager.setQueue(queue, start)
+                    queueManager.repeat = repeat
+                    persistQueue(positionOverrideMs = startPositionMs)
                     return MediaSession.MediaItemsWithStartPosition(
                         queue.map { it.toMediaItem() },
                         start,
@@ -1530,17 +2397,13 @@ class PlaybackService : MediaLibraryService() {
                     )
                 }
             }
-            val resolved = mediaItems.mapNotNull { item ->
-                AutoBrowse.trackIdOf(item.mediaId)
-                    ?.let { id -> tracks.firstOrNull { it.id == id } }
-                    ?: tracks.firstOrNull { it.uri == item.localConfiguration?.uri?.toString() }
-            }
-            if (resolved.isNotEmpty()) {
-                queueManager.setQueue(
-                    resolved,
-                    startIndex.coerceIn(0, resolved.lastIndex),
-                )
-            }
+            // Explicit queue: sync manager from the items (unknown items
+            // become minimal tracks, never silently dropped) before persist.
+            val resolved = syncQueueFromMediaItems(
+                mediaItems,
+                startIndex,
+                startPositionMs.coerceAtLeast(0L),
+            )
             return MediaSession.MediaItemsWithStartPosition(
                 resolved.map { it.toMediaItem() },
                 startIndex.coerceIn(0, maxOf(0, resolved.lastIndex)),
@@ -1563,6 +2426,19 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_ARTWORK = "artwork"
         const val EXTRA_PLAYING = "playing"
         const val EXTRA_HAS_TRACK = "has_track"
+        const val EXTRA_STREAM_TITLE = "stream_title"
+
+        /** Widget/Tile command start: action + [EXTRA_COMMAND] name. */
+        const val ACTION_COMMAND =
+            "io.github.asterlywin.navora.action.COMMAND"
+        const val EXTRA_COMMAND = "command"
+
+        private const val COMMAND_CHANNEL_ID = "navora_playback_command"
+        private const val COMMAND_NOTIFICATION_ID = 0x4E56
+        private const val OWN_FOREGROUND_TIMEOUT_MS = 10_000L
+        private const val PERSIST_BLOCKING_TIMEOUT_MS = 2_000L
+        private const val DSP_COALESCE_MS = 50L
+        private const val SNAPSHOT_TTL_MS = 2_000L
 
         /** Custom session command prefix: prefix + ControlCommand name. */
         const val COMMAND_PREFIX = "io.github.asterlywin.navora.command."

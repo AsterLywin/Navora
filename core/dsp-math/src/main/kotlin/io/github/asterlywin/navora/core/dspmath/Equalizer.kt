@@ -40,7 +40,8 @@ data class EqualizerSettings(
 
     /** Whether it changes the sound at all. */
     val isAudible: Boolean
-        get() = enabled && (gainsDb.any { it != 0f } || preampDb != 0f)
+        get() = enabled && (gainsDb.any { it.isFinite() && it != 0f } ||
+            (preampDb.isFinite() && preampDb != 0f))
 
     fun withPreset(preset: EqualizerPreset): EqualizerSettings =
         if (preset == EqualizerPreset.CUSTOM || preset == EqualizerPreset.USER) {
@@ -154,6 +155,40 @@ data class UserEqPreset(
                 .take(MAX_NAME_LENGTH)
                 .takeIf { it.isNotEmpty() }
     }
+}
+
+/**
+ * W7 preset-manager list operations (audit §3-11): pure, so rename/delete
+ * rules are unit-tested. Names are unique case-insensitively; a rename that
+ * collides or is blank is refused (null), never silently merged.
+ */
+object UserPresetManager {
+
+    fun create(
+        presets: List<UserEqPreset>,
+        preset: UserEqPreset,
+    ): List<UserEqPreset> =
+        (presets.filterNot { it.name.equals(preset.name, ignoreCase = true) } + preset)
+            .takeLast(UserEqPreset.MAX_PRESETS)
+
+    fun rename(
+        presets: List<UserEqPreset>,
+        oldName: String,
+        rawNewName: String,
+    ): List<UserEqPreset>? {
+        val newName = UserEqPreset.sanitizeName(rawNewName) ?: return null
+        if (presets.none { it.name == oldName }) return null
+        if (presets.any {
+                it.name != oldName && it.name.equals(newName, ignoreCase = true)
+            }
+        ) {
+            return null
+        }
+        return presets.map { if (it.name == oldName) it.copy(name = newName) else it }
+    }
+
+    fun delete(presets: List<UserEqPreset>, name: String): List<UserEqPreset> =
+        presets.filterNot { it.name == name }
 }
 
 enum class EqualizerPreset(val gainsDb: List<Float>) {

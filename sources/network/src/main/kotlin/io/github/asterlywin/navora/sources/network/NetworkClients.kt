@@ -61,12 +61,19 @@ interface NetworkClient {
         val queue = ArrayDeque<Pair<String, Int>>()
         queue.add(path to 0)
         val visited = mutableSetOf<String>()
-        while (queue.isNotEmpty() && out.size < maxFiles) {
+        // Directory/entry caps too: maxFiles alone let a server with
+        // endless empty folders keep the walk (and visited set) growing
+        // forever without ever producing an audio file.
+        var scannedEntries = 0
+        while (queue.isNotEmpty() && out.size < maxFiles &&
+            visited.size < MAX_WALK_DIRS && scannedEntries < MAX_WALK_ENTRIES
+        ) {
             val (dir, depth) = queue.removeFirst()
             if (!visited.add(dir)) continue
             val entries = list(dir).getOrElse { error ->
                 return if (out.isEmpty()) Result.failure(error) else Result.success(out)
             }
+            scannedEntries += entries.size
             for (entry in entries) {
                 when {
                     entry.isDirectory && depth < maxDepth -> queue.add(entry.path to depth + 1)
@@ -78,6 +85,12 @@ interface NetworkClient {
         return Result.success(out)
     }
 }
+
+private const val MAX_WALK_DIRS = 5_000
+private const val MAX_WALK_ENTRIES = 200_000
+
+/** Shared pool/dispatcher for every WebDAV/radio client (see WebDavClient). */
+internal val sharedHttp = OkHttpClient()
 
 fun networkClient(
     config: NetworkSourceConfig,
@@ -150,11 +163,21 @@ class WebDavClient(
         userAgent.filter { it >= ' ' && it != '\u007F' }.trim().take(256)
             .ifBlank { "Navora" }
 
-    private val http = OkHttpClient.Builder()
+    // Derived from a shared base: a fresh OkHttpClient per openStream/list
+    // throws away the connection pool and spawns dispatcher threads, so
+    // every seek/reconnect paid a new TLS handshake.
+    private val http = sharedHttp.newBuilder()
         .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .build()
+
+    // Listings get a whole-call deadline too: readTimeout alone lets a
+    // slow-drip server hold a listing open forever. Streams must NOT use
+    // this (callTimeout would kill long playback).
+    private val listingHttp = http.newBuilder()
+        .callTimeout(timeoutMs.toLong() * 2, TimeUnit.MILLISECONDS)
         .build()
 
     override suspend fun list(path: String): Result<List<NetworkEntry>> = networkCall {
@@ -194,8 +217,7 @@ class WebDavClient(
                     if (location.isNullOrBlank()) {
                         throw NetworkException(NetworkErrorKind.PROTOCOL, "Redirect without location")
                     }
-                    url = url.resolve(location)
-                        ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Bad redirect")
+                    url = resolveRedirect(url, location)
                     redirects++
                 }
                 response.code == 200 || response.code == 206 -> {
@@ -204,11 +226,24 @@ class WebDavClient(
                             response.close()
                             throw NetworkException(NetworkErrorKind.PROTOCOL, "Empty response")
                         }
+                    val contentRange = response.header("Content-Range")
                     val length = if (response.code == 206) {
-                        response.header("Content-Range")
-                            ?.substringAfter('/', "")?.toLongOrNull() ?: -1L
+                        contentRange?.substringAfter('/', "")?.toLongOrNull() ?: -1L
                     } else {
                         body.contentLength()
+                    }
+                    // A 206 whose range starts elsewhere than requested
+                    // cannot be corrected by skipping (the skip logic
+                    // assumes a byte-0 body), so refuse it outright.
+                    val rangeStart = contentRange
+                        ?.substringAfter("bytes ", "")?.substringBefore('-')
+                        ?.trim()?.toLongOrNull()
+                    if (offset > 0 && response.code == 206 && rangeStart != offset) {
+                        response.close()
+                        throw NetworkException(
+                            NetworkErrorKind.PROTOCOL,
+                            "Content-Range start mismatch",
+                        )
                     }
                     return OpenedStream(
                         body.byteStream(),
@@ -231,7 +266,7 @@ class WebDavClient(
         var current = build(url)
         while (true) {
             val response = try {
-                http.newCall(current).execute()
+                listingHttp.newCall(current).execute()
             } catch (e: Exception) {
                 throw mapNetworkError(e)
             }
@@ -245,8 +280,7 @@ class WebDavClient(
                             "Redirect without location",
                         )
                     }
-                    url = url.resolve(location)
-                        ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Bad redirect")
+                    url = resolveRedirect(url, location)
                     current = build(url)
                     redirects++
                 }
@@ -265,6 +299,16 @@ class WebDavClient(
                 }
             }
         }
+    }
+
+    /** Redirects may change host (auth is dropped) but never downgrade TLS. */
+    private fun resolveRedirect(from: HttpUrl, location: String): HttpUrl {
+        val target = from.resolve(location)
+            ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Bad redirect")
+        if (from.isHttps && !target.isHttps) {
+            throw NetworkException(NetworkErrorKind.TLS, "HTTPS downgrade redirect refused")
+        }
+        return target
     }
 
     private fun Request.Builder.applyAuth(url: HttpUrl): Request.Builder {
@@ -336,12 +380,15 @@ class WebDavClient(
                         if (inResponse) textTag = localName()
                 }
                 XmlPullParser.TEXT -> if (inResponse && textTag != null) {
-                    val text = parser.text?.trim()?.take(4096).orEmpty()
+                    // TEXT events may chunk (entities/CDATA): append, the
+                    // old assignment kept only the last chunk of a long href.
+                    val text = parser.text.orEmpty()
                     when (textTag) {
-                        "href" -> href = text
-                        "displayname" -> displayName = text
-                        "getcontentlength" -> contentLength = text.toLongOrNull() ?: 0L
-                        "getlastmodified" -> lastModified = parseHttpDate(text)
+                        "href" -> href = ((href ?: "") + text).take(4096)
+                        "displayname" -> displayName = ((displayName ?: "") + text).take(4096)
+                        "getcontentlength" ->
+                            contentLength = text.trim().toLongOrNull() ?: contentLength
+                        "getlastmodified" -> lastModified = parseHttpDate(text.trim())
                     }
                 }
                 XmlPullParser.END_TAG -> when (localName()) {
@@ -362,10 +409,7 @@ class WebDavClient(
             }
             event = parser.next()
         }
-        return entries.sortedWith(
-            compareByDescending<NetworkEntry> { it.isDirectory }
-                .thenBy { it.name.lowercase() },
-        )
+        return entries.sortedBy { (if (it.isDirectory) "0" else "1") + it.name.lowercase() }
     }
 
     private fun entryFrom(
@@ -383,9 +427,15 @@ class WebDavClient(
                 "UTF-8",
             )
         }.getOrNull() ?: return null
-        val name = displayName?.takeIf { it.isNotBlank() }
+        val name = displayName?.trim()?.takeIf { it.isNotBlank() }
             ?: decodedPath.trim('/').substringAfterLast('/')
-        if (name.isBlank() || name == "." || name == "..") return null
+        // A displayname carrying separators/traversal would escape the
+        // source base path when joined (OkHttp pops ".." segments).
+        if (name.isBlank() || name == "." || name == ".." ||
+            name.any { it == '/' || it == '\\' || it < ' ' }
+        ) {
+            return null
+        }
         return NetworkEntry(
             name = name.take(512),
             path = joinPath(relativePath, name),
@@ -403,9 +453,14 @@ class WebDavClient(
     private fun readCapped(input: InputStream, cap: Int): ByteArray {
         val buffer = ByteArray(32 * 1024)
         val out = java.io.ByteArrayOutputStream()
+        var zeroReads = 0
         while (true) {
             val read = input.read(buffer)
             if (read < 0) break
+            if (read == 0) {
+                if (++zeroReads > 100) break else continue
+            }
+            zeroReads = 0
             out.write(buffer, 0, read)
             if (out.size() > cap) {
                 throw NetworkException(NetworkErrorKind.PROTOCOL, "Listing too large")
@@ -438,9 +493,11 @@ suspend fun fetchRadioPlaylist(
         return Result.failure(NetworkException(NetworkErrorKind.INVALID, "Invalid URL"))
     }
     return networkCall {
-        val http = OkHttpClient.Builder()
-            .connectTimeout(timeoutMs.coerceIn(3_000, 60_000).toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs.coerceIn(3_000, 60_000).toLong(), TimeUnit.MILLISECONDS)
+        val timeout = timeoutMs.coerceIn(3_000, 60_000).toLong()
+        val http = sharedHttp.newBuilder()
+            .connectTimeout(timeout, TimeUnit.MILLISECONDS)
+            .readTimeout(timeout, TimeUnit.MILLISECONDS)
+            .callTimeout(timeout * 2, TimeUnit.MILLISECONDS)
             .build()
         val cleanUserAgent = userAgent.filter { it >= ' ' && it != '\u007F' }
             .trim().take(256).ifBlank { "Navora" }
@@ -456,9 +513,14 @@ suspend fun fetchRadioPlaylist(
             val bytes = response.body?.byteStream()?.use { input ->
                 val buffer = ByteArray(32 * 1024)
                 val out = java.io.ByteArrayOutputStream()
+                var zeroReads = 0
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
+                    if (read == 0) {
+                        if (++zeroReads > 100) break else continue
+                    }
+                    zeroReads = 0
                     out.write(buffer, 0, read)
                     if (out.size() > RadioPlaylist.MAX_BYTES) {
                         throw NetworkException(

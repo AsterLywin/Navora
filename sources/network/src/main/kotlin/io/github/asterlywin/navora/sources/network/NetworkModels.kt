@@ -29,12 +29,14 @@ data class NetworkSourceConfig(
     val useTls: Boolean = false,
 ) {
     fun sanitized(): NetworkSourceConfig = copy(
-        name = name.trim().take(80).ifBlank { host.trim() },
-        host = host.trim().removePrefix("http://").removePrefix("https://")
+        // Control characters are stripped everywhere: a CR/LF in the
+        // username breaks FTP command framing / HTTP auth headers.
+        name = name.filter { it >= ' ' || it == '\t' }.trim().take(80).ifBlank { host.trim() },
+        host = host.filter { it > ' ' }.removePrefix("http://").removePrefix("https://")
             .removePrefix("ftp://").removePrefix("smb://").trim('/').take(255),
         port = port.coerceIn(1, 65535),
-        username = username.trim().take(128),
-        basePath = basePath.trim().trim('/').take(512),
+        username = username.filter { it >= ' ' }.trim().take(128),
+        basePath = basePath.filter { it >= ' ' || it == '\t' }.trim().trim('/').take(512),
     )
 
     val isValid: Boolean
@@ -134,7 +136,14 @@ object NetworkUri {
         val segments = rest.substring(slash + 1).split('/')
             .map { decode(it) ?: return null }
         // Path traversal out of the source root is refused outright.
-        if (segments.any { it == ".." || it.contains('\\') || it.contains('\u0000') }) {
+        // A decoded segment containing '/' (%2F) is traversal in disguise:
+        // "a/../b" as one segment slipped past the ".." check and the
+        // clients' path joins split it back into real segments.
+        if (segments.any {
+                it == ".." || it.contains('/') || it.contains('\\') ||
+                    it.any { ch -> ch < ' ' }
+            }
+        ) {
             return null
         }
         val path = segments.filter { it.isNotEmpty() && it != "." }.joinToString("/")
@@ -193,7 +202,7 @@ object NetworkStoreCodec {
 
     fun decodeSources(raw: String?): List<NetworkSourceConfig> {
         if (raw.isNullOrBlank()) return emptyList()
-        return raw.split("\n").mapNotNull { line ->
+        return raw.lineSequence().take(MAX_SOURCES * 4).mapNotNull { line ->
             val parts = line.split("\t").map { decodeField(it) ?: return@mapNotNull null }
             if (parts.size != 8) return@mapNotNull null
             val kind = runCatching { NetworkKind.valueOf(parts[1]) }.getOrNull()
@@ -208,7 +217,7 @@ object NetworkStoreCodec {
                 basePath = parts[6],
                 useTls = parts[7].toBooleanStrictOrNull() ?: false,
             ).sanitized().takeIf { it.isValid }
-        }.distinctBy { it.id }.take(MAX_SOURCES)
+        }.toList().distinctBy { it.id }.take(MAX_SOURCES)
     }
 
     fun encodeStations(stations: List<RadioStation>): String =
@@ -218,11 +227,11 @@ object NetworkStoreCodec {
 
     fun decodeStations(raw: String?): List<RadioStation> {
         if (raw.isNullOrBlank()) return emptyList()
-        return raw.split("\n").mapNotNull { line ->
+        return raw.lineSequence().take(MAX_STATIONS * 4).mapNotNull { line ->
             val parts = line.split("\t").map { decodeField(it) ?: return@mapNotNull null }
             if (parts.size != 3) return@mapNotNull null
             RadioStation(parts[0], parts[1], parts[2]).sanitized().takeIf { it.isValid }
-        }.distinctBy { it.id }.take(MAX_STATIONS)
+        }.toList().distinctBy { it.id }.take(MAX_STATIONS)
     }
 
     const val MAX_SOURCES = 64
@@ -239,21 +248,25 @@ object NetworkStoreCodec {
         }
 
     private fun decodeField(raw: String): String? {
-        val bytes = mutableListOf<Byte>()
+        if (raw.length > 8_192) return null
+        val bytes = ByteArray(raw.length)
+        var count = 0
         var i = 0
         while (i < raw.length) {
             if (raw[i] == '%') {
                 if (i + 2 >= raw.length) return null
                 val value = raw.substring(i + 1, i + 3).toIntOrNull(16) ?: return null
-                bytes.add(value.toByte())
+                bytes[count++] = value.toByte()
                 i += 3
             } else {
                 if (raw[i].code > 0x7F) return null
-                bytes.add(raw[i].code.toByte())
+                bytes[count++] = raw[i].code.toByte()
                 i++
             }
         }
-        return runCatching { bytes.toByteArray().decodeToString() }.getOrNull()
+        return runCatching {
+            bytes.copyOf(count).decodeToString(throwOnInvalidSequence = true)
+        }.getOrNull()
     }
 }
 
@@ -324,9 +337,13 @@ object RadioPlaylist {
             val value = line.substring(eq + 1).trim()
             when {
                 key.startsWith("file") ->
-                    key.removePrefix("file").toIntOrNull()?.let { files[it] = value }
+                    key.removePrefix("file").toIntOrNull()
+                        ?.takeIf { it in 1..MAX_STATIONS * 4 }
+                        ?.let { files[it] = value }
                 key.startsWith("title") ->
-                    key.removePrefix("title").toIntOrNull()?.let { titles[it] = value }
+                    key.removePrefix("title").toIntOrNull()
+                        ?.takeIf { it in 1..MAX_STATIONS * 4 }
+                        ?.let { titles[it] = value }
             }
         }
         return files.entries

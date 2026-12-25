@@ -13,6 +13,11 @@ data class PlaybackState(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
+    /** User intent: true while playing OR buffering/reconnecting towards play.
+     *  Toggle decisions must use this, not [isPlaying] (false while buffering). */
+    val playWhenReady: Boolean = false,
+    /** True while the player is buffering (playWhenReady but not yet audible). */
+    val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffle: Boolean = false,
@@ -20,6 +25,10 @@ data class PlaybackState(
     /** Anti-repeat shuffle preference (applies when shuffle is on). */
     val smartShuffle: Boolean = true,
     val sleepTimerEndsAtMs: Long? = null,
+    /** W7: full sleep-timer state (event, remaining, waiting); null = off. */
+    val sleepTimer: SleepTimerState? = null,
+    /** W7: queue suspended (audit §3-8) — does not advance/consume. */
+    val queueSuspended: Boolean = false,
     /** A-B part repeat points (W3, AIMP partRepeat); null = not set. */
     val abRepeatStartMs: Long? = null,
     val abRepeatEndMs: Long? = null,
@@ -46,6 +55,23 @@ interface PlaybackController {
 
     /** Replace the queue and start at [startIndex]. */
     fun playQueue(tracks: List<Track>, startIndex: Int = 0, startPositionMs: Long = 0L)
+
+    /**
+     * Replace the queue, optionally shuffled from the start: the track at
+     * [startIndex] plays first, the rest is shuffled, and the original order
+     * is preserved so unshuffling restores it. Default delegates to the plain
+     * [playQueue] (shuffle ignored) so existing implementations keep working;
+     * the Android service overrides it. No defaults here: defaulted overloads
+     * would make plain `playQueue(tracks, index)` calls ambiguous.
+     */
+    fun playQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        startPositionMs: Long,
+        shuffle: Boolean,
+    ) {
+        playQueue(tracks, startIndex, startPositionMs)
+    }
 
     /** Insert after the current track (or start playing when the queue is empty). */
     fun playNext(track: Track)
@@ -84,6 +110,18 @@ interface PlaybackController {
 
     /** Sleep timer: pause after [minutes]; 0 cancels. */
     fun setSleepTimer(minutes: Int)
+
+    /** W7 sleep timer with a full event plan (audit §4-4); null cancels. */
+    fun setSleepTimerPlan(plan: SleepTimerPlan?) {
+        if (plan == null) {
+            setSleepTimer(0)
+        } else if (plan.event == SleepEvent.ELAPSED) {
+            setSleepTimer(plan.sanitized().minutes)
+        }
+    }
+
+    /** W7: suspend/resume the queue (audit §3-8). */
+    fun setQueueSuspended(suspended: Boolean) {}
 
     /** A-B part repeat cycle: set A at position -> set B -> clear (W3). */
     fun cycleAbRepeat() {}
@@ -143,6 +181,13 @@ data class ControlSettings(
     val autoBookmarkThresholdSeconds: Int = 0,
     /** Stop the service after this many paused minutes; 0 = never. */
     val autoCloseIdleMinutes: Int = 0,
+    /** Start playing the restored queue when the service (re)starts. Mirrored
+     *  from NavoraSettings.resumeOnStart by SettingsStore; default off here so
+     *  an unmirrored bus never autoplays. */
+    val resumeOnStart: Boolean = false,
+    /** Arm the sleep timer for this many minutes when playback first starts
+     *  after a restore; 0 = off. Mirrored from NavoraSettings.sleepTimerMinutes. */
+    val sleepTimerMinutes: Int = 0,
     val showLibraryInAuto: Boolean = true,
     val showFavoritesInAuto: Boolean = true,
     val showFoldersInAuto: Boolean = true,
@@ -151,6 +196,7 @@ data class ControlSettings(
         seekStepSeconds = seekStepSeconds.coerceIn(5, 60),
         autoBookmarkThresholdSeconds = autoBookmarkThresholdSeconds.coerceIn(0, 24 * 60 * 60),
         autoCloseIdleMinutes = autoCloseIdleMinutes.coerceIn(0, 24 * 60),
+        sleepTimerMinutes = sleepTimerMinutes.coerceIn(0, 24 * 60),
     )
 }
 
@@ -220,4 +266,27 @@ data class StreamSettings(
 
 object StreamBus {
     val settings = MutableStateFlow(StreamSettings())
+}
+
+/**
+ * Bounded auto-skip after a local (non-stream) playback error: a corrupt file
+ * must not stop the queue, but a queue where everything is corrupt must not
+ * spin forever. Pure so the bound is unit-tested; the service owns the
+ * consecutive-skip counter and resets it when playback reaches READY.
+ */
+object PlaybackErrorPolicy {
+    /** At most this many consecutive error skips, however large the queue. */
+    const val MAX_CONSECUTIVE_SKIPS = 10
+
+    fun maxConsecutiveSkips(queueSize: Int): Int =
+        minOf(queueSize.coerceAtLeast(0), MAX_CONSECUTIVE_SKIPS)
+
+    /**
+     * True when another skip is allowed: there is a next item to try and the
+     * consecutive-skip budget for this queue is not exhausted yet.
+     * [consecutiveSkips] is how many skips have already happened since the
+     * last successful READY.
+     */
+    fun shouldAutoSkip(consecutiveSkips: Int, queueSize: Int, hasNext: Boolean): Boolean =
+        hasNext && consecutiveSkips < maxConsecutiveSkips(queueSize)
 }

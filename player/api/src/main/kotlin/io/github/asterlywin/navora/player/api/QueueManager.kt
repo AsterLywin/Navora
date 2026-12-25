@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.player.api
 
 import io.github.asterlywin.navora.core.model.Track
+import java.util.PriorityQueue
 import kotlin.random.Random
 
 /**
@@ -23,16 +24,83 @@ class QueueManager(private val random: Random = Random.Default) {
         private set
     var repeat: RepeatMode = RepeatMode.OFF
 
+    /**
+     * W7 queue suspension (audit §3-8): while suspended the queue does not
+     * advance or get consumed — a natural track end stops instead of moving
+     * on, and "next" is blocked. Explicit picks (seekToIndex, previous, a
+     * fresh setQueue) still work; setQueue clears the suspension.
+     */
+    var suspended: Boolean = false
+        private set
+
+    fun setSuspended(value: Boolean) {
+        suspended = value
+    }
+
     val queue: List<Track> get() = order
     val originalQueue: List<Track> get() = original
     val current: Track? get() = order.getOrNull(currentIndex)
     val isEmpty: Boolean get() = order.isEmpty()
 
-    fun setQueue(tracks: List<Track>, startIndex: Int = 0) {
+    /**
+     * Duplicate tracks (same id twice in a queue) are distinct occurrences.
+     * [occurrenceOf] counts how many copies of the track at [index] sit
+     * before it; [indexOfOccurrence] finds that same copy in another list.
+     * Id-only first-match lookups would silently jump to the wrong copy.
+     */
+    private fun occurrenceOf(list: List<Track>, index: Int): Int {
+        if (index !in list.indices) return 0
+        val id = list[index].id
+        var seen = 0
+        for (i in 0 until index) if (list[i].id == id) seen++
+        return seen
+    }
+
+    private fun indexOfOccurrence(list: List<Track>, id: Long, occurrence: Int): Int {
+        var seen = 0
+        for (i in list.indices) {
+            if (list[i].id == id) {
+                if (seen == occurrence) return i
+                seen++
+            }
+        }
+        // The exact copy is gone (lists diverged); fall back to the last copy.
+        return list.indexOfLast { it.id == id }
+    }
+
+    /** Index of the current occurrence inside [original], or -1. */
+    private fun currentIndexInOriginal(): Int {
+        val track = current ?: return -1
+        return indexOfOccurrence(original, track.id, occurrenceOf(order, currentIndex))
+    }
+
+    /**
+     * Replace the queue. With [shuffle], the track at [startIndex] plays
+     * first and the rest is shuffled (smart-spread when enabled), while
+     * [originalQueue] keeps the given order so unshuffling restores it.
+     */
+    fun setQueue(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
         original = tracks
-        order = tracks
-        shuffle = false
-        currentIndex = if (tracks.isEmpty()) -1 else startIndex.coerceIn(0, tracks.lastIndex)
+        // A fresh queue is never suspended (W7), whatever the old one was.
+        suspended = false
+        if (tracks.isEmpty()) {
+            order = tracks
+            this.shuffle = false
+            currentIndex = -1
+            return
+        }
+        val start = startIndex.coerceIn(0, tracks.lastIndex)
+        this.shuffle = shuffle
+        if (shuffle && tracks.size > 1) {
+            val first = tracks[start]
+            val rest = tracks.filterIndexed { index, _ -> index != start }
+            val shuffled = if (smartShuffle) spread(rest, first) else rest.shuffled(random)
+            order = listOf(first) + shuffled
+            currentIndex = 0
+        } else {
+            order = tracks
+            currentIndex = start
+        }
     }
 
     /** Restore a persisted queue, including shuffle state and the pre-shuffle order. */
@@ -42,11 +110,13 @@ class QueueManager(private val random: Random = Random.Default) {
         currentIndex: Int,
         shuffle: Boolean,
         repeat: RepeatMode,
+        suspended: Boolean = false,
     ) {
         order = tracks
         original = originalTracks.ifEmpty { tracks }
         this.shuffle = shuffle
         this.repeat = repeat
+        this.suspended = suspended
         this.currentIndex = if (tracks.isEmpty()) -1 else currentIndex.coerceIn(0, tracks.lastIndex)
     }
 
@@ -55,10 +125,10 @@ class QueueManager(private val random: Random = Random.Default) {
             setQueue(listOf(track), 0)
             return
         }
+        val originalAt = currentIndexInOriginal()
         val at = (currentIndex + 1).coerceAtMost(order.size)
         order = order.toMutableList().also { it.add(at, track) }
         original = original.toMutableList().also {
-            val originalAt = original.indexOfFirst { t -> t.id == current?.id }
             it.add(if (originalAt < 0) it.size else originalAt + 1, track)
         }
     }
@@ -70,11 +140,10 @@ class QueueManager(private val random: Random = Random.Default) {
             setQueue(tracks, 0)
             return
         }
-        val currentId = current?.id
         order = tracks + order
         original = tracks + original
-        currentIndex = order.indexOfFirst { it.id == currentId }
-            .takeIf { it >= 0 } ?: (currentIndex + tracks.size)
+        // Arithmetic shift: an id lookup would land on a duplicate copy.
+        currentIndex += tracks.size
     }
 
     fun addAllToQueue(tracks: List<Track>) {
@@ -94,10 +163,10 @@ class QueueManager(private val random: Random = Random.Default) {
             setQueue(tracks, 0)
             return
         }
+        val originalAt = currentIndexInOriginal()
         val at = (currentIndex + 1).coerceAtMost(order.size)
         order = order.toMutableList().also { it.addAll(at, tracks) }
         original = original.toMutableList().also {
-            val originalAt = original.indexOfFirst { t -> t.id == current?.id }
             it.addAll(if (originalAt < 0) it.size else originalAt + 1, tracks)
         }
     }
@@ -114,9 +183,10 @@ class QueueManager(private val random: Random = Random.Default) {
     fun removeAt(index: Int) {
         if (index !in order.indices) return
         val removed = order[index]
+        val occurrence = occurrenceOf(order, index)
         order = order.toMutableList().also { it.removeAt(index) }
         original = original.toMutableList().also { list ->
-            val at = list.indexOfFirst { it.id == removed.id }
+            val at = indexOfOccurrence(list, removed.id, occurrence)
             if (at >= 0) list.removeAt(at)
         }
         currentIndex = when {
@@ -129,13 +199,19 @@ class QueueManager(private val random: Random = Random.Default) {
 
     fun move(fromIndex: Int, toIndex: Int) {
         if (fromIndex !in order.indices || toIndex !in order.indices || fromIndex == toIndex) return
-        val currentId = current?.id
         order = order.toMutableList().also {
             val item = it.removeAt(fromIndex)
             it.add(toIndex, item)
         }
         if (!shuffle) original = order
-        currentIndex = order.indexOfFirst { it.id == currentId }.takeIf { it >= 0 } ?: currentIndex
+        // Track the current occurrence arithmetically: with duplicate ids an
+        // id lookup would jump to the first copy, not the playing one.
+        currentIndex = when {
+            currentIndex == fromIndex -> toIndex
+            fromIndex < currentIndex && toIndex >= currentIndex -> currentIndex - 1
+            fromIndex > currentIndex && toIndex <= currentIndex -> currentIndex + 1
+            else -> currentIndex
+        }
     }
 
     fun clear() {
@@ -143,12 +219,16 @@ class QueueManager(private val random: Random = Random.Default) {
         order = emptyList()
         currentIndex = -1
         shuffle = false
+        suspended = false
     }
 
     fun setShuffle(enabled: Boolean) {
         if (enabled == shuffle) return
         shuffle = enabled
         val currentTrack = current
+        // Which copy of a duplicated track is playing, counted in the
+        // shuffled order, so unshuffling lands on the same copy.
+        val occurrence = occurrenceOf(order, currentIndex)
         order = if (enabled) {
             // Current track stays first; the rest is shuffled (classic player
             // behaviour), spread anti-repeat when smart shuffle is on.
@@ -158,10 +238,11 @@ class QueueManager(private val random: Random = Random.Default) {
         } else {
             original.ifEmpty { order }
         }
-        currentIndex = if (currentTrack == null) {
-            if (order.isEmpty()) -1 else 0
-        } else {
-            order.indexOfFirst { it.id == currentTrack.id }.coerceAtLeast(0)
+        currentIndex = when {
+            currentTrack == null -> if (order.isEmpty()) -1 else 0
+            enabled -> 0 // current was placed first
+            else -> indexOfOccurrence(order, currentTrack.id, occurrence)
+                .coerceAtLeast(0)
         }
     }
 
@@ -180,33 +261,97 @@ class QueueManager(private val random: Random = Random.Default) {
     }
 
     /**
-     * Greedy anti-repeat ordering: at each step prefer a track whose artist
-     * and album differ from the previous one; among those, prefer the
-     * least-played / longest-unplayed, with randomness inside a small
-     * candidate pool so it still feels shuffled. Falls back gracefully when
-     * everything shares one artist (single-artist library).
+     * Anti-repeat ordering in O(n log n): bucket tracks by artist, then
+     * round-robin from the largest remaining bucket (max-heap), never picking
+     * the previous artist while another bucket has tracks. Inside a bucket,
+     * least-played tracks come first (seeded shuffle breaks ties, so the
+     * result is deterministic for a given [random] seed but still feels
+     * shuffled), and a same-album head is skipped within the bucket when a
+     * different album is available. Falls back gracefully when everything
+     * shares one artist (single-artist library: plain least-played order).
+     * The old greedy rescan was O(n^2) with a sort per pick.
      */
     private fun spread(tracks: List<Track>, previous: Track?): List<Track> {
         if (tracks.size <= 2) return tracks.shuffled(random)
-        val remaining = tracks.shuffled(random).toMutableList()
+
+        class Bucket(val key: String, val items: ArrayDeque<Track>) {
+            /** Album key once a scan proved every remaining item shares it. */
+            var onlyAlbum: String? = null
+        }
+
+        // Seeded shuffle first, then a stable least-played sort: randomness
+        // survives inside equal play counts, least-played still leads.
+        val ranked = tracks.shuffled(random)
+            .sortedBy { it.playCount.coerceAtLeast(0) }
+        val buckets = LinkedHashMap<String, ArrayDeque<Track>>()
+        ranked.forEachIndexed { index, track ->
+            // Blank artist is not an identity: never anti-repeat against it.
+            val key = track.artistDisplay.trim().lowercase()
+                .ifBlank { "\u0000blank$index" }
+            buckets.getOrPut(key) { ArrayDeque() }.addLast(track)
+        }
+        // Largest bucket first; ties go to the bucket whose head is
+        // least-played / longest-unplayed.
+        val heap = PriorityQueue<Bucket>(
+            compareByDescending<Bucket> { it.items.size }
+                .thenBy { it.items.firstOrNull()?.playCount?.coerceAtLeast(0) ?: 0 }
+                .thenBy { it.items.firstOrNull()?.lastPlayedAtMs?.coerceAtLeast(0L) ?: 0L },
+        )
+        buckets.forEach { (key, items) -> heap.add(Bucket(key, items)) }
+
         val result = ArrayList<Track>(tracks.size)
+        var prevArtistKey = previous?.artistDisplay?.trim()?.lowercase()
+            ?.takeIf { it.isNotBlank() }
         var prev = previous
-        while (remaining.isNotEmpty()) {
-            val fresh = remaining.filter {
-                prev == null || (!sameArtist(it, prev) && !sameAlbum(it, prev))
+        while (heap.isNotEmpty()) {
+            var bucket = heap.poll()
+            if (bucket.key == prevArtistKey && heap.isNotEmpty()) {
+                // Anti-repeat: take the next-largest different artist, then
+                // put this bucket back for the following pick.
+                val other = heap.poll()
+                heap.add(bucket)
+                bucket = other
             }
-            val pool = fresh.ifEmpty {
-                remaining.filter { prev == null || !sameArtist(it, prev) }
-            }.ifEmpty { remaining }
-            val ranked = pool.sortedWith(
-                compareBy<Track> { it.playCount.coerceAtLeast(0) }
-                    .thenBy { it.lastPlayedAtMs.coerceAtLeast(0L) },
-            )
-            val candidates = ranked.take(minOf(4, ranked.size))
-            val pick = candidates[random.nextInt(candidates.size)]
+            val items = bucket.items
+            // Album anti-repeat inside the bucket: if the head continues the
+            // previous album, take a different-album track instead. The scan
+            // is bounded: an unbounded indexOfFirst per pick is O(n^2) for a
+            // single-artist/single-album library (measured ~4 s at n=10k),
+            // and removeAt(mid) shifts the deque. A failed full scan proves
+            // the bucket is single-album, so it is never scanned again.
+            var pickIndex = 0
+            val head = items.first()
+            if (prev != null && sameAlbum(head, prev) && items.size > 1 &&
+                bucket.onlyAlbum == null
+            ) {
+                val scanLimit = minOf(items.size, ALBUM_SCAN_LIMIT)
+                var alt = -1
+                for (i in 1 until scanLimit) {
+                    if (!sameAlbum(items[i], prev)) {
+                        alt = i
+                        break
+                    }
+                }
+                if (alt > 0) {
+                    pickIndex = alt
+                } else if (scanLimit == items.size) {
+                    bucket.onlyAlbum = prev.album.lowercase()
+                }
+            }
+            val pick = if (pickIndex == 0) {
+                items.removeFirst()
+            } else {
+                // Swap the head into the picked slot: O(1), head stays near
+                // the front instead of shifting everything behind the pick.
+                val picked = items[pickIndex]
+                items[pickIndex] = items.first()
+                items.removeFirst()
+                picked
+            }
             result += pick
-            remaining.remove(pick)
             prev = pick
+            prevArtistKey = bucket.key.takeUnless { it.startsWith("\u0000") }
+            if (items.isNotEmpty()) heap.add(bucket)
         }
         return result
     }
@@ -219,6 +364,11 @@ class QueueManager(private val random: Random = Random.Default) {
         a.album.isNotBlank() && a.album.equals(b.album, ignoreCase = true) &&
             sameArtist(a, b)
 
+    private companion object {
+        /** Bounded album anti-repeat lookahead inside one artist bucket. */
+        const val ALBUM_SCAN_LIMIT = 32
+    }
+
     fun seekToIndex(index: Int): Track? {
         if (index !in order.indices) return null
         currentIndex = index
@@ -228,6 +378,9 @@ class QueueManager(private val random: Random = Random.Default) {
     /** Advance for a natural track end. Returns the next track, or null when playback stops. */
     fun advanceOnEnded(): Track? {
         if (order.isEmpty()) return null
+        // Suspended queue is never consumed (audit §3-8). Repeat-one still
+        // repeats the current track: that is not queue advance.
+        if (suspended && repeat != RepeatMode.ONE) return null
         return when (repeat) {
             RepeatMode.ONE -> current
             RepeatMode.ALL -> {
@@ -244,9 +397,9 @@ class QueueManager(private val random: Random = Random.Default) {
         }
     }
 
-    /** User pressed next: repeat-one does not trap the user. */
+    /** User pressed next: repeat-one does not trap the user. Suspended: blocked. */
     fun next(): Track? {
-        if (order.isEmpty()) return null
+        if (order.isEmpty() || suspended) return null
         if (currentIndex < order.lastIndex) {
             currentIndex += 1
             return current

@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -23,8 +24,10 @@ import androidx.compose.ui.unit.IntSize
 
 /**
  * Thin linear seekbar (audit §4.2: 13.3dp full width above the mini-player)
- * with the identity diamond thumb and live-red centre. Tap/drag seeks;
- * semantics expose progress + setProgress like a slider.
+ * with the identity diamond thumb and live-red centre. Tap seeks
+ * immediately; drag previews via [onScrubFraction] and seeks once on
+ * release through [onSeekFraction]. Semantics expose progress +
+ * setProgress like a slider (immediate seek).
  */
 @Composable
 fun LinearSeekBar(
@@ -32,12 +35,21 @@ fun LinearSeekBar(
     contentDescription: String,
     onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    /** Drag preview position while scrubbing; seek happens on release. */
+    onScrubFraction: (Float) -> Unit = {},
 ) {
     val played = MaterialTheme.colorScheme.primary
     val unplayed = MaterialTheme.colorScheme.outline
     val thumb = MaterialTheme.colorScheme.onSurface
+    // pointerInput(Unit) below never restarts (restarting mid-drag would
+    // cancel the scrub), so callbacks must be read through updated state:
+    // capturing them directly froze the first composition's lambda, e.g.
+    // seeking with the previous track's duration after a track change.
+    val currentOnSeek by rememberUpdatedState(onSeekFraction)
+    val currentOnScrub by rememberUpdatedState(onScrubFraction)
     var size by remember { mutableStateOf(IntSize.Zero) }
-    val clamped = fraction.coerceIn(0f, 1f)
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    val clamped = (dragFraction ?: fraction).coerceIn(0f, 1f)
     Canvas(
         modifier
             .onSizeChanged { size = it }
@@ -45,22 +57,37 @@ fun LinearSeekBar(
                 this.contentDescription = contentDescription
                 progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
                 setProgress { target ->
-                    onSeekFraction(target.coerceIn(0f, 1f))
+                    currentOnSeek(target.coerceIn(0f, 1f))
                     true
                 }
             }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     if (size.width > 0) {
-                        onSeekFraction((offset.x / size.width).coerceIn(0f, 1f))
+                        currentOnSeek((offset.x / size.width).coerceIn(0f, 1f))
                     }
                 }
             }
             .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        if (size.width > 0) {
+                            val target = (offset.x / size.width).coerceIn(0f, 1f)
+                            dragFraction = target
+                            currentOnScrub(target)
+                        }
+                    },
+                    onDragEnd = {
+                        dragFraction?.let { currentOnSeek(it) }
+                        dragFraction = null
+                    },
+                    onDragCancel = { dragFraction = null },
+                ) { change, _ ->
                     change.consume()
                     if (size.width > 0) {
-                        onSeekFraction((change.position.x / size.width).coerceIn(0f, 1f))
+                        val target = (change.position.x / size.width).coerceIn(0f, 1f)
+                        dragFraction = target
+                        currentOnScrub(target)
                     }
                 }
             },

@@ -74,7 +74,14 @@ class GainProcessor : BaseAudioProcessor() {
             while (input.remaining() >= 4 * channels) {
                 stepGain()
                 for (ch in 0 until channels) {
-                    out.putFloat((input.getFloat() * currentGain).coerceIn(-1f, 1f))
+                    val sample = input.getFloat()
+                    out.putFloat(
+                        if (sample.isFinite()) {
+                            (sample * currentGain).coerceIn(-1f, 1f)
+                        } else {
+                            0f
+                        },
+                    )
                 }
             }
         }

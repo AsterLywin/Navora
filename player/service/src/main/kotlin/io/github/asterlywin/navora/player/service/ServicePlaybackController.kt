@@ -9,11 +9,13 @@ import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.RepeatMode
+import io.github.asterlywin.navora.player.api.SleepTimerPlan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -21,11 +23,23 @@ import kotlinx.coroutines.launch
  * Commands issued before the service is up are queued and replayed in order.
  * System controls (notification, headset, Bluetooth) go through the MediaSession.
  */
-class ServicePlaybackController(private val context: Context) : PlaybackController {
+class ServicePlaybackController(context: Context) : PlaybackController {
+
+    // Never retain an Activity: the controller outlives screens.
+    private val context: Context = context.applicationContext
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pending = ArrayDeque<(PlaybackService) -> Unit>()
+
+    // Commands waiting for the service, with enqueue time: stale commands
+    // (a play pressed half a minute ago) must not replay on a later start,
+    // and the queue is capped so a dead service cannot grow it unboundedly.
+    private val pending = ArrayDeque<Pair<Long, (PlaybackService) -> Unit>>()
+
+    // The one live state collector; cancelled before a new service instance
+    // replaces it, so restarts never stack collectors (the old code leaked
+    // one collector per service start).
+    private var stateJob: Job? = null
 
     private val _state = MutableStateFlow(PlaybackState())
     override val state: StateFlow<PlaybackState> = _state
@@ -33,11 +47,17 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
     init {
         scope.launch {
             PlaybackService.instance.collect { service ->
+                stateJob?.cancel()
+                stateJob = null
                 if (service != null) {
-                    val queued = pending.toList()
+                    val now = System.currentTimeMillis()
+                    val queued = pending.filter { now - it.first <= PENDING_TTL_MS }
                     pending.clear()
-                    queued.forEach { runCatching { it(service) }.onFailure { e -> Log.e(TAG, "Queued command failed", e) } }
-                    launch {
+                    queued.forEach { (_, block) ->
+                        runCatching { block(service) }
+                            .onFailure { e -> Log.e(TAG, "Queued command failed", e) }
+                    }
+                    stateJob = launch {
                         service.state.collect { _state.value = it }
                     }
                 }
@@ -74,12 +94,22 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
         if (service != null) {
             mainHandler.post { runCatching { block(service) }.onFailure { e -> Log.e(TAG, "Playback command failed", e) } }
         } else {
-            pending.addLast(block)
+            val now = System.currentTimeMillis()
+            pending.removeAll { now - it.first > PENDING_TTL_MS }
+            while (pending.size >= MAX_PENDING) pending.removeFirst()
+            pending.addLast(now to block)
         }
     }
 
     override fun playQueue(tracks: List<Track>, startIndex: Int, startPositionMs: Long) =
         command { it.playQueue(tracks, startIndex, startPositionMs) }
+
+    override fun playQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        startPositionMs: Long,
+        shuffle: Boolean,
+    ) = command { it.playQueue(tracks, startIndex, startPositionMs, shuffle) }
 
     override fun playNext(track: Track) = command { it.playNext(track) }
     override fun addToQueue(track: Track) = command { it.addToQueue(track) }
@@ -103,6 +133,10 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
     override fun setSmartShuffle(enabled: Boolean) = command { it.setSmartShuffle(enabled) }
     override fun setRepeat(mode: RepeatMode) = command { it.setRepeat(mode) }
     override fun setSleepTimer(minutes: Int) = command { it.setSleepTimer(minutes) }
+    override fun setSleepTimerPlan(plan: SleepTimerPlan?) =
+        command { it.setSleepTimerPlan(plan) }
+    override fun setQueueSuspended(suspended: Boolean) =
+        command { it.setQueueSuspended(suspended) }
     override fun cycleAbRepeat() = command { it.cycleAbRepeat() }
     override fun stop() = command { it.stopPlayback() }
     override fun seekForward() = command { it.seekForward() }
@@ -120,5 +154,7 @@ class ServicePlaybackController(private val context: Context) : PlaybackControll
 
     private companion object {
         const val TAG = "ServicePlaybackController"
+        const val PENDING_TTL_MS = 30_000L
+        const val MAX_PENDING = 32
     }
 }

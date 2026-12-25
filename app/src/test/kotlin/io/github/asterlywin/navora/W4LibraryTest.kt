@@ -70,6 +70,15 @@ private class W4FakeController : PlaybackController {
             queue = tracks, currentIndex = startIndex, isPlaying = true,
         )
     }
+    override fun playQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        startPositionMs: Long,
+        shuffle: Boolean,
+    ) {
+        recorded += "shuffle:$shuffle"
+        playQueue(tracks, startIndex, startPositionMs)
+    }
     override fun playNext(track: Track) { recorded += "playNext" }
     override fun addToQueue(track: Track) { recorded += "add:${track.id}" }
     override fun addAllToQueue(tracks: List<Track>) {
@@ -202,13 +211,19 @@ class W4LibraryTest {
             .performTextInput("beta")
         compose.waitForIdle()
         compose.onNodeWithText("Beta Song").assertExists()
-        assertEquals(0, compose.onAllNodesWithText("Alpha Song").fetchSemanticsNodes().size)
+        // Search is debounced 150ms in the ViewModel; wait for it to land.
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithText("Alpha Song").fetchSemanticsNodes().isEmpty()
+        }
         vm.setQuery("")
         compose.waitForIdle()
 
         // Sort applies (duration ascending: Delta 120s first in state).
         vm.setSort(TrackSort.DURATION)
-        val sorted = vm.uiState.first { it.sort == TrackSort.DURATION }
+        // Query clearing is debounced too: wait for the full list back.
+        val sorted = vm.uiState.first {
+            it.sort == TrackSort.DURATION && it.tracks.size == 4
+        }
         assertEquals("Delta Song", sorted.tracks.first().title)
         vm.setSort(TrackSort.TITLE)
         compose.waitForIdle()
@@ -346,7 +361,7 @@ class W4LibraryTest {
         val canvas = Canvas(out)
         canvas.drawBitmap(topCrop, 0f, 0f, null)
         canvas.drawBitmap(detailScaled, 0f, topCrop.height.toFloat(), null)
-        val file = File("/home/hatch/workspace/your_files/navora-w4-preview.png")
+        val file = previewFile("navora-w4-preview.png")
         file.parentFile?.mkdirs()
         FileOutputStream(file).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)

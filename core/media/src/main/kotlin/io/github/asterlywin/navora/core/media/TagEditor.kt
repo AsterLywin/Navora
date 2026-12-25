@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** Outcome of a tag edit on the user's real file. Never a crash. */
@@ -55,6 +56,7 @@ class TagEditor(
         val name = fileName ?: displayName(uri)
         val mime = mimeType(uri)
         var backup: File? = null
+        var writeStarted = false
         try {
             val size = documentSize(uri)
             if (size != null && size > MAX_EDIT_BYTES) return@withContext TagEditOutcome.TooLarge
@@ -77,13 +79,20 @@ class TagEditor(
                     }
                     // Backup first: only then touch the user's file.
                     backup = File(cacheDir, "tag-backup-${System.nanoTime()}.bin")
-                    FileOutputStream(backup).use { it.write(original) }
+                    FileOutputStream(backup).use { out ->
+                        out.write(original)
+                        // The backup is the only copy once "wt" truncates;
+                        // it must reach storage before the original is touched.
+                        out.channel.force(true)
+                    }
 
+                    writeStarted = true
                     writeDocument(uri, result.bytes)
 
                     // Verify what actually landed; restore on any mismatch.
-                    val landed = readCapped(uri, MAX_EDIT_BYTES)
-                    if (landed == null || !sha256(landed).contentEquals(sha256(result.bytes))) {
+                    // Streamed hash: holding a second whole-file copy just
+                    // to compare doubled peak memory on large files.
+                    if (!landedMatches(uri, result.bytes)) {
                         restore(uri, backup)
                         return@withContext TagEditOutcome.Failed("verify failed, restored")
                     }
@@ -91,6 +100,16 @@ class TagEditor(
                 }
             }
         } catch (e: CancellationException) {
+            // Cancellation mid-write used to delete the backup in finally
+            // and leave the user's file truncated/half-written. Restore
+            // first (non-cancellable), then honour the cancellation.
+            val saved = backup
+            if (writeStarted && saved != null) {
+                withContext(NonCancellable) {
+                    runCatching { restore(uri, saved) }
+                        .onFailure { Log.e(TAG, "Restore after cancel failed", it) }
+                }
+            }
             throw e
         } catch (e: SecurityException) {
             Log.w(TAG, "Tag edit permission lost", e)
@@ -113,8 +132,37 @@ class TagEditor(
     }
 
     private fun restore(uri: Uri, backup: File) {
-        val bytes = backup.readBytes()
-        writeDocument(uri, bytes)
+        // Streamed: readBytes() held another whole-file copy in memory.
+        val out = contentResolver.openOutputStream(uri, "wt")
+            ?: throw IllegalStateException("provider refused output stream")
+        out.use { output ->
+            backup.inputStream().use { input -> input.copyTo(output, 64 * 1024) }
+            output.flush()
+        }
+    }
+
+    /** True when the document now holds exactly [expected] (streamed hash). */
+    private fun landedMatches(uri: Uri, expected: ByteArray): Boolean {
+        val input = contentResolver.openInputStream(uri) ?: return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        input.use {
+            val buffer = ByteArray(64 * 1024)
+            var zeroReads = 0
+            while (true) {
+                val n = it.read(buffer)
+                if (n < 0) break
+                if (n == 0) {
+                    if (++zeroReads > 100) return false else continue
+                }
+                zeroReads = 0
+                total += n
+                if (total > MAX_EDIT_BYTES) return false
+                digest.update(buffer, 0, n)
+            }
+        }
+        return total == expected.size.toLong() &&
+            digest.digest().contentEquals(sha256(expected))
     }
 
     private fun readCapped(uri: Uri, cap: Int): ByteArray? {
@@ -125,10 +173,15 @@ class TagEditor(
     private fun readCapped(input: InputStream, cap: Int): ByteArray? {
         val buffer = ByteArray(64 * 1024)
         val out = java.io.ByteArrayOutputStream()
+        var zeroReads = 0
         while (true) {
             val n = input.read(buffer)
             if (n < 0) break
-            if (n == 0) continue
+            // A provider returning 0 forever must not spin the scan.
+            if (n == 0) {
+                if (++zeroReads > 100) break else continue
+            }
+            zeroReads = 0
             if (out.size() + n > cap) return null
             out.write(buffer, 0, n)
         }

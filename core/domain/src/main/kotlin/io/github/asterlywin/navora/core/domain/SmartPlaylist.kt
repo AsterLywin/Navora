@@ -26,36 +26,53 @@ object SmartPlaylistEngine {
         nowMs: Long = System.currentTimeMillis(),
     ): List<Track> {
         val safe = sanitize(rules)
-        val matched = if (safe.conditions.isEmpty()) {
+        // Prepare once: the condition's sort key / numeric value used to
+        // be recomputed for every track (and every condition evaluated
+        // even after ALL/ANY was already decided).
+        val prepared = safe.conditions.map { Prepared(it) }
+        val matched = if (prepared.isEmpty()) {
             tracks
         } else {
             tracks.filter { track ->
-                val results = safe.conditions.map { matches(track, it, nowMs) }
-                if (safe.match == SmartMatch.ALL) results.all { it } else results.any { it }
+                if (safe.match == SmartMatch.ALL) {
+                    prepared.all { it.matches(track, nowMs) }
+                } else {
+                    prepared.any { it.matches(track, nowMs) }
+                }
             }
         }
         val sorted = LibraryGrouping.sortTracks(matched, safe.sort, safe.ascending)
         return if (safe.limit > 0) sorted.take(safe.limit) else sorted
     }
 
-    fun matches(track: Track, condition: SmartCondition, nowMs: Long): Boolean {
-        val value = condition.value.trim()
-        return when (condition.field) {
-            SmartField.TITLE -> textMatches(track.title, condition.operator, value)
-            SmartField.ARTIST -> textMatches(track.artistDisplay, condition.operator, value)
-            SmartField.ALBUM -> textMatches(track.album, condition.operator, value)
-            SmartField.GENRE -> textMatches(track.genre.orEmpty(), condition.operator, value)
-            SmartField.FOLDER -> textMatches(track.folderPath, condition.operator, value)
-            SmartField.YEAR -> numberMatches(track.year.toLong(), condition.operator, value)
-            SmartField.DURATION_SEC ->
-                numberMatches(track.durationMs.coerceAtLeast(0L) / 1000, condition.operator, value)
-            SmartField.RATING ->
-                numberMatches(track.rating.coerceIn(0, 5).toLong(), condition.operator, value)
-            SmartField.PLAY_COUNT ->
-                numberMatches(track.playCount.coerceAtLeast(0).toLong(), condition.operator, value)
-            SmartField.DATE_ADDED_SEC ->
+    fun matches(track: Track, condition: SmartCondition, nowMs: Long): Boolean =
+        Prepared(condition).matches(track, nowMs)
+
+    /** A condition with its comparison value normalized/parsed once. */
+    private class Prepared(private val condition: SmartCondition) {
+        private val value: String = condition.value.trim()
+        private val valueKey: String = LibraryGrouping.sortKey(value)
+        private val numericValue: Long? =
+            value.toLongOrNull() ?: value.toDoubleOrNull()
+                ?.takeIf { it.isFinite() }?.toLong()
+
+        fun matches(track: Track, nowMs: Long): Boolean {
+            return when (condition.field) {
+                SmartField.TITLE -> textMatches(track.title, condition.operator, value)
+                SmartField.ARTIST -> textMatches(track.artistDisplay, condition.operator, value)
+                SmartField.ALBUM -> textMatches(track.album, condition.operator, value)
+                SmartField.GENRE -> textMatches(track.genre.orEmpty(), condition.operator, value)
+                SmartField.FOLDER -> textMatches(track.folderPath, condition.operator, value)
+                SmartField.YEAR -> numberMatches(track.year.toLong(), condition.operator, value)
+                SmartField.DURATION_SEC ->
+                    numberMatches(track.durationMs.coerceAtLeast(0L) / 1000, condition.operator, value)
+                SmartField.RATING ->
+                    numberMatches(track.rating.coerceIn(0, 5).toLong(), condition.operator, value)
+                SmartField.PLAY_COUNT ->
+                    numberMatches(track.playCount.coerceAtLeast(0).toLong(), condition.operator, value)
+                SmartField.DATE_ADDED_SEC ->
                 numberMatches(track.dateAddedSec, condition.operator, value)
-            SmartField.LAST_PLAYED_DAYS_AGO -> {
+                SmartField.LAST_PLAYED_DAYS_AGO -> {
                 // Never played counts as infinitely long ago, so "not played
                 // in 30 days" includes it and "played in the last 7" does not.
                 val days = if (track.lastPlayedAtMs <= 0L) {
@@ -65,34 +82,35 @@ object SmartPlaylistEngine {
                 }
                 numberMatches(days, condition.operator, value)
             }
-            SmartField.FAVORITE -> when (condition.operator) {
-                SmartOperator.IS_FALSE -> !track.isFavorite
-                else -> track.isFavorite
+                SmartField.FAVORITE -> when (condition.operator) {
+                    SmartOperator.IS_FALSE -> !track.isFavorite
+                    else -> track.isFavorite
+                }
             }
         }
-    }
 
-    private fun textMatches(actual: String, operator: SmartOperator, value: String): Boolean {
-        val a = LibraryGrouping.sortKey(actual)
-        val v = LibraryGrouping.sortKey(value)
-        return when (operator) {
-            SmartOperator.CONTAINS -> v.isNotEmpty() && a.contains(v)
-            SmartOperator.EQUALS -> a == v
-            SmartOperator.NOT_EQUALS -> a != v
-            else -> false
+        private fun textMatches(actual: String, operator: SmartOperator, value: String): Boolean {
+            val a = LibraryGrouping.sortKey(actual)
+            val v = valueKey
+            return when (operator) {
+                SmartOperator.CONTAINS -> v.isNotEmpty() && a.contains(v)
+                SmartOperator.EQUALS -> a == v
+                SmartOperator.NOT_EQUALS -> a != v
+                else -> false
+            }
         }
-    }
 
-    private fun numberMatches(actual: Long, operator: SmartOperator, value: String): Boolean {
-        val expected = value.toLongOrNull() ?: value.toDoubleOrNull()?.toLong() ?: return false
-        return when (operator) {
-            SmartOperator.EQUALS -> actual == expected
-            SmartOperator.NOT_EQUALS -> actual != expected
-            SmartOperator.GREATER_THAN -> actual > expected
-            SmartOperator.LESS_THAN -> actual < expected
-            SmartOperator.AT_LEAST -> actual >= expected
-            SmartOperator.AT_MOST -> actual <= expected
-            else -> false
+        private fun numberMatches(actual: Long, operator: SmartOperator, value: String): Boolean {
+            val expected = numericValue ?: return false
+            return when (operator) {
+                SmartOperator.EQUALS -> actual == expected
+                SmartOperator.NOT_EQUALS -> actual != expected
+                SmartOperator.GREATER_THAN -> actual > expected
+                SmartOperator.LESS_THAN -> actual < expected
+                SmartOperator.AT_LEAST -> actual >= expected
+                SmartOperator.AT_MOST -> actual <= expected
+                else -> false
+            }
         }
     }
 
@@ -120,14 +138,14 @@ object SmartPlaylistEngine {
     }
 
     fun decode(raw: String?): SmartPlaylistRules {
-        if (raw.isNullOrBlank()) return SmartPlaylistRules()
+        if (raw.isNullOrBlank() || raw.length > 65_536) return SmartPlaylistRules()
         return runCatching {
             val head = raw.substringBefore('#').split('|')
             val body = raw.substringAfter('#', "")
             val conditions = if (body.isBlank()) {
                 emptyList()
             } else {
-                body.split(';').mapNotNull { part ->
+                body.split(';').take(MAX_CONDITIONS).mapNotNull { part ->
                     val pieces = part.split(',', limit = 3)
                     if (pieces.size < 2) return@mapNotNull null
                     val field = SmartField.entries.firstOrNull { it.name == pieces[0] }

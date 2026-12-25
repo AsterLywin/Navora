@@ -81,4 +81,13 @@
     <string name="move_done">منتقل شد</string>
   <string name="mini_previous">قبلی</string>
   <string name="mini_seek">جابه‌جایی در آهنگ</string>
+  <string name="move_delete_failed">کپی شد، اما فایل اصلی حذف نشد.</string>
+  <string name="add_to_playlist_skipped">%1$d آهنگ به پلی‌لیست اضافه شد؛ %2$d آهنگ رد شد (در کتابخانه نیست).</string>
+  <string name="add_to_playlist_none">هیچ‌کدام از این آهنگ‌ها در کتابخانه نیستند؛ چیزی اضافه نشد.</string>
+  <string name="add_to_playlist_failed">افزودن به پلی‌لیست ممکن نشد.</string>
+  <string name="playlist_name_label">نام پلی‌لیست</string>
+  <string name="playlist_create_confirm">ساختن</string>
+  <string name="playlist_create_cancel">لغو</string>
+  <string name="saf_permission_failed">دسترسی به آن پوشه حفظ نشد.</string>
+  <string name="tag_edit_update_failed">تگ‌ها ذخیره شدند، اما کتابخانه به‌روز نشد.</string>
 </resources>

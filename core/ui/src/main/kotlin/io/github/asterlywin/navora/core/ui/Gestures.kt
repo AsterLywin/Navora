@@ -2,6 +2,9 @@ package io.github.asterlywin.navora.core.ui
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -108,12 +111,17 @@ class ShakeDetector(sensitivity: Int) {
  * swipe is assigned — otherwise the page keeps scrolling from the cover.
  * Disabled (or every slot NONE) returns the modifier untouched.
  */
+@Composable
 fun Modifier.coverGestures(
     enabled: Boolean,
     actions: Map<GestureSlot, GestureAction>,
     onAction: (GestureAction) -> Unit,
     onVolumeSteps: (Int) -> Unit,
 ): Modifier {
+    // Same stale-closure trap as the seekbars: pointerInput(actions) only
+    // restarts when the assignments change, so read callbacks live.
+    val currentOnAction by rememberUpdatedState(onAction)
+    val currentOnVolumeSteps by rememberUpdatedState(onVolumeSteps)
     if (!enabled || actions.values.all { it == GestureAction.NONE }) return this
     return pointerInput(actions) {
         val swipeThreshold = 72.dp.toPx()
@@ -147,11 +155,11 @@ fun Modifier.coverGestures(
                             val action = actions[slot] ?: GestureAction.NONE
                             if (action != GestureAction.NONE) {
                                 if (action == GestureAction.VOLUME) {
-                                    onVolumeSteps(
+                                    currentOnVolumeSteps(
                                         if (slot == GestureSlot.DOUBLE_TAP_BOTTOM) -1 else 1,
                                     )
                                 } else {
-                                    onAction(action)
+                                    currentOnAction(action)
                                 }
                                 change.consume()
                             }
@@ -194,7 +202,7 @@ fun Modifier.coverGestures(
                     volumeAccumulated += delta.y
                     val steps = GestureClassifier.volumeSteps(volumeAccumulated, volumeStep)
                     if (steps != 0) {
-                        onVolumeSteps(steps)
+                        currentOnVolumeSteps(steps)
                         volumeAccumulated += steps * volumeStep
                     }
                     continue
@@ -216,7 +224,7 @@ fun Modifier.coverGestures(
                 val action = actions[effectiveSlot] ?: GestureAction.NONE
                 if (action != GestureAction.NONE) {
                     if (action == GestureAction.VOLUME) {
-                        onVolumeSteps(
+                        currentOnVolumeSteps(
                             when (slot) {
                                 GestureSlot.SWIPE_BOTTOM_TO_TOP,
                                 GestureSlot.SWIPE_LEFT_TO_RIGHT,
@@ -225,7 +233,7 @@ fun Modifier.coverGestures(
                             },
                         )
                     } else {
-                        onAction(action)
+                        currentOnAction(action)
                     }
                     fired = true
                 }

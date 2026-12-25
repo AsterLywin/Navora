@@ -94,6 +94,9 @@ class FtpClient(
         private var writer = socket.getOutputStream()
 
         fun close() {
+            // Bounded politeness: QUIT on a dead/slow server used to block
+            // the loader thread for the full read timeout on every seek.
+            runCatching { socket.soTimeout = CLOSE_TIMEOUT_MS }
             runCatching { command("QUIT") }
             runCatching { socket.close() }
         }
@@ -147,14 +150,13 @@ class FtpClient(
             var code = -1
             var guard = 0
             while (guard++ < MAX_REPLY_LINES) {
-                val line = reader.readLine()
+                // Bounded: readLine() allocated the whole line before the
+                // length check, so a server streaming without '\n' OOMed us.
+                val line = readBoundedLine(reader)
                     ?: throw NetworkException(
                         NetworkErrorKind.UNREACHABLE,
                         "FTP connection closed",
                     )
-                if (line.length > MAX_LINE) {
-                    throw NetworkException(NetworkErrorKind.PROTOCOL, "FTP reply too long")
-                }
                 lines.add(line)
                 if (line.length >= 3 && line.take(3).all { it.isDigit() }) {
                     val thisCode = line.take(3).toInt()
@@ -170,10 +172,32 @@ class FtpClient(
             throw NetworkException(NetworkErrorKind.PROTOCOL, "FTP reply too long")
         }
 
+        /** One line, hard-capped; null at EOF. Throws past [MAX_LINE]. */
+        private fun readBoundedLine(source: BufferedReader): String? {
+            val out = StringBuilder()
+            while (true) {
+                val ch = source.read()
+                if (ch < 0) return if (out.isEmpty()) null else out.toString()
+                if (ch == '\n'.code) {
+                    if (out.isNotEmpty() && out.last() == '\r') {
+                        out.deleteCharAt(out.length - 1)
+                    }
+                    return out.toString()
+                }
+                out.append(ch.toChar())
+                if (out.length > MAX_LINE) {
+                    throw NetworkException(NetworkErrorKind.PROTOCOL, "FTP line too long")
+                }
+            }
+        }
+
         /** Opens a passive data socket (EPSV first, PASV fallback). */
         private fun dataSocket(): Socket {
-            val epsv = runCatching { command("EPSV") }.getOrNull()
-            if (epsv != null && epsv.code == 229) {
+            // Only a refusal reply falls back to PASV; a transport failure
+            // means the control connection is dead and PASV would just
+            // burn another timeout on it.
+            val epsv = command("EPSV")
+            if (epsv.code == 229) {
                 val port = parseEpsvPort(epsv.lines.joinToString(" "))
                 if (port != null) return connectData(config.host, port)
             }
@@ -190,13 +214,18 @@ class FtpClient(
             data.connect(InetSocketAddress(host, port), timeoutMs)
             data.soTimeout = timeoutMs
             if (config.useTls && socket is SSLSocket) {
-                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                val tls = factory.createSocket(data, config.host, port, true) as SSLSocket
-                tls.soTimeout = timeoutMs
-                // Session reuse is required by some FTPS servers; without it
-                // the handshake may be refused and the error surfaces typed.
-                tls.startHandshake()
-                return tls
+                try {
+                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                    val tls = factory.createSocket(data, config.host, port, true) as SSLSocket
+                    tls.soTimeout = timeoutMs
+                    // Session reuse is required by some FTPS servers; without
+                    // it the handshake may be refused and surfaces typed.
+                    tls.startHandshake()
+                    return tls
+                } catch (e: Exception) {
+                    runCatching { data.close() }
+                    throw e
+                }
             }
             return data
         }
@@ -228,13 +257,14 @@ class FtpClient(
             }
             val lines = mutableListOf<String>()
             try {
-                BufferedReader(InputStreamReader(data.getInputStream(), Charsets.UTF_8))
-                    .useLines { sequence ->
-                        for (line in sequence) {
-                            if (lines.size >= MAX_ENTRIES) break
-                            if (line.length <= MAX_LINE) lines.add(line)
-                        }
-                    }
+                val listingReader = BufferedReader(
+                    InputStreamReader(data.getInputStream(), Charsets.UTF_8),
+                )
+                while (lines.size < MAX_ENTRIES) {
+                    val line = readBoundedLine(listingReader) ?: break
+                    lines.add(line)
+                }
+                listingReader.close()
             } finally {
                 runCatching { data.close() }
             }
@@ -244,17 +274,23 @@ class FtpClient(
         }
 
         fun retrieve(fullPath: String, offset: Long): OpenedStream {
-            val length = runCatching {
-                val size = command("SIZE /$fullPath")
-                if (size.code == 213) {
-                    size.lines.lastOrNull()?.substringAfter(' ')?.trim()?.toLongOrNull()
-                } else {
-                    null
-                }
-            }.getOrNull() ?: -1L
+            // A SIZE refusal reply is fine (length unknown); a transport
+            // failure is not swallowed into a doomed RETR on a dead socket.
+            val sizeReply = command("SIZE /$fullPath")
+            val length = if (sizeReply.code == 213) {
+                sizeReply.lines.lastOrNull()?.substringAfter(' ')?.trim()
+                    ?.toLongOrNull()?.coerceAtLeast(0L) ?: -1L
+            } else {
+                -1L
+            }
+            var offsetHonoured = true
             if (offset > 0) {
                 val rest = command("REST $offset")
-                if (rest.code != 350) throw replyError(rest)
+                if (rest.code != 350) {
+                    // No REST support: stream from 0 and let the data
+                    // source skip forward, instead of failing the seek.
+                    offsetHonoured = false
+                }
             }
             val data = dataSocket()
             val reply = command("RETR /$fullPath")
@@ -267,11 +303,14 @@ class FtpClient(
                 override fun close() {
                     runCatching { super.close() }
                     runCatching { data.close() }
-                    // Consume the completion reply so QUIT is clean.
+                    // Consume the completion reply so QUIT is clean, but
+                    // bounded: closing mid-stream (seek) must not wait the
+                    // full read timeout for a reply that may never come.
+                    runCatching { session.socket.soTimeout = CLOSE_TIMEOUT_MS }
                     runCatching { session.readReply() }
                 }
             }
-            return OpenedStream(stream, length) { session.close() }
+            return OpenedStream(stream, length, offsetHonoured) { session.close() }
         }
     }
 
@@ -279,6 +318,7 @@ class FtpClient(
         private const val MAX_REPLY_LINES = 200
         private const val MAX_LINE = 8192
         private const val MAX_ENTRIES = 5000
+        private const val CLOSE_TIMEOUT_MS = 1_000
 
         internal fun parseEpsvPort(reply: String): Int? {
             val match = Regex("""\(\|\|\|(\d+)\|\)""").find(reply) ?: return null
@@ -310,7 +350,7 @@ class FtpClient(
                     }.toMap()
                 val name = line.substring(space + 1).trim()
                 val type = facts["type"]?.lowercase()
-                if (name.isBlank() || name == "." || name == "..") continue
+                if (!isSafeEntryName(name)) continue
                 if (type == "cdir" || type == "pdir") continue
                 entries.add(
                     NetworkEntry(
@@ -359,7 +399,7 @@ class FtpClient(
             val match = UNIX_LIST.find(line.trim()) ?: return null
             val (kind, size, rawName) = match.destructured
             val name = rawName.substringBefore(" -> ").trim()
-            if (name.isBlank()) return null
+            if (!isSafeEntryName(name)) return null
             return NetworkEntry(
                 name = name.take(512),
                 path = joinPath(relativePath, name),
@@ -372,7 +412,7 @@ class FtpClient(
             val match = DOS_LIST.find(line.trim()) ?: return null
             val (sizeOrDir, rawName) = match.destructured
             val name = rawName.trim()
-            if (name.isBlank()) return null
+            if (!isSafeEntryName(name)) return null
             return NetworkEntry(
                 name = name.take(512),
                 path = joinPath(relativePath, name),
@@ -381,10 +421,12 @@ class FtpClient(
             )
         }
 
+        /** Entry names must be one path segment, never traversal. */
+        private fun isSafeEntryName(name: String): Boolean =
+            name.isNotBlank() && name != "." && name != ".." &&
+                name.none { it == '/' || it == '\\' || it < ' ' }
+
         private fun sortEntries(entries: List<NetworkEntry>): List<NetworkEntry> =
-            entries.sortedWith(
-                compareByDescending<NetworkEntry> { it.isDirectory }
-                    .thenBy { it.name.lowercase() },
-            )
+            entries.sortedBy { (if (it.isDirectory) "0" else "1") + it.name.lowercase() }
     }
 }

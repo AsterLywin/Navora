@@ -38,6 +38,9 @@ class KeystoreCipher : SecretCipher {
         instance.doFinal(body)
     }.onFailure { Log.e(TAG, "Credential decrypt failed", it) }.getOrNull()
 
+    // Synchronized: two threads generating the key at once could replace
+    // the alias, orphaning ciphertext written under the first key.
+    @Synchronized
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let {

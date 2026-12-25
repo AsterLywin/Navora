@@ -21,7 +21,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -339,7 +340,10 @@ fun DspScreen(
 
 @Composable
 private fun LevelMeterSection() {
-    val level by DspBus.level.collectAsState()
+    // Lifecycle-aware: plain collectAsState kept the subscription (and
+    // therefore the service's meter computation, which gates on
+    // subscriptionCount) running while the app was backgrounded.
+    val level by DspBus.level.collectAsStateWithLifecycle()
     val silver = MaterialTheme.colorScheme.primary
     val outline = MaterialTheme.colorScheme.outline
     Row(
@@ -398,7 +402,7 @@ private fun PresetRow(
     onSettingsChange: (NavoraSettings) -> Unit,
 ) {
     val eq = dsp.equalizer
-    var showSave by remember { mutableStateOf(false) }
+    var showSave by rememberSaveable { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -468,7 +472,7 @@ private fun PresetRow(
         }
     }
     if (showSave) {
-        var name by remember { mutableStateOf("") }
+        var name by rememberSaveable { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showSave = false },
             title = { Text(stringResource(R.string.dsp_preset_save_title)) },
@@ -512,7 +516,7 @@ private fun PresetRow(
 
 @Composable
 private fun OutputSection(dsp: DspSettings, onBitPerfectChange: (Boolean) -> Unit) {
-    val output by DspBus.output.collectAsState()
+    val output by DspBus.output.collectAsStateWithLifecycle()
     SwitchRow(
         label = stringResource(R.string.dsp_bit_perfect),
         checked = dsp.bitPerfect,

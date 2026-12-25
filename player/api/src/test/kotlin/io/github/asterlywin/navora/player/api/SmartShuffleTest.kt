@@ -45,6 +45,20 @@ class SmartShuffleTest {
     }
 
     @Test
+    fun `single artist single album large queue spreads in bounded time`() {
+        // Regression: the album anti-repeat scan was O(n^2) here (~4 s at
+        // n=10k on a fast JVM, far worse on the target phone).
+        val tracks = (1L..20_000L).map { track(it, "Solo", album = "Only") }
+        val queue = QueueManager(Random(42))
+        val started = System.nanoTime()
+        queue.setQueue(tracks, 0, shuffle = true)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(20_000, queue.queue.size)
+        assertEquals(tracks.map { it.id }.toSet(), queue.queue.map { it.id }.toSet())
+        assertTrue("spread took ${elapsedMs}ms", elapsedMs < 3_000)
+    }
+
+    @Test
     fun `toggling smart shuffle on re-spreads tail and keeps current`() {
         val tracks = (1L..10L).map { track(it, if (it % 2L == 0L) "Amy" else "Zed") }
         val queue = QueueManager(Random(3))

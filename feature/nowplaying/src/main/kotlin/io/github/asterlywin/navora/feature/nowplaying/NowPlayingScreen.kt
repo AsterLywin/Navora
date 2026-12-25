@@ -19,19 +19,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.BookmarkAdd
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Info
@@ -41,19 +33,15 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Snooze
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,8 +62,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Track
@@ -91,12 +82,8 @@ import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.settingsschema.DEFAULT_GESTURE_ACTIONS
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.GestureSlot
-import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
-import io.github.asterlywin.navora.core.ui.SelectionActionBar
-import io.github.asterlywin.navora.core.ui.TrackListMode
-import io.github.asterlywin.navora.core.ui.TrackMenuActions
-import io.github.asterlywin.navora.core.ui.TrackSelection
 import io.github.asterlywin.navora.core.ui.formatDuration
+import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
 import io.github.asterlywin.navora.core.lyrics.LyricsDocument
@@ -140,17 +127,22 @@ fun NowPlayingScreen(
     gestureActions: Map<GestureSlot, GestureAction> = DEFAULT_GESTURE_ACTIONS,
     onGestureAction: (GestureAction) -> Unit = {},
     onVolumeSteps: (Int) -> Unit = {},
+    /** W7 managers (audit G12); null = open as an overlay on this screen. */
+    onOpenQueueManager: (() -> Unit)? = null,
+    onOpenBookmarkManager: (() -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
-    var queueOpen by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf(NowPlayingTab.INFO) }
-    var bookmarksOpen by remember { mutableStateOf(false) }
-    var sleepMenuOpen by remember { mutableStateOf(false) }
+    var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var tabName by rememberSaveable { mutableStateOf(NowPlayingTab.INFO.name) }
+    val tab = NowPlayingTab.entries.firstOrNull { it.name == tabName }
+        ?: NowPlayingTab.INFO
+    var bookmarksOpen by rememberSaveable { mutableStateOf(false) }
+    var sleepOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val bookmarkAddedMessage = stringResource(R.string.bookmark_added)
-    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    var scrubbing by remember(track?.id) { mutableStateOf<Float?>(null) }
 
     if (track == null) {
         Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -204,47 +196,21 @@ fun NowPlayingScreen(
                         contentDescription = stringResource(R.string.nowplaying_equalizer),
                     )
                 }
-                Box {
-                    IconButton(
-                        onClick = { sleepMenuOpen = true },
-                        modifier = Modifier.size(47.3.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Snooze,
-                            contentDescription = stringResource(
-                                R.string.nowplaying_sleep_timer,
-                            ),
-                            tint = if (state.sleepTimerEndsAtMs != null) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = sleepMenuOpen,
-                        onDismissRequest = { sleepMenuOpen = false },
-                    ) {
-                        listOf(0, 5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (minutes == 0) {
-                                            stringResource(R.string.nowplaying_sleep_off)
-                                        } else {
-                                            stringResource(
-                                                R.string.nowplaying_sleep_minutes, minutes,
-                                            )
-                                        },
-                                    )
-                                },
-                                onClick = {
-                                    controller.setSleepTimer(minutes)
-                                    sleepMenuOpen = false
-                                },
-                            )
-                        }
-                    }
+                IconButton(
+                    onClick = { sleepOpen = true },
+                    modifier = Modifier.size(47.3.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Snooze,
+                        contentDescription = stringResource(
+                            R.string.nowplaying_sleep_timer,
+                        ),
+                        tint = if (state.sleepTimer != null) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(
@@ -269,7 +235,13 @@ fun NowPlayingScreen(
                     )
                 }
                 IconButton(
-                    onClick = { bookmarksOpen = true },
+                    onClick = {
+                        if (onOpenBookmarkManager != null) {
+                            onOpenBookmarkManager()
+                        } else {
+                            bookmarksOpen = true
+                        }
+                    },
                     modifier = Modifier.size(47.3.dp),
                 ) {
                     Icon(
@@ -308,6 +280,7 @@ fun NowPlayingScreen(
                         onVolumeSteps = onVolumeSteps,
                     ),
                 placeholder = ArtworkPlaceholder.MaskDisc,
+                requestSizePx = 1024,
             )
             Spacer(Modifier.size(12.dp))
 
@@ -323,13 +296,13 @@ fun NowPlayingScreen(
                     TrackInfoTab(
                         text = stringResource(R.string.nowplaying_tab_lyrics),
                         selected = tab == NowPlayingTab.LYRICS,
-                        onClick = { tab = NowPlayingTab.LYRICS },
+                        onClick = { tabName = NowPlayingTab.LYRICS.name },
                     )
                 }
                 TrackInfoTab(
                     text = stringResource(R.string.nowplaying_tab_info),
                     selected = tab == NowPlayingTab.INFO || !lyricsAvailable,
-                    onClick = { tab = NowPlayingTab.INFO },
+                    onClick = { tabName = NowPlayingTab.INFO.name },
                 )
             }
             CrackDivider(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
@@ -423,40 +396,37 @@ fun NowPlayingScreen(
             }
 
             // Waveform seekbar (audit §4.1: 53.3dp, 21.3dp side margins).
-            val duration = state.durationMs.coerceAtLeast(1L)
-            val shownPosition = scrubbing?.let { (it * duration).toLong() }
-                ?: state.positionMs
-            WaveformSeekBar(
-                fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
-                seed = track.id,
-                contentDescription = stringResource(R.string.nowplaying_seek),
-                onSeekFraction = { fraction ->
-                    scrubbing = fraction
-                    controller.seekTo((fraction * duration).toLong())
-                    scrubbing = null
-                },
-                abStartFraction = state.abRepeatStartMs?.let {
-                    it.toFloat() / duration
-                },
-                abEndFraction = state.abRepeatEndMs?.let { it.toFloat() / duration },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 21.3.dp)
-                    .height(53.3.dp),
+            // Own composable so the interpolated position (20fps) only
+            // recomposes the bar + times, not the whole screen; the
+            // service tick alone made both jump twice a second.
+            SeekSection(
+                trackId = track.id,
+                positionMs = state.positionMs,
+                durationMs = state.durationMs,
+                isPlaying = state.isPlaying,
+                speed = speed,
+                abRepeatStartMs = state.abRepeatStartMs,
+                abRepeatEndMs = state.abRepeatEndMs,
+                scrubbing = scrubbing,
+                onScrubbingChange = { scrubbing = it },
+                onSeek = { controller.seekTo(it) },
             )
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 21.3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            if (state.queueSuspended) {
                 Text(
-                    formatDuration(shownPosition),
-                    fontSize = 12.7.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Text(
-                    formatDuration(state.durationMs),
-                    fontSize = 12.7.sp,
-                    fontFamily = FontFamily.Monospace,
+                    text = stringResource(R.string.queue_suspended_warning),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = NavoraIdentity.LiveRed,
+                    modifier = Modifier
+                        .border(1.dp, NavoraIdentity.LiveRed)
+                        .clickable {
+                            if (onOpenQueueManager != null) {
+                                onOpenQueueManager()
+                            } else {
+                                queueOpen = true
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
             if (state.errorMessage != null) {
@@ -622,7 +592,13 @@ fun NowPlayingScreen(
                             .weight(1f)
                             .clickable(
                                 onClickLabel = stringResource(R.string.nowplaying_queue),
-                            ) { queueOpen = true }
+                            ) {
+                                if (onOpenQueueManager != null) {
+                                    onOpenQueueManager()
+                                } else {
+                                    queueOpen = true
+                                }
+                            }
                             .padding(vertical = 8.dp),
                     )
                     Text(
@@ -690,251 +666,103 @@ fun NowPlayingScreen(
         }
     }
 
-    if (bookmarksOpen && repository != null) {
-        val bookmarks by repository.observeBookmarksForTrack(track.id)
-            .collectAsStateWithLifecycle(initialValue = emptyList())
-        ModalBottomSheet(onDismissRequest = { bookmarksOpen = false }) {
-            Text(
-                text = stringResource(R.string.bookmarks_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            if (bookmarks.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.bookmarks_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-            LazyColumn(Modifier.fillMaxWidth()) {
-                itemsIndexed(bookmarks, key = { _, b -> b.id }) { _, bookmark ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                controller.seekTo(bookmark.positionMs)
-                                controller.play()
-                                bookmarksOpen = false
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Filled.Bookmark, contentDescription = null)
-                        Spacer(Modifier.size(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = if (bookmark.isAuto) {
-                                    stringResource(R.string.bookmark_auto)
-                                } else {
-                                    bookmark.label.ifBlank { track.title }
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = formatDuration(bookmark.positionMs),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(onClick = {
-                            scope.launch {
-                                runCatching { repository.deleteBookmark(bookmark.id) }
-                            }
-                        }) {
-                            Icon(
-                                Icons.Filled.Delete,
-                                contentDescription = stringResource(R.string.bookmark_delete),
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.size(24.dp))
-        }
+    if (sleepOpen) {
+        SleepTimerDialog(
+            active = state.sleepTimer,
+            onArm = { controller.setSleepTimerPlan(it) },
+            onStop = { controller.setSleepTimerPlan(null) },
+            onDismiss = { sleepOpen = false },
+        )
     }
 
+    // W7 dedicated managers as full-screen overlays (audit G12) when the
+    // host does not provide its own navigation for them.
+    if (bookmarksOpen && repository != null) {
+        androidx.compose.material3.Surface(
+            Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            BookmarkManagerScreen(
+                controller = controller,
+                repository = repository,
+                onBack = { bookmarksOpen = false },
+                trackActions = trackActions,
+            )
+        }
+    }
     if (queueOpen) {
-        var queueMode by remember { mutableStateOf(TrackListMode.NORMAL) }
-        val queueSelection = remember { TrackSelection() }
-        ModalBottomSheet(onDismissRequest = { queueOpen = false }) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.nowplaying_queue),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = {
-                    queueMode = if (queueMode == TrackListMode.SORTING) {
-                        TrackListMode.NORMAL
-                    } else {
-                        TrackListMode.SORTING
-                    }
-                }) {
-                    Icon(
-                        Icons.Filled.SwapVert,
-                        contentDescription = stringResource(
-                            io.github.asterlywin.navora.core.ui.R.string.action_manual_sort,
-                        ),
-                    )
-                }
-                IconButton(onClick = {
-                    queueMode = if (queueMode == TrackListMode.SELECTION) {
-                        queueSelection.clear()
-                        TrackListMode.NORMAL
-                    } else {
-                        TrackListMode.SELECTION
-                    }
-                }) {
-                    Icon(
-                        Icons.Filled.CheckBox,
-                        contentDescription = stringResource(
-                            io.github.asterlywin.navora.core.ui.R.string.selection_mode,
-                        ),
-                    )
-                }
-                if (repository != null && state.queue.isNotEmpty()) {
-                    IconButton(onClick = {
-                        scope.launch {
-                            runCatching {
-                                val id = repository.createPlaylist(
-                                    state.currentTrack?.title ?: "Queue",
-                                )
-                                repository.addToPlaylist(id, state.queue.map { it.id })
-                            }
-                        }
-                    }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.PlaylistAdd,
-                            contentDescription = stringResource(R.string.queue_save_playlist),
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = { controller.clearQueue() },
-                    enabled = state.queue.isNotEmpty(),
-                ) {
-                    Icon(
-                        Icons.Filled.DeleteSweep,
-                        contentDescription = stringResource(
-                            io.github.asterlywin.navora.core.ui.R.string.menu_clear_queue,
-                        ),
-                    )
-                }
-            }
-            Box(Modifier.fillMaxWidth()) {
-                ProfessionalTrackList(
-                    tracks = state.queue,
-                    currentTrackId = state.currentTrack?.id,
-                    mode = queueMode,
-                    selection = queueSelection,
-                    onModeChange = { queueMode = it },
-                    onPlay = { index ->
-                        controller.seekToIndex(index)
-                        queueOpen = false
-                    },
-                    showQueueNumbers = true,
-                    menuActions = { selected ->
-                        val item = selected.first()
-                        TrackMenuActions(
-                            play = {
-                                val index = state.queue.indexOfFirst { it.id == item.id }
-                                if (index >= 0) {
-                                    controller.seekToIndex(index)
-                                    queueOpen = false
-                                }
-                            },
-                            fileInfo = trackActions?.let { { it.onFileInfo(item) } },
-                            addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
-                            addToQueue = { controller.addAllToQueue(selected) },
-                            insertAfterPlaying = { controller.playNextAll(selected) },
-                            addToQueueBeginning = {
-                                controller.addToQueueBeginning(selected)
-                            },
-                            removeFromQueue = {
-                                state.queue.indices.reversed()
-                                    .filter { state.queue[it].id == item.id }
-                                    .forEach { controller.removeFromQueue(it) }
-                            },
-                            clearQueue = { controller.clearQueue() },
-                            share = trackActions?.let { { it.onShare(selected) } },
-                            copyTo = trackActions?.let { { it.onCopyTo(selected) } },
-                            moveTo = trackActions?.let { { it.onMoveTo(selected) } },
-                            sendToPlaylists = trackActions?.let {
-                                { it.onSendToPlaylists(selected) }
-                            },
-                            setRingtone = trackActions?.let { { it.onSetRingtone(item) } },
-                            removeFromDevice = trackActions?.let {
-                                { it.onRemoveFromDevice(selected) }
-                            },
-                        )
-                    },
-                    onReorder = { order ->
-                        // Live drag: mirror each step into the real queue.
-                        val currentIds = controller.state.value.queue.map { it.id }
-                        val targetIds = order.map { it.id }
-                        if (currentIds.size == targetIds.size &&
-                            currentIds.toSet() == targetIds.toSet()
-                        ) {
-                            val from = currentIds.indices.firstOrNull {
-                                currentIds[it] != targetIds[it]
-                            }
-                            if (from != null) {
-                                val to = targetIds.indexOf(currentIds[from])
-                                if (to >= 0) controller.moveInQueue(from, to)
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (queueMode == TrackListMode.SELECTION) {
-                    SelectionActionBar(
-                        count = queueSelection.count,
-                        onClose = {
-                            queueSelection.clear()
-                            queueMode = TrackListMode.NORMAL
-                        },
-                        onSelectAll = {
-                            queueSelection.selectAll(state.queue.map { it.id })
-                        },
-                        onInvert = { queueSelection.invert(state.queue.map { it.id }) },
-                        onSendToPlaylists = trackActions?.let { actions ->
-                            {
-                                actions.onSendToPlaylists(
-                                    state.queue.filter { it.id in queueSelection.selectedIds },
-                                )
-                                queueSelection.clear()
-                                queueMode = TrackListMode.NORMAL
-                            }
-                        },
-                        onDelete = {
-                            state.queue.indices.reversed()
-                                .filter { state.queue[it].id in queueSelection.selectedIds }
-                                .forEach { controller.removeFromQueue(it) }
-                            queueSelection.clear()
-                            queueMode = TrackListMode.NORMAL
-                        },
-                        deleteContentDescription = stringResource(
-                            io.github.asterlywin.navora.core.ui.R.string
-                                .menu_remove_from_queue,
-                        ),
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
-            }
-            Spacer(Modifier.size(24.dp))
+        androidx.compose.material3.Surface(
+            Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            QueueManagerScreen(
+                controller = controller,
+                repository = repository,
+                onBack = { queueOpen = false },
+                trackActions = trackActions,
+            )
         }
     }
 }
 
-
-
+@Composable
+private fun SeekSection(
+    trackId: Long,
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    speed: Float,
+    abRepeatStartMs: Long?,
+    abRepeatEndMs: Long?,
+    scrubbing: Float?,
+    onScrubbingChange: (Float?) -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    val duration = durationMs.coerceAtLeast(1L)
+    val interpolated = rememberInterpolatedPositionMs(
+        positionMs = positionMs,
+        isPlaying = isPlaying,
+        durationMs = durationMs,
+        speed = speed,
+        resetKey = trackId,
+    )
+    val shownPosition = scrubbing?.let { (it * duration).toLong() }
+        ?: interpolated
+    WaveformSeekBar(
+        fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
+        seed = trackId,
+        contentDescription = stringResource(R.string.nowplaying_seek),
+        // Drag previews only; the seek fires once on release, and
+        // the preview position stays until then.
+        onScrubFraction = { fraction -> onScrubbingChange(fraction) },
+        onSeekFraction = { fraction ->
+            onScrubbingChange(fraction)
+            onSeek((fraction * duration).toLong())
+            onScrubbingChange(null)
+        },
+        abStartFraction = abRepeatStartMs?.let { it.toFloat() / duration },
+        abEndFraction = abRepeatEndMs?.let { it.toFloat() / duration },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 21.3.dp)
+            .height(53.3.dp),
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 21.3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            formatDuration(shownPosition),
+            fontSize = 12.7.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        Text(
+            formatDuration(durationMs),
+            fontSize = 12.7.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
 private enum class NowPlayingTab { LYRICS, INFO }
 
 /** LYRICS/INFO tab at audit size 66.7x25.3dp, 13.3sp bold (§4.1). */
@@ -1100,16 +928,44 @@ private fun LyricsContent(
                 }
                 val active = if (doc.isSynced) doc.activeIndex(positionMs) else -1
                 val listState = rememberLazyListState()
+                // Auto-scroll must not fight the user: a manual scroll
+                // pauses following for a few seconds (the animate below
+                // also reports scroll-in-progress, hence the flag).
+                var autoScrolling by remember { mutableStateOf(false) }
+                var followPausedUntilMs by remember { mutableStateOf(0L) }
+                LaunchedEffect(listState) {
+                    androidx.compose.runtime.snapshotFlow {
+                        listState.isScrollInProgress
+                    }.collect { scrolling ->
+                        if (scrolling && !autoScrolling) {
+                            followPausedUntilMs =
+                                android.os.SystemClock.uptimeMillis() + 5_000L
+                        }
+                    }
+                }
                 LaunchedEffect(active) {
-                    if (active >= 0) {
-                        listState.animateScrollToItem(
-                            (active - 2).coerceAtLeast(0),
-                        )
+                    if (active >= 0 &&
+                        android.os.SystemClock.uptimeMillis() >= followPausedUntilMs
+                    ) {
+                        autoScrolling = true
+                        try {
+                            listState.animateScrollToItem(
+                                (active - 2).coerceAtLeast(0),
+                            )
+                        } finally {
+                            autoScrolling = false
+                        }
                     }
                 }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 420.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(
+                        min = 160.dp,
+                        max = minOf(
+                            420.dp,
+                            (LocalConfiguration.current.screenHeightDp * 0.45f).dp,
+                        ),
+                    ),
                 ) {
                     itemsIndexed(doc.lines, key = { index, line -> "$index-${line.timeMs}" }) {
                         index, line ->
@@ -1136,11 +992,15 @@ private fun LyricsContent(
                                 // rest of the line in primary text.
                                 val nextTime = doc.lines.getOrNull(index + 1)?.timeMs
                                 val sung = line.sungWordCount(positionMs, nextTime)
-                                val words = if (line.words.isNotEmpty()) {
-                                    line.words.map { it.text }
-                                } else {
-                                    line.text.split(Regex("\\s+"))
-                                        .filter { it.isNotEmpty() }
+                                // Remembered: split + Regex compile ran
+                                // on every 500ms tick for the active line.
+                                val words = remember(line) {
+                                    if (line.words.isNotEmpty()) {
+                                        line.words.map { it.text }
+                                    } else {
+                                        line.text.split(WHITESPACE_REGEX)
+                                            .filter { it.isNotEmpty() }
+                                    }
                                 }
                                 val sungColor = NavoraIdentity.LiveRed
                                 val restColor = MaterialTheme.colorScheme.onSurface
@@ -1297,3 +1157,5 @@ private fun OnlineLyricsActions(
         }
     }
 }
+
+private val WHITESPACE_REGEX = Regex("\\s+")

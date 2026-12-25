@@ -3,15 +3,19 @@ package io.github.asterlywin.navora
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
+import android.util.Size
 import android.widget.RemoteViews
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,22 +34,41 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.service.PlaybackService
-import io.github.asterlywin.navora.player.service.ServicePlaybackController
+import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 
 /**
  * Phase 5 system surfaces: home-screen widget (+ configuration), quick
  * settings Tile. Both read the latest playback snapshot and send commands
- * through the same controller the UI uses; an empty queue, a deleted track
- * or a dead process are normal states, never crashes.
+ * straight to [PlaybackService] as foreground-service intents, so a click
+ * still works after process death (a throwaway in-process controller lost
+ * the command when the service was not already running). An empty queue, a
+ * deleted track or a dead process are normal states, never crashes.
  */
+
+/**
+ * Route a widget/Tile command to the playback service. Widget and Tile
+ * clicks are user interactions, so starting a foreground service from them
+ * is allowed even when the process was dead; the service restores its
+ * persisted queue and applies the command.
+ */
+private fun sendPlaybackCommand(context: Context, command: String) {
+    val intent = Intent(context, PlaybackService::class.java).apply {
+        action = PlaybackService.ACTION_COMMAND
+        putExtra(PlaybackService.EXTRA_COMMAND, command)
+    }
+    ContextCompat.startForegroundService(context, intent)
+}
+
 object WidgetPrefs {
     private const val PREFS = "navora_widget"
     const val STYLE_FULL = "full"
@@ -60,10 +83,13 @@ object WidgetPrefs {
             .getBoolean("artwork_$widgetId", true)
 
     fun save(context: Context, widgetId: Int, style: String, artwork: Boolean) {
+        // commit(), not apply(): the config activity finishes right after
+        // saving and the widget host may repaint (or the process may die)
+        // before an async apply() reaches disk.
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("style_$widgetId", style)
             .putBoolean("artwork_$widgetId", artwork)
-            .apply()
+            .commit()
     }
 
     fun remove(context: Context, widgetId: Int) {
@@ -99,9 +125,12 @@ object WidgetPrefs {
 
     fun lastState(context: Context): LastState {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // The in-process bus is fresher when the service is alive.
-        val live = PlaybackBus.state.value
-        if (live.currentTrack != null || PlaybackService.instance.value != null) {
+        // The in-process bus is only trustworthy while the service that
+        // feeds it is alive. After process death the bus holds its default
+        // (or a stale snapshot), so a non-null track there proves nothing;
+        // the persisted last state is the truth then.
+        if (PlaybackService.instance.value != null) {
+            val live = PlaybackBus.state.value
             return LastState(
                 title = live.currentTrack?.title.orEmpty(),
                 artist = live.currentTrack?.artistDisplay.orEmpty(),
@@ -120,13 +149,39 @@ object WidgetPrefs {
     }
 }
 
+/**
+ * The exported widget provider: only APPWIDGET_UPDATE (plus the lifecycle
+ * actions AppWidgetProvider dispatches itself). Click and surface-update
+ * broadcasts go to the non-exported [NavoraWidgetActionReceiver], so other
+ * apps cannot drive playback through the widget.
+ */
 class NavoraWidgetProvider : AppWidgetProvider() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE) {
+            // Painting decodes artwork; keep it off the main thread and
+            // hold the broadcast open with goAsync() until it is done.
+            val pending = runCatching { goAsync() }.getOrNull()
+            if (pending != null) {
+                thread(name = "navora-widget-update") {
+                    try {
+                        super.onReceive(context, intent)
+                    } finally {
+                        pending.finish()
+                    }
+                }
+                return
+            }
+        }
+        super.onReceive(context, intent)
+    }
 
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
+        // Runs on the goAsync() thread from onReceive, never the main thread.
         appWidgetIds.forEach { id -> updateWidget(context, appWidgetManager, id) }
     }
 
@@ -134,42 +189,38 @@ class NavoraWidgetProvider : AppWidgetProvider() {
         appWidgetIds.forEach { WidgetPrefs.remove(context, it) }
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        runCatching {
-            when (intent.action) {
-                ACTION_TOGGLE -> controller(context).togglePlayPause()
-                ACTION_NEXT -> controller(context).next()
-                ACTION_PREVIOUS -> controller(context).previous()
-                PlaybackService.ACTION_SURFACE_UPDATE -> {
-                    WidgetPrefs.saveLastState(
-                        context,
-                        title = intent.getStringExtra(PlaybackService.EXTRA_TITLE).orEmpty(),
-                        artist = intent.getStringExtra(PlaybackService.EXTRA_ARTIST).orEmpty(),
-                        artwork = intent.getStringExtra(PlaybackService.EXTRA_ARTWORK),
-                        playing = intent.getBooleanExtra(PlaybackService.EXTRA_PLAYING, false),
-                        hasTrack = intent.getBooleanExtra(PlaybackService.EXTRA_HAS_TRACK, false),
-                    )
-                    refreshAll(context)
-                    TileService.requestListeningState(
-                        context,
-                        ComponentName(context, NavoraTileService::class.java),
-                    )
-                }
-            }
-        }.onFailure { Log.e(TAG, "Widget action failed", it) }
-    }
-
-    private fun controller(context: Context): ServicePlaybackController =
-        ServicePlaybackController(context.applicationContext)
-
     companion object {
         private const val TAG = "NavoraWidget"
-        const val ACTION_TOGGLE = "io.github.asterlywin.navora.action.WIDGET_TOGGLE"
-        const val ACTION_NEXT = "io.github.asterlywin.navora.action.WIDGET_NEXT"
-        const val ACTION_PREVIOUS = "io.github.asterlywin.navora.action.WIDGET_PREVIOUS"
+        const val ACTION_TOGGLE = NavoraWidgetActionReceiver.ACTION_TOGGLE
+        const val ACTION_NEXT = NavoraWidgetActionReceiver.ACTION_NEXT
+        const val ACTION_PREVIOUS = NavoraWidgetActionReceiver.ACTION_PREVIOUS
 
+        /** Single background thread for every widget repaint (artwork decode). */
+        private val refreshExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "navora-widget-refresh").apply { isDaemon = true }
+        }
+
+        /** Last decoded cover, keyed by artwork URI, to skip re-decodes. */
+        @Volatile
+        private var cachedArtwork: Pair<String, Bitmap>? = null
+        private val artworkLock = Any()
+
+        /** Repaint every widget on the background executor. */
         fun refreshAll(context: Context) {
+            val appContext = context.applicationContext
+            refreshExecutor.execute { refreshAllBlocking(appContext) }
+        }
+
+        /** Repaint one widget on the background executor. */
+        fun updateWidgetAsync(context: Context, widgetId: Int) {
+            val appContext = context.applicationContext
+            refreshExecutor.execute {
+                updateWidget(appContext, AppWidgetManager.getInstance(appContext), widgetId)
+            }
+        }
+
+        /** Repaint every widget on the calling thread (already background). */
+        fun refreshAllBlocking(context: Context) {
             runCatching {
                 val manager = AppWidgetManager.getInstance(context)
                 val ids = manager.getAppWidgetIds(
@@ -179,6 +230,11 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             }.onFailure { Log.e(TAG, "Widget refresh failed", it) }
         }
 
+        /**
+         * Paint one widget. Decodes artwork in-process, so callers must be
+         * off the main thread (onUpdate's goAsync thread, the refresh
+         * executor, or the action receiver's goAsync thread).
+         */
         fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
             runCatching {
                 val state = WidgetPrefs.lastState(context)
@@ -199,14 +255,23 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                         },
                     )
                     val artwork = state.artwork
-                    if (WidgetPrefs.showArtwork(context, widgetId) && !artwork.isNullOrBlank()) {
-                        runCatching {
-                            views.setImageViewUri(R.id.widget_artwork, Uri.parse(artwork))
-                        }.onFailure {
-                            views.setImageViewResource(R.id.widget_artwork, R.mipmap.ic_launcher)
-                        }
+                    val bitmap = if (
+                        WidgetPrefs.showArtwork(context, widgetId) && !artwork.isNullOrBlank()
+                    ) {
+                        decodeArtwork(context, artwork)
                     } else {
-                        views.setImageViewResource(R.id.widget_artwork, R.mipmap.ic_launcher)
+                        null
+                    }
+                    if (bitmap != null) {
+                        // The launcher process cannot read a MediaStore
+                        // albumart URI (no grant for it), so the cover is
+                        // decoded here and shipped as a bitmap.
+                        views.setImageViewBitmap(R.id.widget_artwork, bitmap)
+                    } else {
+                        views.setImageViewResource(
+                            R.id.widget_artwork,
+                            R.drawable.ic_launcher_foreground,
+                        )
                     }
                 }
                 views.setImageViewResource(
@@ -243,9 +308,112 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             PendingIntent.getBroadcast(
                 context,
                 requestCode,
-                Intent(context, NavoraWidgetProvider::class.java).setAction(action),
+                Intent(context, NavoraWidgetActionReceiver::class.java).setAction(action),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+
+        /**
+         * Decode a cover at widget size in this process. Returns null on
+         * any failure (deleted album, unreadable URI) so the caller paints
+         * the placeholder drawable instead.
+         */
+        private fun decodeArtwork(context: Context, artworkUri: String): Bitmap? {
+            cachedArtwork?.let { (uri, bitmap) ->
+                if (uri == artworkUri) return bitmap
+            }
+            synchronized(artworkLock) {
+                cachedArtwork?.let { (uri, bitmap) ->
+                    if (uri == artworkUri) return bitmap
+                }
+                val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
+                val bitmap = runCatching {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        context.contentResolver.loadThumbnail(uri, Size(192, 192), null)
+                    } else {
+                        decodeSampled(context, uri)
+                    }
+                }.getOrNull() ?: runCatching {
+                    // loadThumbnail only serves MediaStore items; embedded
+                    // or file artwork still decodes from the stream.
+                    decodeSampled(context, uri)
+                }.getOrNull()
+                if (bitmap != null) cachedArtwork = artworkUri to bitmap
+                return bitmap
+            }
+        }
+
+        /** Bounds-then-sample decode, for pre-29 and non-MediaStore URIs. */
+        private fun decodeSampled(context: Context, uri: Uri): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            } ?: return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (
+                bounds.outWidth / (sample * 2) >= 192 &&
+                bounds.outHeight / (sample * 2) >= 192
+            ) {
+                sample *= 2
+            }
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            return context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, options)
+            }
+        }
+    }
+}
+
+/**
+ * Non-exported receiver for widget clicks and the service's surface-update
+ * broadcast. The service broadcast is package-targeted, so it still
+ * delivers here even though other apps cannot reach this receiver.
+ */
+class NavoraWidgetActionReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        runCatching {
+            when (intent.action) {
+                ACTION_TOGGLE -> sendPlaybackCommand(context, "TOGGLE")
+                ACTION_NEXT -> sendPlaybackCommand(context, "NEXT")
+                ACTION_PREVIOUS -> sendPlaybackCommand(context, "PREVIOUS")
+                PlaybackService.ACTION_SURFACE_UPDATE -> {
+                    // Persist synchronously (cheap), repaint off-thread.
+                    WidgetPrefs.saveLastState(
+                        context,
+                        title = intent.getStringExtra(PlaybackService.EXTRA_TITLE).orEmpty(),
+                        artist = intent.getStringExtra(PlaybackService.EXTRA_ARTIST).orEmpty(),
+                        artwork = intent.getStringExtra(PlaybackService.EXTRA_ARTWORK),
+                        playing = intent.getBooleanExtra(PlaybackService.EXTRA_PLAYING, false),
+                        hasTrack = intent.getBooleanExtra(PlaybackService.EXTRA_HAS_TRACK, false),
+                    )
+                    TileService.requestListeningState(
+                        context,
+                        ComponentName(context, NavoraTileService::class.java),
+                    )
+                    val pending = runCatching { goAsync() }.getOrNull()
+                    if (pending != null) {
+                        val appContext = context.applicationContext
+                        thread(name = "navora-widget-surface") {
+                            try {
+                                NavoraWidgetProvider.refreshAllBlocking(appContext)
+                            } finally {
+                                pending.finish()
+                            }
+                        }
+                    } else {
+                        NavoraWidgetProvider.refreshAll(context)
+                    }
+                }
+            }
+        }.onFailure { Log.e(TAG, "Widget action failed", it) }
+    }
+
+    companion object {
+        private const val TAG = "NavoraWidget"
+        const val ACTION_TOGGLE = "io.github.asterlywin.navora.action.WIDGET_TOGGLE"
+        const val ACTION_NEXT = "io.github.asterlywin.navora.action.WIDGET_NEXT"
+        const val ACTION_PREVIOUS = "io.github.asterlywin.navora.action.WIDGET_PREVIOUS"
     }
 }
 
@@ -266,10 +434,11 @@ class WidgetConfigActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    var style by remember {
+                    // rememberSaveable: a rotation must not reset the picks.
+                    var style by rememberSaveable {
                         mutableStateOf(WidgetPrefs.style(this, widgetId))
                     }
-                    var artwork by remember {
+                    var artwork by rememberSaveable {
                         mutableStateOf(WidgetPrefs.showArtwork(this, widgetId))
                     }
                     Column(Modifier.fillMaxSize().padding(24.dp)) {
@@ -313,9 +482,8 @@ class WidgetConfigActivity : ComponentActivity() {
                         Button(
                             onClick = {
                                 WidgetPrefs.save(this@WidgetConfigActivity, widgetId, style, artwork)
-                                NavoraWidgetProvider.updateWidget(
+                                NavoraWidgetProvider.updateWidgetAsync(
                                     this@WidgetConfigActivity,
-                                    AppWidgetManager.getInstance(this@WidgetConfigActivity),
                                     widgetId,
                                 )
                                 setResult(
@@ -349,7 +517,7 @@ class NavoraTileService : TileService() {
     override fun onClick() {
         super.onClick()
         runCatching {
-            ServicePlaybackController(applicationContext).togglePlayPause()
+            sendPlaybackCommand(applicationContext, "TOGGLE")
         }.onFailure { Log.e(TAG, "Tile toggle failed", it) }
         // The service broadcast refreshes us; also paint optimistically.
         refreshTile()

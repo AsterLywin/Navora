@@ -47,6 +47,20 @@ data class DspSettings(
             speed != 1f || pitchSemitones != 0f || crossfadeMs > 0L
 
     fun sanitized(): DspSettings = copy(
+        // NaN gains poisoned biquad state permanently (every later sample
+        // non-finite -> silence until flush); clamp them here, the one
+        // boundary every consumer passes through.
+        equalizer = equalizer.copy(
+            gainsDb = equalizer.gainsDb.map {
+                if (it.isFinite()) {
+                    it.coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB)
+                } else {
+                    0f
+                }
+            },
+            preampDb = finiteOr(equalizer.preampDb, 0f)
+                .coerceIn(-EqualizerSettings.MAX_GAIN_DB, EqualizerSettings.MAX_GAIN_DB),
+        ),
         replayGainPreampDb = finiteOr(replayGainPreampDb, 0f).coerceIn(-15f, 15f),
         limiterCeilingDb = PeakLimiter.sanitizeCeilingDb(limiterCeilingDb),
         normalizerTargetDb = PeakNormalizer.sanitizeTargetDb(normalizerTargetDb),

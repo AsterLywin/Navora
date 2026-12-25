@@ -5,7 +5,10 @@ import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckBox
@@ -31,15 +33,18 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.QueueMusic
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -55,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,7 +68,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.DateFormat
+import java.util.Date
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Playlist
@@ -71,7 +82,18 @@ import io.github.asterlywin.navora.core.model.SmartPlaylistRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.playlistformat.M3u
 import io.github.asterlywin.navora.core.playlistformat.Xspf
+import io.github.asterlywin.navora.core.model.PlaylistManagerSort
+import io.github.asterlywin.navora.core.model.TrackSource
+import io.github.asterlywin.navora.core.model.sortPlaylistsForManager
+import io.github.asterlywin.navora.core.ui.NavoraChoiceDialog
+import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
+import io.github.asterlywin.navora.core.ui.NavoraConfirmDialog
+import io.github.asterlywin.navora.core.ui.NavoraDialog
+import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
+import io.github.asterlywin.navora.core.ui.NavoraIdentity
+import io.github.asterlywin.navora.core.ui.NavoraInputDialog
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
+import io.github.asterlywin.navora.core.ui.SelectionMarker
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
 import io.github.asterlywin.navora.core.ui.SortingActionBar
 import io.github.asterlywin.navora.core.ui.TrackListMode
@@ -80,7 +102,9 @@ import io.github.asterlywin.navora.core.ui.TrackSelection
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -95,20 +119,49 @@ fun PlaylistsScreen(
     askPlaylistName: Boolean = true,
     /** W5: number tracks in the playlist detail list. */
     showNumbers: Boolean = false,
+    /** Opens Now Playing after a track tap / play action (host navigation). */
+    onTrackPlayed: () -> Unit = {},
+    /** W7 manager sort (persisted by the host in settings). */
+    managerSort: PlaylistManagerSort = PlaylistManagerSort.NAME,
+    onManagerSortChange: (PlaylistManagerSort) -> Unit = {},
+    /** W7 dedicated managers (audit G12); null hides the entry points. */
+    onOpenQueueManager: (() -> Unit)? = null,
+    onOpenBookmarkManager: (() -> Unit)? = null,
+    /**
+     * Host folder picker + scan for "Create playlist from folder…":
+     * calls back with the folder's tracks and a suggested name.
+     */
+    onCreateFromFolder: (((List<Track>, String) -> Unit) -> Unit)? = null,
+    /** Host HTTP fetch for "Import playlist from URL…"; null hides it. */
+    fetchPlaylistText: (suspend (String) -> String?)? = null,
 ) {
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val playback by controller.state.collectAsStateWithLifecycle()
-    var openPlaylist by remember { mutableStateOf<Playlist?>(null) }
-    var createOpen by remember { mutableStateOf(false) }
+    // Only the current id is needed; whole-state collection recomposed
+    // this screen on every 500ms position tick.
+    val currentTrackId by remember(controller) {
+        controller.state.map { it.currentTrack?.id }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    // Open/target playlists are stored by id and derived from the live
+    // list: rotation keeps the detail open, renames/rules show fresh
+    // values instead of a stale snapshot, and a deleted playlist closes
+    // its detail instead of lingering.
+    var openPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var createOpen by rememberSaveable { mutableStateOf(false) }
     var createMenuOpen by remember { mutableStateOf(false) }
-    var smartCreateOpen by remember { mutableStateOf(false) }
-    var smartEditTarget by remember { mutableStateOf<Playlist?>(null) }
-    var renameTarget by remember { mutableStateOf<Playlist?>(null) }
-    var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
+    var smartCreateOpen by rememberSaveable { mutableStateOf(false) }
+    var smartEditTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var renameTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deleteTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var detailsTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var duplicateTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var sortOpen by remember { mutableStateOf(false) }
+    var importUrlOpen by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var deleteSelectedConfirm by remember { mutableStateOf(false) }
+    var mergeOpen by remember { mutableStateOf(false) }
     val library by repository.observeTracks()
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val bookmarks by repository.observeBookmarks()
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -118,8 +171,26 @@ fun PlaylistsScreen(
     val exportDoneMessage = stringResource(R.string.export_done)
     val exportFailedMessage = stringResource(R.string.export_failed)
     val copySuffix = stringResource(R.string.copy_suffix)
+    val updatedMessage = stringResource(R.string.playlist_updated, 0)
+    val sortedPlaylists = sortPlaylistsForManager(playlists, managerSort)
     val createLabel = stringResource(R.string.playlists_create)
     var pendingExport by remember { mutableStateOf<Pair<Playlist, Boolean>?>(null) }
+    val emptyPlaylistMessage = stringResource(R.string.playlists_detail_empty)
+    val actionFailedMessage = stringResource(R.string.playlists_action_failed)
+
+    /** Playlist list-menu actions run on the playlist's real tracks. */
+    fun playlistAction(playlist: Playlist, action: (List<Track>) -> Unit) {
+        scope.launch {
+            val result = runCatching { repository.playlistTracksOnce(playlist.id) }
+            result.onFailure { Log.e(TAG, "Load playlist tracks failed", it) }
+            val tracks = result.getOrNull()
+            when {
+                tracks == null -> snackbar.showSnackbar(actionFailedMessage)
+                tracks.isEmpty() -> snackbar.showSnackbar(emptyPlaylistMessage)
+                else -> action(tracks)
+            }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
@@ -140,7 +211,7 @@ fun PlaylistsScreen(
                     context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                         out.write(text.toByteArray(Charsets.UTF_8))
                     } ?: error("unwritable")
-                }.isSuccess
+                }.onFailure { Log.e(TAG, "Export playlist failed", it) }.isSuccess
             }
             snackbar.showSnackbar(if (ok) exportDoneMessage else exportFailedMessage)
         }
@@ -175,6 +246,7 @@ fun PlaylistsScreen(
                     matched.size
                 }
             }
+            result.onFailure { Log.e(TAG, "Import playlist failed", it) }
             val count = result.getOrNull()
             snackbar.showSnackbar(
                 if (count != null) importDoneMessage.format(count) else importFailedMessage,
@@ -182,16 +254,47 @@ fun PlaylistsScreen(
         }
     }
 
-    val current = openPlaylist
+    fun importFromText(text: String, fallbackName: String) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val parsed = if (Xspf.looksLike(text, null)) {
+                        Xspf.read(text)
+                    } else {
+                        M3u.read(text)
+                    }
+                    val matched = matchEntries(
+                        parsed.entries.map { it.location to it }, library,
+                    )
+                    val name = parsed.name?.takeIf { it.isNotBlank() }
+                        ?: fallbackName
+                    val playlistId = repository.createPlaylist(name)
+                    repository.setPlaylistTracks(playlistId, matched.map { it.id })
+                    matched.size
+                }
+            }
+            val count = result.getOrNull()
+            snackbar.showSnackbar(
+                if (count != null) {
+                    importDoneMessage.format(count)
+                } else {
+                    importFailedMessage
+                },
+            )
+        }
+    }
+
+    val current = playlists.firstOrNull { it.id == openPlaylistId }
     if (current != null) {
         PlaylistDetail(
             playlist = current,
             repository = repository,
             controller = controller,
-            currentTrackId = playback.currentTrack?.id,
-            onBack = { openPlaylist = null },
+            currentTrackId = currentTrackId,
+            onBack = { openPlaylistId = null },
             trackActions = trackActions,
             showNumbers = showNumbers,
+            onTrackPlayed = onTrackPlayed,
             modifier = modifier,
         )
         return
@@ -208,7 +311,7 @@ fun PlaylistsScreen(
                         contentDescription = stringResource(R.string.playlists_create),
                     )
                 }
-                DropdownMenu(
+                NavoraDropdownMenu(
                     expanded = createMenuOpen,
                     onDismissRequest = { createMenuOpen = false },
                 ) {
@@ -219,8 +322,6 @@ fun PlaylistsScreen(
                             if (askPlaylistName) {
                                 createOpen = true
                             } else {
-                                // Auto name: "<New playlist> N", N from the
-                                // existing count, bumped past name collisions.
                                 var number = playlists.size + 1
                                 val existing = playlists.map { it.name }.toSet()
                                 while ("$createLabel $number" in existing) number++
@@ -240,6 +341,71 @@ fun PlaylistsScreen(
                         onClick = { smartCreateOpen = true; createMenuOpen = false },
                         leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null) },
                     )
+                    if (onCreateFromFolder != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(stringResource(R.string.playlist_create_from_folder))
+                            },
+                            onClick = {
+                                createMenuOpen = false
+                                onCreateFromFolder { tracks, suggestedName ->
+                                    scope.launch {
+                                        runCatching {
+                                            val base = suggestedName.ifBlank {
+                                                createLabel
+                                            }
+                                            var name = base
+                                            var number = 2
+                                            val existing = playlists
+                                                .map { it.name.lowercase() }.toSet()
+                                            while (name.lowercase() in existing) {
+                                                name = "$base $number"
+                                                number++
+                                            }
+                                            val id = repository.createPlaylist(name)
+                                            repository.addToPlaylist(
+                                                id, tracks.map { it.id },
+                                            )
+                                        }.onFailure {
+                                            Log.e(TAG, "Create from folder failed", it)
+                                        }
+                                    }
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null)
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.playlist_import)) },
+                        onClick = {
+                            createMenuOpen = false
+                            importLauncher.launch(
+                                arrayOf(
+                                    "audio/x-mpegurl", "audio/mpegurl",
+                                    "application/x-mpegurl", "*/*",
+                                ),
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.FileOpen, contentDescription = null)
+                        },
+                    )
+                    if (fetchPlaylistText != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(stringResource(R.string.playlist_import_url))
+                            },
+                            onClick = {
+                                createMenuOpen = false
+                                importUrlOpen = true
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Link, contentDescription = null)
+                            },
+                        )
+                    }
                 }
             }
         },
@@ -254,17 +420,114 @@ fun PlaylistsScreen(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = {
-                    importLauncher.launch(
-                        arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/x-mpegurl", "*/*"),
+                if (onOpenQueueManager != null) {
+                    IconButton(onClick = onOpenQueueManager) {
+                        Icon(
+                            Icons.Filled.QueueMusic,
+                            contentDescription = stringResource(
+                                R.string.open_queue_manager,
+                            ),
+                        )
+                    }
+                }
+                if (onOpenBookmarkManager != null) {
+                    IconButton(onClick = onOpenBookmarkManager) {
+                        Icon(
+                            Icons.Filled.Bookmark,
+                            contentDescription = stringResource(
+                                R.string.open_bookmark_manager,
+                            ),
+                        )
+                    }
+                }
+                IconButton(onClick = { sortOpen = true }) {
+                    Icon(
+                        Icons.Filled.Sort,
+                        contentDescription = stringResource(R.string.manager_sort),
                     )
+                }
+                IconButton(onClick = {
+                    selectionMode = !selectionMode
+                    selectedIds = emptySet()
                 }) {
-                    Icon(Icons.Filled.FileOpen, contentDescription = null)
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.playlists_import_m3u))
+                    Icon(
+                        Icons.Filled.CheckBox,
+                        contentDescription = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string
+                                .selection_mode,
+                        ),
+                    )
                 }
             }
-            if (playlists.isEmpty() && bookmarks.isEmpty()) {
+            if (selectionMode) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .border(
+                            1.dp, MaterialTheme.colorScheme.outline,
+                            androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
+                        )
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(
+                            io.github.asterlywin.navora.core.ui.R.string
+                                .selection_count,
+                            selectedIds.size,
+                        ),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            val ids = selectedIds
+                            scope.launch {
+                                ids.forEach { id ->
+                                    runCatching {
+                                        repository.updatePlaylistContent(id)
+                                    }
+                                }
+                            }
+                        },
+                        enabled = selectedIds.isNotEmpty(),
+                    ) { Text(stringResource(R.string.playlist_update_content)) }
+                    TextButton(
+                        onClick = {
+                            val ids = selectedIds
+                            scope.launch {
+                                val tracks = ids.flatMap { id ->
+                                    runCatching {
+                                        repository.playlistTracksOnce(id)
+                                    }.getOrDefault(emptyList())
+                                }
+                                if (tracks.isNotEmpty()) {
+                                    controller.addAllToQueue(tracks)
+                                }
+                            }
+                        },
+                        enabled = selectedIds.isNotEmpty(),
+                    ) { Text(stringResource(R.string.playlist_add_to_queue)) }
+                    TextButton(
+                        onClick = { mergeOpen = true },
+                        enabled = selectedIds.isNotEmpty(),
+                    ) { Text(stringResource(R.string.playlist_send_to_new)) }
+                    TextButton(
+                        onClick = { deleteSelectedConfirm = true },
+                        enabled = selectedIds.isNotEmpty(),
+                    ) {
+                        Text(
+                            stringResource(R.string.playlists_delete),
+                            color = NavoraIdentity.LiveRed,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            if (playlists.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = stringResource(R.string.playlists_empty),
@@ -274,7 +537,7 @@ fun PlaylistsScreen(
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(playlists, key = { it.id }) { playlist ->
+                    items(sortedPlaylists, key = { it.id }) { playlist ->
                         var menuOpen by remember(playlist.id) { mutableStateOf(false) }
                         ListItem(
                             headlineContent = {
@@ -297,16 +560,21 @@ fun PlaylistsScreen(
                                 )
                             },
                             leadingContent = {
-                                Icon(
-                                    if (playlist.isSmart) {
-                                        Icons.Filled.AutoAwesome
-                                    } else {
-                                        Icons.Filled.QueueMusic
-                                    },
-                                    contentDescription = null,
-                                )
+                                if (selectionMode) {
+                                    SelectionMarker(playlist.id in selectedIds)
+                                } else {
+                                    Icon(
+                                        if (playlist.isSmart) {
+                                            Icons.Filled.AutoAwesome
+                                        } else {
+                                            Icons.Filled.QueueMusic
+                                        },
+                                        contentDescription = null,
+                                    )
+                                }
                             },
                             trailingContent = {
+                                if (!selectionMode) {
                                 Box {
                                     IconButton(onClick = { menuOpen = true }) {
                                         Icon(
@@ -314,100 +582,95 @@ fun PlaylistsScreen(
                                             contentDescription = stringResource(R.string.playlists_more),
                                         )
                                     }
-                                    DropdownMenu(
+                                    NavoraDropdownMenu(
                                         expanded = menuOpen,
                                         onDismissRequest = { menuOpen = false },
                                     ) {
+                                        // Full manager menu (audit §3-7).
                                         DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.playlists_rename)) },
-                                            onClick = { renameTarget = playlist; menuOpen = false },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.Edit, contentDescription = null)
+                                            text = {
+                                                Text(stringResource(R.string.playlists_play_all))
                                             },
-                                        )
-                                        if (playlist.isSmart) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(stringResource(R.string.smart_edit_title))
-                                                },
-                                                onClick = {
-                                                    smartEditTarget = playlist
-                                                    menuOpen = false
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Filled.AutoAwesome,
-                                                        contentDescription = null,
-                                                    )
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(stringResource(R.string.action_refresh))
-                                                },
-                                                onClick = {
-                                                    scope.launch {
-                                                        runCatching {
-                                                            repository
-                                                                .refreshSmartPlaylist(playlist.id)
-                                                        }.onFailure {
-                                                            Log.e(TAG, "Refresh failed", it)
-                                                        }
-                                                    }
-                                                    menuOpen = false
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Filled.Refresh,
-                                                        contentDescription = null,
-                                                    )
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        stringResource(
-                                                            R.string.smart_auto_update,
-                                                        ) + if (playlist.autoUpdate) {
-                                                            " ✓"
-                                                        } else {
-                                                            ""
-                                                        },
-                                                    )
-                                                },
-                                                onClick = {
-                                                    scope.launch {
-                                                        runCatching {
-                                                            repository.setPlaylistAutoUpdate(
-                                                                playlist.id,
-                                                                !playlist.autoUpdate,
-                                                            )
-                                                        }.onFailure {
-                                                            Log.e(TAG, "Auto-update toggle failed", it)
-                                                        }
-                                                    }
-                                                    menuOpen = false
-                                                },
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.action_duplicate)) },
                                             onClick = {
-                                                scope.launch {
-                                                    runCatching {
-                                                        repository.duplicatePlaylist(
-                                                            playlist.id,
-                                                            copySuffix.format(playlist.name),
-                                                        )
-                                                    }.onFailure {
-                                                        Log.e(TAG, "Duplicate failed", it)
-                                                    }
-                                                }
                                                 menuOpen = false
+                                                playlistAction(playlist) { tracks ->
+                                                    controller.playQueue(tracks, 0)
+                                                    onTrackPlayed()
+                                                }
                                             },
                                             leadingIcon = {
                                                 Icon(
-                                                    Icons.Filled.ContentCopy,
+                                                    Icons.Filled.PlayArrow,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        R.string.playlists_play_shuffled,
+                                                    ),
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                playlistAction(playlist) { tracks ->
+                                                    controller.playQueue(
+                                                        tracks,
+                                                        0,
+                                                        0L,
+                                                        shuffle = true,
+                                                    )
+                                                    onTrackPlayed()
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.Shuffle,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(stringResource(R.string.playlist_details))
+                                            },
+                                            onClick = {
+                                                detailsTargetId = playlist.id
+                                                menuOpen = false
+                                            },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Info, contentDescription = null)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        R.string.playlist_update_content,
+                                                    ),
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                scope.launch {
+                                                    val count = runCatching {
+                                                        repository
+                                                            .updatePlaylistContent(
+                                                                playlist.id,
+                                                            )
+                                                    }.getOrNull()
+                                                    if (count != null) {
+                                                        snackbar.showSnackbar(
+                                                            updatedMessage.format(count),
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.Refresh,
                                                     contentDescription = null,
                                                 )
                                             },
@@ -449,82 +712,147 @@ fun PlaylistsScreen(
                                             },
                                         )
                                         DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.playlists_delete)) },
-                                            onClick = { deleteTarget = playlist; menuOpen = false },
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        R.string.playlist_send_to_new,
+                                                    ),
+                                                )
+                                            },
+                                            onClick = {
+                                                duplicateTargetId = playlist.id
+                                                menuOpen = false
+                                            },
                                             leadingIcon = {
-                                                Icon(Icons.Filled.Delete, contentDescription = null)
+                                                Icon(
+                                                    Icons.Filled.ContentCopy,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        R.string.playlist_add_to_queue,
+                                                    ),
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                playlistAction(playlist) { tracks ->
+                                                    controller.addAllToQueue(tracks)
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.QueueMusic,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                        )
+                                        if (playlist.isSmart) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        stringResource(
+                                                            R.string.smart_edit_title,
+                                                        ),
+                                                    )
+                                                },
+                                                onClick = {
+                                                    smartEditTargetId = playlist.id
+                                                    menuOpen = false
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.AutoAwesome,
+                                                        contentDescription = null,
+                                                    )
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Row(
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                    ) {
+                                                        SelectionMarker(
+                                                            playlist.autoUpdate,
+                                                        )
+                                                        Spacer(Modifier.size(10.dp))
+                                                        Text(
+                                                            stringResource(
+                                                                R.string.smart_auto_update,
+                                                            ),
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            repository
+                                                                .setPlaylistAutoUpdate(
+                                                                    playlist.id,
+                                                                    !playlist.autoUpdate,
+                                                                )
+                                                        }.onFailure {
+                                                            Log.e(
+                                                                TAG,
+                                                                "Auto-update toggle failed",
+                                                                it,
+                                                            )
+                                                        }
+                                                    }
+                                                    menuOpen = false
+                                                },
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(stringResource(R.string.playlists_rename))
+                                            },
+                                            onClick = {
+                                                renameTargetId = playlist.id
+                                                menuOpen = false
+                                            },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Edit, contentDescription = null)
+                                            },
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(R.string.playlists_delete),
+                                                    color = NavoraIdentity.LiveRed,
+                                                )
+                                            },
+                                            onClick = {
+                                                deleteTargetId = playlist.id
+                                                menuOpen = false
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.Delete,
+                                                    contentDescription = null,
+                                                    tint = NavoraIdentity.LiveRed,
+                                                )
                                             },
                                         )
                                     }
                                 }
-                            },
-                            modifier = Modifier.clickable { openPlaylist = playlist },
-                        )
-                    }
-                    item(key = "bookmarks-header") {
-                        Text(
-                            text = stringResource(R.string.bookmarks_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    }
-                    if (bookmarks.isEmpty()) {
-                        item(key = "bookmarks-empty") {
-                            Text(
-                                text = stringResource(R.string.bookmarks_empty),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                    items(bookmarks, key = { "bookmark-" + it.id }) { bookmark ->
-                        val track = library.firstOrNull { it.id == bookmark.trackId }
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    text = track?.title ?: bookmark.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    text = listOfNotNull(
-                                        if (bookmark.isAuto) {
-                                            stringResource(R.string.bookmark_auto)
-                                        } else {
-                                            bookmark.label.ifBlank { null }
-                                        },
-                                        formatDuration(bookmark.positionMs),
-                                    ).joinToString(" • "),
-                                )
-                            },
-                            leadingContent = {
-                                Icon(Icons.Filled.Bookmark, contentDescription = null)
-                            },
-                            trailingContent = {
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        runCatching { repository.deleteBookmark(bookmark.id) }
-                                            .onFailure { Log.e(TAG, "Delete bookmark failed", it) }
-                                    }
-                                }) {
-                                    Icon(
-                                        Icons.Filled.Delete,
-                                        contentDescription = stringResource(
-                                            R.string.bookmark_delete,
-                                        ),
-                                    )
                                 }
                             },
-                            modifier = Modifier.clickable(enabled = track != null) {
-                                if (track != null) {
-                                    controller.playQueue(
-                                        listOf(track),
-                                        0,
-                                        bookmark.positionMs,
-                                    )
+                            modifier = Modifier.clickable {
+                                if (selectionMode) {
+                                    selectedIds = if (playlist.id in selectedIds) {
+                                        selectedIds - playlist.id
+                                    } else {
+                                        selectedIds + playlist.id
+                                    }
+                                } else {
+                                    openPlaylistId = playlist.id
                                 }
                             },
                         )
@@ -535,12 +863,18 @@ fun PlaylistsScreen(
     }
 
     if (createOpen) {
-        NameDialog(
+        NavoraInputDialog(
             title = stringResource(R.string.playlists_create),
+            label = stringResource(R.string.playlists_name_label),
             initial = "",
+            confirmText = stringResource(R.string.playlists_save),
+            existingNames = playlists.map { it.name },
             onDismiss = { createOpen = false },
             onConfirm = { name ->
-                scope.launch { runCatching { repository.createPlaylist(name) }.onFailure { Log.e(TAG, "Create playlist failed", it) } }
+                scope.launch {
+                    runCatching { repository.createPlaylist(name) }
+                        .onFailure { Log.e(TAG, "Create playlist failed", it) }
+                }
                 createOpen = false
             },
         )
@@ -551,6 +885,7 @@ fun PlaylistsScreen(
             initialRules = SmartPlaylistRules(),
             initialAutoUpdate = smartAutoUpdateDefault,
             library = library,
+            existingNames = playlists.map { it.name },
             onDismiss = { smartCreateOpen = false },
             onConfirm = { name, rules, autoUpdate ->
                 scope.launch {
@@ -567,50 +902,286 @@ fun PlaylistsScreen(
             },
         )
     }
-    smartEditTarget?.let { target ->
+    playlists.firstOrNull { it.id == smartEditTargetId }?.let { target ->
         SmartPlaylistEditor(
             initialName = target.name,
             initialRules = target.rules ?: SmartPlaylistRules(),
             initialAutoUpdate = target.autoUpdate,
             library = library,
-            onDismiss = { smartEditTarget = null },
+            existingNames = playlists.map { it.name },
+            onDismiss = { smartEditTargetId = null },
             onConfirm = { name, rules, autoUpdate ->
                 scope.launch {
                     runCatching {
                         repository.updateSmartPlaylist(target.id, name, rules, autoUpdate)
                     }.onFailure { Log.e(TAG, "Edit smart playlist failed", it) }
                 }
-                smartEditTarget = null
+                smartEditTargetId = null
             },
         )
     }
-    renameTarget?.let { target ->
-        NameDialog(
+    playlists.firstOrNull { it.id == renameTargetId }?.let { target ->
+        NavoraInputDialog(
             title = stringResource(R.string.playlists_rename),
+            label = stringResource(R.string.playlists_name_label),
             initial = target.name,
-            onDismiss = { renameTarget = null },
+            confirmText = stringResource(R.string.playlists_save),
+            existingNames = playlists.map { it.name },
+            excludeName = target.name,
+            onDismiss = { renameTargetId = null },
             onConfirm = { name ->
-                scope.launch { runCatching { repository.renamePlaylist(target.id, name) }.onFailure { Log.e(TAG, "Rename playlist failed", it) } }
-                renameTarget = null
+                scope.launch {
+                    runCatching { repository.renamePlaylist(target.id, name) }
+                        .onFailure { Log.e(TAG, "Rename playlist failed", it) }
+                }
+                renameTargetId = null
             },
         )
     }
-    deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.playlists_delete)) },
-            text = { Text(stringResource(R.string.playlists_delete_confirm, target.name)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch { runCatching { repository.deletePlaylist(target.id) }.onFailure { Log.e(TAG, "Delete playlist failed", it) } }
-                    deleteTarget = null
-                }) { Text(stringResource(R.string.playlists_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text(stringResource(R.string.playlists_cancel))
+    playlists.firstOrNull { it.id == duplicateTargetId }?.let { target ->
+        NavoraInputDialog(
+            title = stringResource(R.string.playlist_send_to_new),
+            label = stringResource(R.string.playlist_new_name_label),
+            initial = copySuffix.format(target.name),
+            confirmText = stringResource(R.string.playlists_save),
+            existingNames = playlists.map { it.name },
+            onDismiss = { duplicateTargetId = null },
+            onConfirm = { name ->
+                duplicateTargetId = null
+                scope.launch {
+                    runCatching { repository.duplicatePlaylist(target.id, name) }
+                        .onFailure { Log.e(TAG, "Duplicate failed", it) }
                 }
             },
+        )
+    }
+    if (mergeOpen) {
+        NavoraInputDialog(
+            title = stringResource(R.string.playlist_send_to_new),
+            label = stringResource(R.string.playlist_new_name_label),
+            initial = "",
+            confirmText = stringResource(R.string.playlists_save),
+            existingNames = playlists.map { it.name },
+            onDismiss = { mergeOpen = false },
+            onConfirm = { name ->
+                mergeOpen = false
+                val ids = selectedIds
+                selectedIds = emptySet()
+                selectionMode = false
+                scope.launch {
+                    runCatching {
+                        val tracks = ids.flatMap { id ->
+                            repository.playlistTracksOnce(id)
+                        }
+                        val newId = repository.createPlaylist(name)
+                        repository.addToPlaylist(newId, tracks.map { it.id })
+                    }.onFailure { Log.e(TAG, "Merge playlists failed", it) }
+                }
+            },
+        )
+    }
+    playlists.firstOrNull { it.id == deleteTargetId }?.let { target ->
+        NavoraConfirmDialog(
+            title = stringResource(R.string.playlists_delete),
+            body = stringResource(R.string.playlists_delete_confirm, target.name),
+            confirmText = stringResource(R.string.playlists_delete),
+            onConfirm = {
+                scope.launch {
+                    runCatching { repository.deletePlaylist(target.id) }
+                        .onFailure { Log.e(TAG, "Delete playlist failed", it) }
+                }
+                deleteTargetId = null
+            },
+            onDismiss = { deleteTargetId = null },
+        )
+    }
+    if (deleteSelectedConfirm) {
+        NavoraConfirmDialog(
+            title = stringResource(R.string.playlist_delete_selected_title),
+            body = stringResource(
+                R.string.playlist_delete_selected_body, selectedIds.size,
+            ),
+            confirmText = stringResource(R.string.playlists_delete),
+            onConfirm = {
+                val ids = selectedIds.toList()
+                deleteSelectedConfirm = false
+                selectedIds = emptySet()
+                selectionMode = false
+                scope.launch {
+                    runCatching { repository.deletePlaylists(ids) }
+                        .onFailure { Log.e(TAG, "Delete playlists failed", it) }
+                }
+            },
+            onDismiss = { deleteSelectedConfirm = false },
+        )
+    }
+    if (sortOpen) {
+        NavoraChoiceDialog(
+            title = stringResource(R.string.manager_sort),
+            options = listOf(
+                PlaylistManagerSort.NAME to
+                    stringResource(R.string.manager_sort_name),
+                PlaylistManagerSort.CREATED to
+                    stringResource(R.string.manager_sort_created),
+                PlaylistManagerSort.MODIFIED to
+                    stringResource(R.string.manager_sort_modified),
+            ),
+            selected = managerSort,
+            onPick = {
+                onManagerSortChange(it)
+                sortOpen = false
+            },
+            onDismiss = { sortOpen = false },
+        )
+    }
+    playlists.firstOrNull { it.id == detailsTargetId }?.let { target ->
+        PlaylistDetailsDialog(
+            playlist = target,
+            repository = repository,
+            onDismiss = { detailsTargetId = null },
+        )
+    }
+    if (importUrlOpen && fetchPlaylistText != null) {
+        var url by remember { mutableStateOf("") }
+        var touched by remember { mutableStateOf(false) }
+        val valid = isHttpUrl(url)
+        NavoraDialog(
+            onDismiss = { importUrlOpen = false },
+            title = stringResource(R.string.playlist_import_url),
+            confirmText = stringResource(R.string.playlist_import),
+            confirmEnabled = valid,
+            onConfirm = {
+                if (!valid) return@NavoraDialog
+                importUrlOpen = false
+                val target = url.trim()
+                scope.launch {
+                    val text = runCatching { fetchPlaylistText(target) }
+                        .getOrNull()
+                    if (text == null) {
+                        snackbar.showSnackbar(importFailedMessage)
+                    } else {
+                        importFromText(
+                            text,
+                            target.substringAfterLast('/')
+                                .substringBeforeLast('.')
+                                .ifBlank { "Playlist" },
+                        )
+                    }
+                }
+            },
+        ) {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it; touched = true },
+                label = { Text(stringResource(R.string.playlist_import_url_label)) },
+                singleLine = true,
+                isError = touched && !valid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (touched && !valid) {
+                Text(
+                    text = stringResource(R.string.playlist_url_invalid),
+                    fontSize = 12.sp,
+                    color = NavoraIdentity.LiveRed,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+internal fun isHttpUrl(raw: String): Boolean {
+    val url = raw.trim()
+    if (url.any { it.isWhitespace() }) return false
+    val rest = when {
+        url.startsWith("https://", ignoreCase = true) -> url.drop(8)
+        url.startsWith("http://", ignoreCase = true) -> url.drop(7)
+        else -> return false
+    }
+    val host = rest.substringBefore('/').substringBefore('?')
+    return host.isNotBlank() && host.contains('.')
+}
+
+@Composable
+private fun PlaylistDetailsDialog(
+    playlist: Playlist,
+    repository: LibraryRepository,
+    onDismiss: () -> Unit,
+) {
+    var durationMs by remember(playlist.id) { mutableStateOf<Long?>(null) }
+    androidx.compose.runtime.LaunchedEffect(playlist.id) {
+        durationMs = runCatching {
+            repository.playlistTracksOnce(playlist.id).sumOf { it.durationMs }
+        }.getOrNull()
+    }
+    val dateFormat = remember { DateFormat.getDateTimeInstance() }
+    fun dateText(ms: Long): String =
+        if (ms > 0) dateFormat.format(Date(ms)) else "—"
+    NavoraDialog(
+        onDismiss = onDismiss,
+        title = playlist.name,
+        subtitle = stringResource(R.string.playlist_details),
+        dismissText = stringResource(
+            io.github.asterlywin.navora.core.ui.R.string.dialog_close,
+        ),
+    ) {
+        DetailRow(
+            stringResource(R.string.playlist_details_kind),
+            stringResource(
+                if (playlist.isSmart) {
+                    R.string.playlist_details_smart
+                } else {
+                    R.string.playlist_details_manual
+                },
+            ),
+        )
+        DetailRow(
+            stringResource(R.string.playlist_details_tracks),
+            playlist.trackCount.toString(),
+        )
+        DetailRow(
+            stringResource(R.string.playlist_details_duration),
+            durationMs?.let { formatDuration(it) } ?: "—",
+        )
+        DetailRow(
+            stringResource(R.string.playlist_details_created),
+            dateText(playlist.createdAtMs),
+        )
+        DetailRow(
+            stringResource(R.string.playlist_details_modified),
+            dateText(maxOf(playlist.modifiedAtMs, playlist.createdAtMs)),
+        )
+        if (playlist.isSmart) {
+            DetailRow(
+                stringResource(R.string.smart_auto_update),
+                stringResource(
+                    if (playlist.autoUpdate) {
+                        R.string.playlist_yes
+                    } else {
+                        R.string.playlist_no
+                    },
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
         )
     }
 }
@@ -624,23 +1195,125 @@ private fun PlaylistDetail(
     onBack: () -> Unit,
     trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
     showNumbers: Boolean = false,
+    onTrackPlayed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tracks by repository.observePlaylistTracks(playlist.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
-    var mode by remember { mutableStateOf(TrackListMode.NORMAL) }
+    var modeName by rememberSaveable(playlist.id) {
+        mutableStateOf(TrackListMode.NORMAL.name)
+    }
+    val mode = TrackListMode.entries.firstOrNull { it.name == modeName }
+        ?: TrackListMode.NORMAL
+    fun setMode(value: TrackListMode) {
+        modeName = value.name
+    }
     val selection = remember { TrackSelection() }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable(playlist.id) { mutableStateOf("") }
     var localOrder by remember(playlist.id) { mutableStateOf<List<Track>?>(null) }
     val ordered = localOrder ?: tracks
-    val shown = if (query.isBlank()) {
-        ordered
-    } else {
-        ordered.filter {
-            it.title.contains(query, ignoreCase = true) ||
-                it.artistDisplay.contains(query, ignoreCase = true) ||
-                it.album.contains(query, ignoreCase = true)
+    // Remembered: filtering ran on every recomposition, not just when
+    // the query or the tracks actually changed.
+    val shown = remember(ordered, query) {
+        if (query.isBlank()) {
+            ordered
+        } else {
+            ordered.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.artistDisplay.contains(query, ignoreCase = true) ||
+                    it.album.contains(query, ignoreCase = true)
+            }
+        }
+    }
+
+    fun playAt(index: Int) {
+        val track = shown.getOrNull(index) ?: return
+        if (track.id == currentTrackId) {
+            controller.togglePlayPause()
+        } else {
+            controller.playQueue(shown, index)
+        }
+        onTrackPlayed()
+    }
+
+    val context = LocalContext.current
+    val snackbar = remember { SnackbarHostState() }
+    var addOpen by remember { mutableStateOf(false) }
+    var addFromLibraryOpen by remember { mutableStateOf(false) }
+    var addUrlOpen by remember { mutableStateOf(false) }
+    var clearConfirm by remember { mutableStateOf(false) }
+    var detailMenuOpen by remember { mutableStateOf(false) }
+    val addDoneMessage = stringResource(R.string.add_done, 0)
+    val importFailedMessage = stringResource(R.string.playlists_import_failed)
+
+    fun addTracks(newTracks: List<Track>) {
+        if (newTracks.isEmpty()) return
+        scope.launch {
+            runCatching {
+                newTracks.forEach { repository.upsertExternal(it) }
+                repository.addToPlaylist(playlist.id, newTracks.map { it.id })
+            }.onSuccess {
+                snackbar.showSnackbar(addDoneMessage.format(newTracks.size))
+            }.onFailure { Log.e(TAG, "Add tracks failed", it) }
+        }
+    }
+
+    val addFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val newTracks = uris.map { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val name = uri.lastPathSegment?.substringAfterLast('/')
+                ?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+                ?: "Audio"
+            Track(
+                id = -(uri.toString().hashCode().toLong() and 0x7FFF_FFFFL) - 1,
+                title = name,
+                artist = "",
+                album = "",
+                uri = uri.toString(),
+                mimeType = runCatching {
+                    context.contentResolver.getType(uri)
+                }.getOrNull(),
+                source = TrackSource.EXTERNAL,
+            )
+        }
+        addTracks(newTracks)
+    }
+    val importIntoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val matched = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = context.contentResolver.openInputStream(uri)
+                        ?.use { input ->
+                            val bytes = input.readNBytesCompat(MAX_M3U_BYTES + 1)
+                            if (bytes.size > MAX_M3U_BYTES) error("too large")
+                            String(bytes, Charsets.UTF_8)
+                        } ?: error("unreadable")
+                    val parsed = if (Xspf.looksLike(text, uri.lastPathSegment)) {
+                        Xspf.read(text)
+                    } else {
+                        M3u.read(text)
+                    }
+                    val library = repository.observeTracks().first()
+                    matchEntries(parsed.entries.map { it.location to it }, library)
+                }.getOrNull()
+            }
+            if (matched == null) {
+                snackbar.showSnackbar(importFailedMessage)
+            } else {
+                addTracks(matched)
+            }
         }
     }
 
@@ -671,11 +1344,13 @@ private fun PlaylistDetail(
             )
             if (!playlist.isSmart) {
                 IconButton(onClick = {
-                    mode = if (mode == TrackListMode.SORTING) {
-                        TrackListMode.NORMAL
-                    } else {
-                        TrackListMode.SORTING
-                    }
+                    setMode(
+                        if (mode == TrackListMode.SORTING) {
+                            TrackListMode.NORMAL
+                        } else {
+                            TrackListMode.SORTING
+                        },
+                    )
                 }) {
                     Icon(
                         Icons.Filled.SwapVert,
@@ -686,11 +1361,11 @@ private fun PlaylistDetail(
                 }
             }
             IconButton(onClick = {
-                mode = if (mode == TrackListMode.SELECTION) {
+                if (mode == TrackListMode.SELECTION) {
                     selection.clear()
-                    TrackListMode.NORMAL
+                    setMode(TrackListMode.NORMAL)
                 } else {
-                    TrackListMode.SELECTION
+                    setMode(TrackListMode.SELECTION)
                 }
             }) {
                 Icon(
@@ -701,7 +1376,12 @@ private fun PlaylistDetail(
                 )
             }
             IconButton(
-                onClick = { if (shown.isNotEmpty()) controller.playQueue(shown, 0) },
+                onClick = {
+                    if (shown.isNotEmpty()) {
+                        controller.playQueue(shown, 0)
+                        onTrackPlayed()
+                    }
+                },
                 enabled = shown.isNotEmpty(),
             ) {
                 Icon(
@@ -709,13 +1389,96 @@ private fun PlaylistDetail(
                     contentDescription = stringResource(R.string.playlists_play_all),
                 )
             }
+            IconButton(
+                onClick = {
+                    if (shown.isNotEmpty()) {
+                        controller.playQueue(shown, 0, 0L, shuffle = true)
+                        onTrackPlayed()
+                    }
+                },
+                enabled = shown.isNotEmpty(),
+            ) {
+                Icon(
+                    Icons.Filled.Shuffle,
+                    contentDescription = stringResource(R.string.playlists_play_shuffled),
+                )
+            }
+            IconButton(
+                onClick = { controller.addAllToQueue(shown) },
+                enabled = shown.isNotEmpty(),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.QueueMusic,
+                    contentDescription = stringResource(R.string.playlists_add_to_queue),
+                )
+            }
+            if (!playlist.isSmart) {
+                IconButton(onClick = { addOpen = true }) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = stringResource(R.string.add_files_title),
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { detailMenuOpen = true }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = stringResource(R.string.playlists_more),
+                    )
+                }
+                NavoraDropdownMenu(
+                    expanded = detailMenuOpen,
+                    onDismissRequest = { detailMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(R.string.playlist_update_content))
+                        },
+                        onClick = {
+                            detailMenuOpen = false
+                            scope.launch {
+                                runCatching {
+                                    repository.updatePlaylistContent(playlist.id)
+                                }
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                        },
+                    )
+                    if (!playlist.isSmart) {
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.playlist_clear),
+                                    color = NavoraIdentity.LiveRed,
+                                )
+                            },
+                            onClick = {
+                                clearConfirm = true
+                                detailMenuOpen = false
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = null,
+                                    tint = NavoraIdentity.LiveRed,
+                                )
+                            },
+                            enabled = ordered.isNotEmpty(),
+                        )
+                    }
+                }
+            }
         }
         OutlinedTextField(
             value = query,
             onValueChange = {
                 query = it
                 if (mode == TrackListMode.NORMAL) {
-                    mode = if (it.isBlank()) TrackListMode.NORMAL else TrackListMode.SEARCH
+                    setMode(if (it.isBlank()) TrackListMode.NORMAL else TrackListMode.SEARCH)
                 }
             },
             placeholder = {
@@ -731,7 +1494,7 @@ private fun PlaylistDetail(
                 if (query.isNotEmpty()) {
                     IconButton(onClick = {
                         query = ""
-                        if (mode == TrackListMode.SEARCH) mode = TrackListMode.NORMAL
+                        if (mode == TrackListMode.SEARCH) setMode(TrackListMode.NORMAL)
                     }) {
                         Icon(
                             Icons.Filled.Close,
@@ -767,14 +1530,14 @@ private fun PlaylistDetail(
                     currentTrackId = currentTrackId,
                     mode = mode,
                     selection = selection,
-                    onModeChange = { mode = it },
-                    onPlay = { index -> controller.playQueue(shown, index) },
+                    onModeChange = { setMode(it) },
+                    onPlay = { index -> playAt(index) },
                     menuActions = { selected ->
                         val track = selected.first()
                         TrackMenuActions(
                             play = {
                                 val index = shown.indexOfFirst { it.id == track.id }
-                                if (index >= 0) controller.playQueue(shown, index)
+                                if (index >= 0) playAt(index)
                             },
                             fileInfo = trackActions?.let { { it.onFileInfo(track) } },
                             addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
@@ -816,6 +1579,63 @@ private fun PlaylistDetail(
                             },
                         )
                     },
+                    menuActionsAt = { index, selected ->
+                        val track = selected.first()
+                        TrackMenuActions(
+                            play = { playAt(index) },
+                            fileInfo = trackActions?.let { { it.onFileInfo(track) } },
+                            addBookmark = trackActions?.let { { it.onAddBookmark(selected) } },
+                            addToQueue = { controller.addAllToQueue(selected) },
+                            insertAfterPlaying = { controller.playNextAll(selected) },
+                            queueManager = trackActions?.let { { it.onOpenQueue() } },
+                            addToQueueBeginning = {
+                                controller.addToQueueBeginning(selected)
+                            },
+                            removeFromQueue = {
+                                val queue = controller.state.value.queue
+                                queue.indices.reversed()
+                                    .filter { queue[it].id == track.id }
+                                    .forEach { controller.removeFromQueue(it) }
+                            },
+                            clearQueue = { controller.clearQueue() },
+                            share = trackActions?.let { { it.onShare(selected) } },
+                            copyTo = trackActions?.let { { it.onCopyTo(selected) } },
+                            moveTo = trackActions?.let { { it.onMoveTo(selected) } },
+                            sendToPlaylists = trackActions?.let {
+                                { it.onSendToPlaylists(selected) }
+                            },
+                            setRingtone = trackActions?.let { { it.onSetRingtone(track) } },
+                            removeFromPlaylist = if (playlist.isSmart) {
+                                null
+                            } else {
+                                {
+                                    // Remove exactly this occurrence: in the
+                                    // unfiltered list the shown index IS the
+                                    // ordered index; under search, remove the
+                                    // n-th occurrence of the id, where n is
+                                    // its occurrence number in the shown list.
+                                    val at = if (query.isBlank()) {
+                                        index
+                                    } else {
+                                        val occurrence = shown.take(index)
+                                            .count { it.id == track.id }
+                                        var seen = -1
+                                        ordered.indexOfFirst {
+                                            it.id == track.id && ++seen == occurrence
+                                        }
+                                    }
+                                    if (at in ordered.indices) {
+                                        val kept = ordered.filterIndexed { i, _ -> i != at }
+                                        localOrder = kept
+                                        persist(kept)
+                                    }
+                                }
+                            },
+                            removeFromDevice = trackActions?.let {
+                                { it.onRemoveFromDevice(selected) }
+                            },
+                        )
+                    },
                     onReorder = if (playlist.isSmart || query.isNotBlank()) {
                         null
                     } else {
@@ -833,37 +1653,50 @@ private fun PlaylistDetail(
                         count = selection.count,
                         onClose = {
                             selection.clear()
-                            mode = TrackListMode.NORMAL
+                            setMode(TrackListMode.NORMAL)
                         },
                         onSelectAll = { selection.selectAll(shown.map { it.id }) },
                         onInvert = { selection.invert(shown.map { it.id }) },
                         onAddToQueue = {
-                            controller.addAllToQueue(
-                                shown.filter { it.id in selection.selectedIds },
-                            )
+controller.addAllToQueue(selection.selectedTracks(shown))
                             selection.clear()
-                            mode = TrackListMode.NORMAL
+                            setMode(TrackListMode.NORMAL)
                         },
                         onSendToPlaylists = trackActions?.let { actions ->
                             {
-                                actions.onSendToPlaylists(
-                                    shown.filter { it.id in selection.selectedIds },
-                                )
+actions.onSendToPlaylists(selection.selectedTracks(shown))
                                 selection.clear()
-                                mode = TrackListMode.NORMAL
+                                setMode(TrackListMode.NORMAL)
                             }
                         },
                         onDelete = if (playlist.isSmart) {
                             null
                         } else {
                             {
-                                val kept = ordered.filter {
-                                    it.id !in selection.selectedIds
+                                // Occurrence-aware removal: unfiltered, the
+                                // selected shown indices are ordered indices;
+                                // under search, drop that many occurrences
+                                // of each selected id from the full list.
+                                val kept = if (query.isBlank()) {
+                                    val drop = selection.selectedIndices(shown).toSet()
+                                    ordered.filterIndexed { i, _ -> i !in drop }
+                                } else {
+                                    val dropCounts = selection.selectedTracks(shown)
+                                        .groupingBy { it.id }.eachCount().toMutableMap()
+                                    ordered.filter { track ->
+                                        val left = dropCounts[track.id] ?: 0
+                                        if (left > 0) {
+                                            dropCounts[track.id] = left - 1
+                                            false
+                                        } else {
+                                            true
+                                        }
+                                    }
                                 }
                                 localOrder = kept
                                 persist(kept)
                                 selection.clear()
-                                mode = TrackListMode.NORMAL
+                                setMode(TrackListMode.NORMAL)
                             }
                         },
                         deleteContentDescription = stringResource(
@@ -875,7 +1708,7 @@ private fun PlaylistDetail(
                 }
                 if (mode == TrackListMode.SORTING) {
                     SortingActionBar(
-                        onDone = { mode = TrackListMode.NORMAL },
+                        onDone = { setMode(TrackListMode.NORMAL) },
                         onSortAsc = {
                             val sorted = ordered.sortedBy { it.title.lowercase() }
                             localOrder = sorted
@@ -897,39 +1730,195 @@ private fun PlaylistDetail(
             }
         }
     }
-}
+    SnackbarHost(snackbar)
 
-@Composable
-private fun NameDialog(
-    title: String,
-    initial: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var name by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(R.string.playlists_name_label)) },
-                singleLine = true,
+    // W7 unified add-files flow (audit §5): library / files / URL / import.
+    if (addOpen) {
+        NavoraDialog(
+            onDismiss = { addOpen = false },
+            title = stringResource(R.string.add_files_title),
+            subtitle = playlist.name,
+        ) {
+            NavoraChoiceRow(
+                label = stringResource(R.string.add_from_library),
+                selected = false,
+                onClick = { addOpen = false; addFromLibraryOpen = true },
             )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (name.isNotBlank()) onConfirm(name.trim()) },
-                enabled = name.isNotBlank(),
-            ) { Text(stringResource(R.string.playlists_save)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.playlists_cancel))
+            NavoraChoiceRow(
+                label = stringResource(R.string.add_from_files),
+                selected = false,
+                onClick = {
+                    addOpen = false
+                    addFilesLauncher.launch(arrayOf("audio/*"))
+                },
+            )
+            NavoraChoiceRow(
+                label = stringResource(R.string.add_from_url),
+                selected = false,
+                onClick = { addOpen = false; addUrlOpen = true },
+            )
+            NavoraChoiceRow(
+                label = stringResource(R.string.add_import_playlist),
+                selected = false,
+                onClick = {
+                    addOpen = false
+                    importIntoLauncher.launch(
+                        arrayOf(
+                            "audio/x-mpegurl", "audio/mpegurl",
+                            "application/x-mpegurl", "*/*",
+                        ),
+                    )
+                },
+            )
+        }
+    }
+    if (addFromLibraryOpen) {
+        val library by repository.observeTracks()
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+        var query by remember { mutableStateOf("") }
+        var picked by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        val shownLibrary = if (query.isBlank()) {
+            library
+        } else {
+            library.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.artistDisplay.contains(query, ignoreCase = true)
             }
-        },
-    )
+        }
+        NavoraDialog(
+            onDismiss = { addFromLibraryOpen = false },
+            title = stringResource(R.string.add_from_library),
+            subtitle = playlist.name,
+            confirmText = stringResource(R.string.add_selected, picked.size),
+            confirmEnabled = picked.isNotEmpty(),
+            onConfirm = {
+                addTracks(library.filter { it.id in picked })
+                addFromLibraryOpen = false
+            },
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = {
+                    Text(
+                        stringResource(R.string.add_library_search),
+                        maxLines = 1,
+                    )
+                },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.size(8.dp))
+            LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                items(shownLibrary, key = { it.id }) { track ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                picked = if (track.id in picked) {
+                                    picked - track.id
+                                } else {
+                                    picked + track.id
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SelectionMarker(track.id in picked)
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                track.title,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 14.sp,
+                            )
+                            if (track.artistDisplay.isNotBlank()) {
+                                Text(
+                                    track.artistDisplay,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Text(
+                            formatDuration(track.durationMs),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (addUrlOpen) {
+        var url by remember { mutableStateOf("") }
+        var touched by remember { mutableStateOf(false) }
+        val valid = isHttpUrl(url)
+        NavoraDialog(
+            onDismiss = { addUrlOpen = false },
+            title = stringResource(R.string.add_from_url),
+            confirmText = stringResource(R.string.playlists_save),
+            confirmEnabled = valid,
+            onConfirm = {
+                if (!valid) return@NavoraDialog
+                val target = url.trim()
+                addUrlOpen = false
+                addTracks(
+                    listOf(
+                        Track(
+                            id = -(target.hashCode().toLong() and
+                                0x7FFF_FFFFL) - 1,
+                            title = target.substringAfterLast('/')
+                                .substringBefore('?')
+                                .ifBlank { target },
+                            artist = "",
+                            album = "",
+                            uri = target,
+                            source = TrackSource.RADIO,
+                        ),
+                    ),
+                )
+            },
+        ) {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it; touched = true },
+                label = { Text(stringResource(R.string.add_url_label)) },
+                singleLine = true,
+                isError = touched && !valid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (touched && !valid) {
+                Text(
+                    text = stringResource(R.string.playlist_url_invalid),
+                    fontSize = 12.sp,
+                    color = NavoraIdentity.LiveRed,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+    }
+    if (clearConfirm) {
+        NavoraConfirmDialog(
+            title = stringResource(R.string.playlist_clear_confirm_title),
+            body = stringResource(
+                R.string.playlist_clear_confirm_body, playlist.name,
+            ),
+            confirmText = stringResource(R.string.playlist_clear),
+            onConfirm = {
+                clearConfirm = false
+                localOrder = emptyList()
+                persist(emptyList())
+            },
+            onDismiss = { clearConfirm = false },
+        )
+    }
 }
 
 /**

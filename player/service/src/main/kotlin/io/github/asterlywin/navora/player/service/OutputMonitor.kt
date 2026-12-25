@@ -31,6 +31,14 @@ internal class OutputMonitor(context: Context) {
 
     private var appliedDevice: AudioDeviceInfo? = null
 
+    // applyBitPerfect runs on every DSP settings emission (slider ticks):
+    // re-querying devices/mixer attributes each time is binder churn on
+    // the main thread. Cache the verdict briefly; a device change is
+    // picked up within the revalidation window.
+    private var cachedRequested: Boolean? = null
+    private var cachedState: BitPerfectState = BitPerfectState.OFF
+    private var cachedAtMs: Long = 0L
+
     /** The USB output device, if one is attached. */
     fun usbDevice(): AudioDeviceInfo? =
         audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -45,6 +53,18 @@ internal class OutputMonitor(context: Context) {
      * [BitPerfectState.ACTIVE] only when the system accepted it.
      */
     fun applyBitPerfect(requested: Boolean): BitPerfectState {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (cachedRequested == requested && now - cachedAtMs < REVALIDATE_MS) {
+            return cachedState
+        }
+        val state = applyBitPerfectUncached(requested)
+        cachedRequested = requested
+        cachedState = state
+        cachedAtMs = now
+        return state
+    }
+
+    private fun applyBitPerfectUncached(requested: Boolean): BitPerfectState {
         if (!requested) {
             clearBitPerfect()
             return BitPerfectState.OFF
@@ -67,6 +87,7 @@ internal class OutputMonitor(context: Context) {
     }
 
     fun clearBitPerfect() {
+        cachedRequested = null
         val device = appliedDevice ?: return
         appliedDevice = null
         if (Build.VERSION.SDK_INT >= 34) {
@@ -78,13 +99,19 @@ internal class OutputMonitor(context: Context) {
 
     /** Snapshot for the DSP page: device + the current file's real format. */
     fun report(player: Player, bitPerfect: BitPerfectState): OutputReport {
-        val usb = usbDevice()
-        val device = usb ?: audioManager
-            ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        val outputs = audioManager
+            ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        val usb = outputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+        }
+        val device = usb ?: outputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        }
         val format: Format? = runCatching {
             player.currentTracks.groups
                 .firstOrNull { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO }
@@ -117,6 +144,7 @@ internal class OutputMonitor(context: Context) {
     }
 
     private companion object {
+        const val REVALIDATE_MS = 2_000L
         val MEDIA_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)

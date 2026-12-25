@@ -31,20 +31,19 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     @Volatile private var settings: EqualizerSettings = EqualizerSettings()
     @Volatile private var bypassed: Boolean = false
-    @Volatile private var filters: Filters? = null
+    // Audio-thread confined: update() only publishes settings; filters
+    // are (re)built in queueInput/onConfigure. Building them on the
+    // caller's thread raced queueInput over the shared state arrays and
+    // read sampleRate/channels with no happens-before edge.
+    private var filters: Filters? = null
+    private var appliedSettings: EqualizerSettings? = null
     private var sampleRate = 0
     private var channels = 0
     private var encoding = C.ENCODING_INVALID
 
     /** Called from any thread; the next buffer is shaped by it. */
     fun update(settings: EqualizerSettings) {
-        if (settings == this.settings) return
         this.settings = settings
-        filters = if (sampleRate > 0) {
-            Filters.of(settings, sampleRate, channels, previous = filters)
-        } else {
-            null
-        }
     }
 
     /** Bit-perfect: samples pass through exactly as decoded. */
@@ -61,6 +60,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         channels = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
+        appliedSettings = settings
         filters = Filters.of(settings, sampleRate, channels, previous = null)
         return inputAudioFormat
     }
@@ -68,6 +68,10 @@ class EqualizerProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
+        if (sampleRate > 0 && appliedSettings != settings) {
+            appliedSettings = settings
+            filters = Filters.of(settings, sampleRate, channels, previous = filters)
+        }
         val out = replaceOutputBuffer(bytes)
         val shape = if (bypassed) null else filters?.takeIf { settings.isAudible }
         if (channels <= 0 || sampleRate <= 0 || shape == null) {
@@ -100,6 +104,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     override fun onReset() {
         filters = null
+        appliedSettings = null
         sampleRate = 0
         channels = 0
         encoding = C.ENCODING_INVALID

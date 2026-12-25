@@ -15,34 +15,45 @@ object LibraryGrouping {
      * is stable and total; unknown year (0) sorts last ascending.
      */
     fun sortTracks(tracks: List<Track>, sort: TrackSort, ascending: Boolean = true): List<Track> {
-        val byTitle = compareBy<Track> { sortKey(it.title) }
-            .thenBy { sortKey(it.artistDisplay) }
-            .thenBy { it.id }
+        // Decorate-sort-undecorate: sortKey() lowercases + normalizes, and
+        // a comparator calling it per comparison made a 10k-track sort do
+        // ~10^5 string rebuilds (smart-playlist refresh after every play).
+        // Keys are computed once per track here.
+        class Keyed(val track: Track) {
+            val title: String = sortKey(track.title)
+            val artist: String = sortKey(track.artistDisplay)
+            val album: String = sortKey(track.album)
+        }
+        val byTitle = compareBy<Keyed> { it.title }
+            .thenBy { it.artist }
+            .thenBy { it.track.id }
         val comparator = when (sort) {
             TrackSort.TITLE -> byTitle
-            TrackSort.ARTIST -> compareBy<Track> { sortKey(it.artistDisplay) }
-                .thenBy { sortKey(it.album) }
-                .thenBy { it.discNumber }
-                .thenBy { it.trackNumber }
+            TrackSort.ARTIST -> compareBy<Keyed> { it.artist }
+                .thenBy { it.album }
+                .thenBy { it.track.discNumber }
+                .thenBy { it.track.trackNumber }
                 .then(byTitle)
-            TrackSort.ALBUM -> compareBy<Track> { sortKey(it.album) }
-                .thenBy { it.discNumber }
-                .thenBy { it.trackNumber }
+            TrackSort.ALBUM -> compareBy<Keyed> { it.album }
+                .thenBy { it.track.discNumber }
+                .thenBy { it.track.trackNumber }
                 .then(byTitle)
-            TrackSort.YEAR -> compareBy<Track> { if (it.year <= 0) Int.MAX_VALUE else it.year }
-                .thenBy { sortKey(it.album) }
-                .thenBy { it.trackNumber }
+            TrackSort.YEAR -> compareBy<Keyed> {
+                if (it.track.year <= 0) Int.MAX_VALUE else it.track.year
+            }
+                .thenBy { it.album }
+                .thenBy { it.track.trackNumber }
                 .then(byTitle)
-            TrackSort.DURATION -> compareBy<Track> { it.durationMs.coerceAtLeast(0L) }
+            TrackSort.DURATION -> compareBy<Keyed> { it.track.durationMs.coerceAtLeast(0L) }
                 .then(byTitle)
-            TrackSort.DATE_ADDED -> compareBy<Track> { it.dateAddedSec }
+            TrackSort.DATE_ADDED -> compareBy<Keyed> { it.track.dateAddedSec }
                 .then(byTitle)
-            TrackSort.RATING -> compareBy<Track> { it.rating.coerceIn(0, 5) }
+            TrackSort.RATING -> compareBy<Keyed> { it.track.rating.coerceIn(0, 5) }
                 .then(byTitle)
-            TrackSort.PLAY_COUNT -> compareBy<Track> { it.playCount.coerceAtLeast(0) }
+            TrackSort.PLAY_COUNT -> compareBy<Keyed> { it.track.playCount.coerceAtLeast(0) }
                 .then(byTitle)
         }
-        val sorted = tracks.sortedWith(comparator)
+        val sorted = tracks.map { Keyed(it) }.sortedWith(comparator).map { it.track }
         return if (ascending) sorted else sorted.reversed()
     }
 
@@ -55,11 +66,11 @@ object LibraryGrouping {
                     artist = key.second,
                     year = albumTracks.maxOf { it.year },
                     trackCount = albumTracks.size,
-                    artworkUri = albumTracks.firstNotNullOfOrNull { it.artworkUri },
+                    artworkUri = coverUri(albumTracks),
                     trackIds = ordered.map { it.id },
                 )
             }
-            .sortedWith(compareBy({ sortKey(it.title) }, { sortKey(it.artist) }))
+            .sortedBy { sortKey(it.title) + "\u0000" + sortKey(it.artist) }
 
     fun artists(tracks: List<Track>): List<Artist> =
         tracks.groupBy { it.artistDisplay }
@@ -80,11 +91,11 @@ object LibraryGrouping {
                 Genre(
                     name = name,
                     trackCount = genreTracks.size,
-                    artworkUri = genreTracks.firstNotNullOfOrNull { it.artworkUri },
+                    artworkUri = coverUri(genreTracks),
                     trackIds = sortTracks(genreTracks, TrackSort.ARTIST).map { it.id },
                 )
             }
-            .sortedWith(compareBy({ it.name.isBlank() }, { sortKey(it.name) }))
+            .sortedBy { (if (it.name.isBlank()) "1" else "0") + sortKey(it.name) }
 
     /** Years, newest first; tracks without a year tag group under 0, last. */
     fun years(tracks: List<Track>): List<YearGroup> =
@@ -93,7 +104,7 @@ object LibraryGrouping {
                 YearGroup(
                     year = year,
                     trackCount = yearTracks.size,
-                    artworkUri = yearTracks.firstNotNullOfOrNull { it.artworkUri },
+                    artworkUri = coverUri(yearTracks),
                     trackIds = sortTracks(yearTracks, TrackSort.ALBUM).map { it.id },
                 )
             }
@@ -106,11 +117,20 @@ object LibraryGrouping {
                 FolderGroup(
                     path = path,
                     trackCount = folderTracks.size,
-                    artworkUri = folderTracks.firstNotNullOfOrNull { it.artworkUri },
+                    artworkUri = coverUri(folderTracks),
                     trackIds = sortTracks(folderTracks, TrackSort.TITLE).map { it.id },
                 )
             }
             .sortedBy { sortKey(it.path) }
+
+    /**
+     * Group cover: prefer a track that has artwork AND a real album name —
+     * a stray cover on an untagged track (blank album) must not become the
+     * face of the whole group when a properly tagged cover exists.
+     */
+    fun coverUri(tracks: List<Track>): String? =
+        tracks.firstOrNull { it.artworkUri != null && it.album.isNotBlank() }?.artworkUri
+            ?: tracks.firstNotNullOfOrNull { it.artworkUri }
 
     /**
      * Sort/search key: lower-cased, leading "the " dropped, Arabic/Persian letter variants
@@ -157,7 +177,8 @@ object LibrarySubViews {
             TrackSubView.NEW -> tracks
                 .filter {
                     it.dateAddedSec > 0 &&
-                        (nowMs - it.dateAddedSec * 1000) in 0..NEW_WINDOW_MS
+                        (nowMs - it.dateAddedSec.coerceAtMost(Long.MAX_VALUE / 1000) * 1000) in
+                        0..NEW_WINDOW_MS
                 }
                 .sortedByDescending { it.dateAddedSec }
             TrackSubView.NOT_PLAYED -> tracks
@@ -180,8 +201,37 @@ object LibrarySubViews {
                 .take(TOP_LIMIT)
         }
 
-    fun counts(tracks: List<Track>, nowMs: Long): Map<TrackSubView, Int> =
-        TrackSubView.entries.associateWith { tracks(tracks, it, nowMs).size }
+    fun counts(tracks: List<Track>, nowMs: Long): Map<TrackSubView, Int> {
+        // Count in one pass: the old form ran tracks() per view, sorting
+        // the whole library several times just to read .size.
+        var newCount = 0
+        var notPlayed = 0
+        var recentlyPlayed = 0
+        var forgotten = 0
+        var played = 0
+        for (track in tracks) {
+            if (track.dateAddedSec > 0 &&
+                (nowMs - track.dateAddedSec.coerceAtMost(Long.MAX_VALUE / 1000) * 1000) in
+                0..NEW_WINDOW_MS
+            ) {
+                newCount++
+            }
+            if (track.playCount <= 0 && track.lastPlayedAtMs <= 0) notPlayed++
+            if (track.lastPlayedAtMs > 0) {
+                recentlyPlayed++
+                if (nowMs - track.lastPlayedAtMs >= FORGOTTEN_WINDOW_MS) forgotten++
+            }
+            if (track.playCount > 0) played++
+        }
+        return mapOf(
+            TrackSubView.ALL to tracks.size,
+            TrackSubView.NEW to newCount,
+            TrackSubView.NOT_PLAYED to notPlayed,
+            TrackSubView.RECENTLY_PLAYED to recentlyPlayed,
+            TrackSubView.FORGOTTEN to forgotten,
+            TrackSubView.TOP_100 to minOf(TOP_LIMIT, played),
+        )
+    }
 }
 
 /** Library / group statistics (audit: Statistics… in page and group menus). */
