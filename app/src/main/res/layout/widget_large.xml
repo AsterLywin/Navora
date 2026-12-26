@@ -5,6 +5,7 @@
      Transport + progress stay physical LTR in every language. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
+    android:layoutDirection="ltr"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
@@ -145,7 +146,7 @@
         <ImageButton
             android:id="@+id/widget_previous"
             android:layout_width="0dp"
-            android:layout_height="48dp"
+            android:layout_height="44dp"
             android:layout_weight="1"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/widget_previous"
@@ -165,7 +166,7 @@
         <ImageButton
             android:id="@+id/widget_next"
             android:layout_width="0dp"
-            android:layout_height="48dp"
+            android:layout_height="44dp"
             android:layout_weight="1"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/widget_next"

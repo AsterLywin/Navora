@@ -50,8 +50,35 @@ internal fun sendPlaybackCommand(context: Context, command: String) {
         action = PlaybackService.ACTION_COMMAND
         putExtra(PlaybackService.EXTRA_COMMAND, command)
     }
-    ContextCompat.startForegroundService(context, intent)
+    // Tile clicks only: widget buttons use a getForegroundService
+    // PendingIntent straight to the service (see WidgetProvider), so a
+    // cold click never trampolines through a broadcast receiver, which
+    // Android 12+/MIUI can refuse with
+    // ForegroundServiceStartNotAllowedException.
+    runCatching { ContextCompat.startForegroundService(context, intent) }
+        .onFailure {
+            android.util.Log.e("NavoraWidget", "Tile command $command failed", it)
+        }
 }
+
+/**
+ * Cold-safe widget command intent: foreground-service PendingIntent
+ * straight to [PlaybackService] (see WidgetProvider.actionIntent).
+ */
+internal fun widgetCommandPendingIntent(
+    context: Context,
+    command: String,
+    requestCode: Int,
+): android.app.PendingIntent = android.app.PendingIntent.getForegroundService(
+    context,
+    requestCode,
+    Intent(context, PlaybackService::class.java).apply {
+        action = PlaybackService.ACTION_COMMAND
+        putExtra(PlaybackService.EXTRA_COMMAND, command)
+    },
+    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+        android.app.PendingIntent.FLAG_IMMUTABLE,
+)
 
 /** Pure widget decisions, unit-tested without a widget host. */
 object WidgetLogic {
@@ -74,6 +101,103 @@ object WidgetLogic {
     /** Kinds that paint a progress bar (and thus join the ticker). */
     fun hasProgress(kind: Kind): Boolean =
         kind == Kind.LARGE || kind == Kind.TEXT_ONLY || kind == Kind.LARGE_COVER
+
+
+    /**
+     * Canonical structure of one widget kind: the single source both
+     * the RemoteViews layouts and the config preview render from, so
+     * preview and painted widget can never drift apart. Physical order
+     * is left-to-right in every language (root layoutDirection=ltr):
+     * artwork, title/artist, transport prev/play/next, favorite last.
+     * Button sizes are uniform: side 44dp, play 52dp (compact 40/48
+     * where the box is smallest).
+     */
+    data class Spec(
+        val artwork: Boolean,
+        val coverDp: Int,
+        val artist: Boolean,
+        val album: Boolean,
+        val queueInfo: Boolean,
+        val progress: Boolean,
+        val shuffle: Boolean,
+        val repeat: Boolean,
+        val favorite: Boolean,
+        val seekButtons: Boolean,
+        val queueList: Boolean,
+        /** Transport on its own row below; false = right of the title. */
+        val transportBelow: Boolean,
+        val sideButtonDp: Int,
+        val playButtonDp: Int,
+    )
+
+    fun spec(kind: Kind): Spec = when (kind) {
+        Kind.COMPACT -> Spec(
+            artwork = false, coverDp = 0, artist = false, album = false,
+            queueInfo = false, progress = false, shuffle = false,
+            repeat = false, favorite = true, seekButtons = false,
+            queueList = false, transportBelow = false,
+            sideButtonDp = 40, playButtonDp = 48,
+        )
+        Kind.STANDARD -> Spec(
+            artwork = true, coverDp = 56, artist = true, album = false,
+            queueInfo = false, progress = false, shuffle = false,
+            repeat = false, favorite = false, seekButtons = false,
+            queueList = false, transportBelow = false,
+            sideButtonDp = 44, playButtonDp = 52,
+        )
+        Kind.LARGE -> Spec(
+            artwork = true, coverDp = 84, artist = true, album = true,
+            queueInfo = true, progress = true, shuffle = true,
+            repeat = true, favorite = true, seekButtons = true,
+            queueList = false, transportBelow = true,
+            sideButtonDp = 44, playButtonDp = 52,
+        )
+        Kind.COVER_ONLY -> Spec(
+            artwork = true, coverDp = 0, artist = false, album = false,
+            queueInfo = false, progress = false, shuffle = false,
+            repeat = false, favorite = false, seekButtons = false,
+            queueList = false, transportBelow = true,
+            sideButtonDp = 44, playButtonDp = 52,
+        )
+        Kind.TEXT_ONLY -> Spec(
+            artwork = false, coverDp = 0, artist = true, album = true,
+            queueInfo = false, progress = true, shuffle = false,
+            repeat = false, favorite = true, seekButtons = false,
+            queueList = false, transportBelow = true,
+            sideButtonDp = 44, playButtonDp = 52,
+        )
+        Kind.LARGE_COVER -> Spec(
+            artwork = true, coverDp = 0, artist = true, album = false,
+            queueInfo = false, progress = true, shuffle = true,
+            repeat = true, favorite = true, seekButtons = false,
+            queueList = false, transportBelow = true,
+            sideButtonDp = 44, playButtonDp = 52,
+        )
+        Kind.QUEUE -> Spec(
+            artwork = true, coverDp = 48, artist = true, album = false,
+            queueInfo = false, progress = false, shuffle = false,
+            repeat = false, favorite = false, seekButtons = false,
+            queueList = true, transportBelow = false,
+            sideButtonDp = 44, playButtonDp = 52,
+        )
+    }
+
+    /**
+     * Reconcile the persisted snapshot with the live player for one
+     * paint: live state wins while the service is alive; a dead
+     * service is never "playing" (keep the last track so play resumes
+     * it); a live-but-still-restoring service with no track yet keeps
+     * the snapshot's track info instead of blanking the widget.
+     */
+    fun reconcile(
+        snapshot: WidgetPrefs.LastState,
+        live: WidgetPrefs.LastState?,
+    ): WidgetPrefs.LastState = when {
+        live == null -> snapshot.copy(playing = false)
+        !live.hasTrack && snapshot.hasTrack ->
+            snapshot.copy(playing = false)
+        else -> live
+    }
 
     fun layoutRes(kind: Kind): Int = when (kind) {
         Kind.COMPACT -> R.layout.widget_compact
@@ -719,35 +843,11 @@ object WidgetPrefs {
 
     fun lastState(context: Context): LastState {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // The in-process bus is only trustworthy while the service that
-        // feeds it is alive. After process death the bus holds its default
-        // (or a stale snapshot), so a non-null track there proves nothing;
-        // the persisted last state is the truth then.
-        if (PlaybackService.instance.value != null) {
-            val live = PlaybackBus.state.value
-            return LastState(
-                title = live.currentTrack?.title.orEmpty(),
-                artist = live.currentTrack?.artistDisplay.orEmpty(),
-                artwork = live.currentTrack?.artworkUri,
-                playing = live.isPlaying,
-                hasTrack = live.currentTrack != null,
-                album = live.currentTrack?.album.orEmpty(),
-                streamTitle = live.streamTitle,
-                shuffle = live.shuffle,
-                repeat = live.repeat.name,
-                favorite = live.currentTrack?.isFavorite == true,
-                positionMs = live.positionMs,
-                durationMs = live.durationMs,
-                queueIndex = live.currentIndex,
-                queueCount = live.queue.size,
-                savedAtMs = System.currentTimeMillis(),
-            )
-        }
-        return LastState(
+        val snapshot = LastState(
             title = prefs.getString("last_title", "").orEmpty(),
             artist = prefs.getString("last_artist", "").orEmpty(),
             artwork = prefs.getString("last_artwork", null),
-            playing = false, // a dead process is not playing
+            playing = prefs.getBoolean("last_playing", false),
             hasTrack = prefs.getBoolean("last_has_track", false),
             album = prefs.getString("last_album", "").orEmpty(),
             streamTitle = prefs.getString("last_stream_title", null),
@@ -760,6 +860,30 @@ object WidgetPrefs {
             queueCount = prefs.getInt("last_queue_count", 0),
             savedAtMs = prefs.getLong("last_saved_at_ms", 0L),
         )
+        // The in-process bus is only trustworthy while the service that
+        // feeds it is alive; reconcile() decides snapshot vs live.
+        val live = if (PlaybackService.instance.value != null) {
+            val state = PlaybackBus.state.value
+            LastState(
+                title = state.currentTrack?.title.orEmpty(),
+                artist = state.currentTrack?.artistDisplay.orEmpty(),
+                artwork = state.currentTrack?.artworkUri,
+                playing = state.isPlaying,
+                hasTrack = state.currentTrack != null,
+                album = state.currentTrack?.album.orEmpty(),
+                streamTitle = state.streamTitle,
+                shuffle = state.shuffle,
+                repeat = state.repeat.name,
+                favorite = state.currentTrack?.isFavorite == true,
+                positionMs = state.positionMs,
+                durationMs = state.durationMs,
+                queueIndex = state.currentIndex,
+                queueCount = state.queue.size,
+                savedAtMs = System.currentTimeMillis(),
+            )
+        } else {
+            null
+        }
+        return WidgetLogic.reconcile(snapshot, live)
     }
 }
-

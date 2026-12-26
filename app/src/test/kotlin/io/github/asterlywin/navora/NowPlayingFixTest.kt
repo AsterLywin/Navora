@@ -292,11 +292,11 @@ class NowPlayingFixTest {
         compose.onNodeWithContentDescription("More options").assertExists()
         // Waveform + transport + second row.
         compose.onNodeWithContentDescription("Seek").assertExists()
-        compose.onNodeWithContentDescription("Shuffle").assertExists()
+        compose.onNodeWithContentDescription("Shuffle: off").assertExists()
         compose.onNodeWithContentDescription("Previous").assertExists()
         compose.onNodeWithContentDescription("Pause").assertExists()
         compose.onNodeWithContentDescription("Next").assertExists()
-        compose.onNodeWithContentDescription("Repeat").assertExists()
+        compose.onNodeWithContentDescription("Repeat: off").assertExists()
         compose.onNodeWithText("1/2").assertExists()
         compose.onNodeWithText("A-B").assertExists()
         // Rating stars are gone from the player even for a rated

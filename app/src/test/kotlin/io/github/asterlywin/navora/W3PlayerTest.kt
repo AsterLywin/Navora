@@ -225,9 +225,9 @@ class W3FlowTest {
         assertEquals(2, controller.state.value.currentIndex)
         compose.onNodeWithContentDescription("Previous").performClick()
         assertEquals(1, controller.state.value.currentIndex)
-        compose.onNodeWithContentDescription("Shuffle").performClick()
+        compose.onNodeWithContentDescription("Shuffle: off").performClick()
         assertTrue(controller.state.value.shuffle)
-        compose.onNodeWithContentDescription("Repeat").performClick()
+        compose.onNodeWithContentDescription("Repeat: off").performClick()
         assertEquals(RepeatMode.ALL, controller.state.value.repeat)
 
         // Speed value opens the tempo slider; setting it changes speed.

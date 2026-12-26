@@ -149,7 +149,9 @@ class WidgetConfigTest {
         compose.waitForIdle()
         // Live preview + resize banner + three color slots.
         compose.onNodeWithText("Daramet").assertExists()
-        compose.onNodeWithText("Themoons - Single").assertExists()
+        // Preview matches the real standard widget: artist line only,
+        // no joined artist-album, no gear/favorite/progress.
+        compose.onNodeWithText("Themoons").assertExists()
         compose.onNodeWithText(
             "After placing the widget on your home screen, you can " +
                 "resize it. Just long-press the widget to activate " +

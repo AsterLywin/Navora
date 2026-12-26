@@ -40,6 +40,14 @@ import kotlin.concurrent.thread
 class NavoraWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
+            // Fresh process after boot/update: repaint reconciled state
+            // (dead player shows play, never a stale pause).
+            refreshAll(context)
+            return
+        }
         if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE) {
             // Painting decodes artwork; keep it off the main thread and
             // hold the broadcast open with goAsync() until it is done.
@@ -223,15 +231,15 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 )
                 views.setOnClickPendingIntent(
                     R.id.widget_play_pause,
-                    actionIntent(context, ACTION_TOGGLE, 1),
+                    actionIntent(context, "TOGGLE", 1),
                 )
                 views.setOnClickPendingIntent(
                     R.id.widget_next,
-                    actionIntent(context, ACTION_NEXT, 2),
+                    actionIntent(context, "NEXT", 2),
                 )
                 views.setOnClickPendingIntent(
                     R.id.widget_previous,
-                    actionIntent(context, ACTION_PREVIOUS, 3),
+                    actionIntent(context, "PREVIOUS", 3),
                 )
                 when (kind) {
                     WidgetLogic.Kind.COMPACT -> paintFavorite(context, views, state, effective)
@@ -371,7 +379,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(
                 R.id.widget_favorite,
-                actionIntent(context, NavoraWidgetActionReceiver.ACTION_FAVORITE, 7),
+                actionIntent(context, "TOGGLE_FAVORITE", 7),
             )
         }
 
@@ -403,11 +411,11 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             // size is the user's seek-step setting in the service).
             views.setOnClickPendingIntent(
                 R.id.widget_seek_back,
-                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_BACKWARD, 8),
+                actionIntent(context, "SEEK_BACKWARD", 8),
             )
             views.setOnClickPendingIntent(
                 R.id.widget_seek_forward,
-                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_FORWARD, 9),
+                actionIntent(context, "SEEK_FORWARD", 9),
             )
         }
 
@@ -492,7 +500,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(
                 R.id.widget_shuffle,
-                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SHUFFLE, 5),
+                actionIntent(context, "TOGGLE_SHUFFLE", 5),
             )
             views.setImageViewResource(
                 R.id.widget_repeat,
@@ -514,7 +522,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(
                 R.id.widget_repeat,
-                actionIntent(context, NavoraWidgetActionReceiver.ACTION_REPEAT, 6),
+                actionIntent(context, "CYCLE_REPEAT", 6),
             )
             paintFavorite(context, views, state, effective)
         }
@@ -640,13 +648,16 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             return colors
         }
 
-        private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent =
-            PendingIntent.getBroadcast(
-                context,
-                requestCode,
-                Intent(context, NavoraWidgetActionReceiver::class.java).setAction(action),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+        /**
+         * Cold-safe command intent: a foreground-service PendingIntent
+         * straight to [PlaybackService], so a click after process
+         * death starts the service directly. The old broadcast-
+         * receiver trampoline could be refused on Android 12+/MIUI
+         * (ForegroundServiceStartNotAllowedException, swallowed) and
+         * the click did nothing. Distinct request code per command.
+         */
+        private fun actionIntent(context: Context, command: String, requestCode: Int): PendingIntent =
+            widgetCommandPendingIntent(context, command, requestCode)
 
         /**
          * Decode a cover at widget size in this process. Returns null on

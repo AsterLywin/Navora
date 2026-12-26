@@ -1,0 +1,267 @@
+package io.github.asterlywin.navora
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.settingsschema.AccentColor
+import io.github.asterlywin.navora.core.settingsschema.ThemeMode
+import io.github.asterlywin.navora.core.ui.TrackRow
+import io.github.asterlywin.navora.feature.nowplaying.NowPlayingScreen
+import io.github.asterlywin.navora.player.api.PlaybackController
+import io.github.asterlywin.navora.player.api.PlaybackState
+import io.github.asterlywin.navora.player.api.RepeatMode
+import java.io.FileOutputStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+private val carouselTracks = listOf(
+    Track(
+        id = 1, title = "Alpha Song", artist = "Artist One",
+        album = "First Album", durationMs = 200_000, uri = "content://media/1",
+    ),
+    Track(
+        id = 2, title = "Beta Song", artist = "Artist Two",
+        album = "Second Album", durationMs = 180_000, uri = "content://media/2",
+    ),
+    Track(
+        id = 3, title = "Gamma Song", artist = "Artist Three",
+        album = "Third Album", durationMs = 240_000, uri = "content://media/3",
+    ),
+)
+
+private class CarouselFakeController : PlaybackController {
+    private val _state = MutableStateFlow(
+        PlaybackState(
+            queue = carouselTracks, currentIndex = 1, isPlaying = true,
+            positionMs = 60_000, durationMs = 180_000, smartShuffle = false,
+        ),
+    )
+    override val state: StateFlow<PlaybackState> = _state
+    private fun update(block: (PlaybackState) -> PlaybackState) {
+        _state.value = block(_state.value)
+    }
+    override fun playQueue(tracks: List<Track>, startIndex: Int, startPositionMs: Long) {
+        update { it.copy(queue = tracks, currentIndex = startIndex) }
+    }
+    override fun playNext(track: Track) {}
+    override fun addToQueue(track: Track) {}
+    override fun addAllToQueue(tracks: List<Track>) {}
+    override fun removeFromQueue(index: Int) {}
+    override fun moveInQueue(fromIndex: Int, toIndex: Int) {}
+    override fun clearQueue() {}
+    override fun play() = update { it.copy(isPlaying = true) }
+    override fun pause() = update { it.copy(isPlaying = false) }
+    override fun togglePlayPause() = update { it.copy(isPlaying = !it.isPlaying) }
+    override fun next() = update {
+        it.copy(currentIndex = (it.currentIndex + 1).coerceAtMost(it.queue.lastIndex))
+    }
+    override fun previous() = update {
+        it.copy(currentIndex = (it.currentIndex - 1).coerceAtLeast(0))
+    }
+    override fun seekTo(positionMs: Long) = update { it.copy(positionMs = positionMs) }
+    override fun seekToIndex(index: Int) = update { it.copy(currentIndex = index) }
+    override fun setShuffle(enabled: Boolean) = update { it.copy(shuffle = enabled) }
+    override fun setSmartShuffle(enabled: Boolean) =
+        update { it.copy(smartShuffle = enabled) }
+    override fun setRepeat(mode: RepeatMode) = update { it.copy(repeat = mode) }
+    override fun setSleepTimer(minutes: Int) {}
+    override fun cycleAbRepeat() {}
+    override fun stop() = update { it.copy(isPlaying = false) }
+}
+
+/**
+ * Items 7+8 preview: real NowPlaying carousel frames (start/mid/end
+ * for next and previous, main-clock driven) and a track list with no
+ * separator line. PNGs go to previewFile() (NAVORA_PREVIEW_DIR).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w420dp-h900dp")
+class CarouselPreviewTest {
+
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun capture(name: String) {
+        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+        val out = Bitmap.createBitmap(
+            image.width, image.height, Bitmap.Config.ARGB_8888,
+        )
+        Canvas(out).drawBitmap(image, 0f, 0f, null)
+        val file = previewFile(name)
+        FileOutputStream(file).use {
+            out.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        assertTrue("$name empty", file.length() > 0)
+    }
+
+    @Test
+    fun `carousel next and previous frame strip`() {
+        val controller = CarouselFakeController()
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    NowPlayingScreen(
+                        controller = controller,
+                        onToggleFavorite = {},
+                        onOpenEqualizer = {},
+                    )
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        capture("carousel-next-start.png")
+        controller.next()
+        compose.mainClock.advanceTimeBy(200)
+        capture("carousel-next-mid.png")
+        compose.mainClock.advanceTimeBy(400)
+        capture("carousel-next-end.png")
+        controller.previous()
+        compose.mainClock.advanceTimeBy(200)
+        capture("carousel-previous-mid.png")
+        compose.mainClock.advanceTimeBy(400)
+        capture("carousel-previous-end.png")
+    }
+
+    @Test
+    fun `drag peek commit and spring back frames`() {
+        val controller = CarouselFakeController()
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    NowPlayingScreen(
+                        controller = controller,
+                        onToggleFavorite = {},
+                        onOpenEqualizer = {},
+                        gesturesEnabled = true,
+                    )
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        val cover = compose.onNodeWithContentDescription("Second Album")
+        // Mid-drag: finger left, neighbor peeks from the right.
+        cover.performTouchInput {
+            down(center)
+            moveBy(Offset(-center.x * 0.7f, 0f))
+        }
+        compose.mainClock.advanceTimeBy(100)
+        capture("carousel-drag-mid-peek.png")
+        // Release past threshold: commit continues to Gamma.
+        cover.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(600)
+        capture("carousel-drag-commit.png")
+        assertTrue(controller.state.value.currentIndex == 2)
+        // Small drag right, release below threshold: spring back.
+        val gamma = compose.onNodeWithContentDescription("Third Album")
+        gamma.performTouchInput {
+            down(center)
+            moveBy(Offset(center.x * 0.25f, 0f))
+        }
+        compose.mainClock.advanceTimeBy(100)
+        capture("carousel-drag-spring-mid.png")
+        gamma.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(800)
+        capture("carousel-drag-spring-back.png")
+        assertTrue(controller.state.value.currentIndex == 2)
+    }
+
+    @Test
+    fun `shuffle repeat smart shuffle active states and preview`() {
+        val controller = CarouselFakeController()
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    NowPlayingScreen(
+                        controller = controller,
+                        onToggleFavorite = {},
+                        onOpenEqualizer = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        capture("transport-toggles-off.png")
+        // Shuffle on: red + dot, description flips.
+        compose.onNodeWithContentDescription("Shuffle: off").performClick()
+        compose.waitForIdle()
+        assertTrue(controller.state.value.shuffle)
+        compose.onNodeWithContentDescription("Shuffle: on").assertExists()
+        assertTrue(
+            compose.onAllNodesWithContentDescription("toggle-dot-on")
+                .fetchSemanticsNodes().isNotEmpty(),
+        )
+        // Repeat OFF -> ALL -> ONE -> OFF.
+        compose.onNodeWithContentDescription("Repeat: off").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Repeat: all").assertExists()
+        compose.onNodeWithContentDescription("Repeat: all").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Repeat: one").assertExists()
+        capture("transport-toggles-on.png")
+        compose.onNodeWithContentDescription("Repeat: one").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Repeat: off").assertExists()
+        // Shuffle back off.
+        compose.onNodeWithContentDescription("Shuffle: on").performClick()
+        compose.waitForIdle()
+        assertTrue(!controller.state.value.shuffle)
+        compose.onNodeWithContentDescription("Shuffle: off").assertExists()
+        // Smart-shuffle chip flips its description.
+        compose.onNodeWithContentDescription("Smart shuffle: off")
+            .performClick()
+        compose.waitForIdle()
+        assertTrue(controller.state.value.smartShuffle)
+        compose.onNodeWithContentDescription("Smart shuffle: on")
+            .assertExists()
+    }
+
+    @Test
+    fun `track rows have no separator line`() {
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Column {
+                        carouselTracks.forEachIndexed { index, track ->
+                            TrackRow(
+                                track = track,
+                                isCurrent = index == 1,
+                                onClick = {},
+                                onOverflow = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        capture("track-rows-no-separator.png")
+    }
+}

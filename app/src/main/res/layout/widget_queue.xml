@@ -4,6 +4,7 @@
      display-only: the player has no queue-jump command yet. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
+    android:layoutDirection="ltr"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
@@ -61,7 +62,7 @@
 
             <ImageButton
                 android:id="@+id/widget_previous"
-                android:layout_width="40dp"
+                android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/widget_previous"
@@ -69,15 +70,15 @@
 
             <ImageButton
                 android:id="@+id/widget_play_pause"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/widget_play_pause"
                 android:src="@drawable/ic_widget_play" />
 
             <ImageButton
                 android:id="@+id/widget_next"
-                android:layout_width="40dp"
+                android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/widget_next"

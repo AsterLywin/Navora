@@ -16,8 +16,12 @@ data class LyricLine(
 ) {
     /**
      * How many words are already sung at [positionMs]. With real word
-     * timing this is exact; with line timing only, words light up evenly
-     * between this line's start and [nextLineTimeMs] (or the track end).
+     * timing this is exact. With line timing only, this single-line
+     * fallback uses the default singing rate; prefer
+     * [LyricsWordTiming], which estimates the rate from the whole
+     * document. Either way a word lights when it STARTS, word spans
+     * are weighted by length, and the sung span never stretches
+     * across the silence gap before [nextLineTimeMs].
      */
     fun sungWordCount(positionMs: Long, nextLineTimeMs: Long?): Int {
         val start = timeMs ?: return 0
@@ -29,23 +33,171 @@ data class LyricLine(
             }
             return count
         }
-        // Count words without split()/Regex: this runs per position tick
-        // and used to compile a regex + allocate a list every call.
-        var wordCount = 0
-        var inWord = false
-        for (ch in text) {
-            if (ch.isWhitespace()) {
+        val weights = wordWeights(text)
+        if (weights.isEmpty()) return 0
+        val intervalMs = nextLineTimeMs?.takeIf { it > start }?.minus(start)
+        val effectiveMs = effectiveSungMs(
+            totalWeight = weights.sum(),
+            intervalMs = intervalMs,
+            ratePerSec = LyricsWordTiming.DEFAULT_RATE_PER_SEC,
+        )
+        return sungCountAt(weights, effectiveMs, positionMs - start)
+    }
+}
+
+/** Letter/digit count per whitespace-separated word (min 1 each). */
+internal fun wordWeights(text: String): List<Int> {
+    val weights = ArrayList<Int>()
+    var current = 0
+    var inWord = false
+    for (ch in text) {
+        if (ch.isWhitespace()) {
+            if (inWord) {
+                weights.add(maxOf(1, current))
+                current = 0
                 inWord = false
-            } else if (!inWord) {
-                inWord = true
-                wordCount++
             }
+        } else {
+            inWord = true
+            // Punctuation, ZWNJ and combining marks take no sung time.
+            if (ch.isLetterOrDigit()) current++
         }
-        if (wordCount == 0) return 0
-        val end = nextLineTimeMs?.takeIf { it > start } ?: return wordCount
-        if (positionMs >= end) return wordCount
-        val fraction = (positionMs - start).toDouble() / (end - start).toDouble()
-        return (fraction * wordCount).toInt().coerceIn(0, wordCount)
+    }
+    if (inWord) weights.add(maxOf(1, current))
+    return weights
+}
+
+/**
+ * How long singing this line plausibly takes: its weight at
+ * [ratePerSec], capped by the interval to the next line. The cap is
+ * the point — a line followed by seconds of instrumental gap must
+ * finish highlighting when the singing ends, not when the next line
+ * starts (the old even-spread model lagged worst at line end).
+ */
+internal fun effectiveSungMs(
+    totalWeight: Int,
+    intervalMs: Long?,
+    ratePerSec: Double,
+): Long {
+    val modelMs = (totalWeight / ratePerSec * 1_000.0).toLong().coerceAtLeast(1L)
+    return if (intervalMs != null && intervalMs > 0L) {
+        minOf(intervalMs, modelMs)
+    } else {
+        modelMs
+    }
+}
+
+/** Words whose weighted start offset is <= [elapsedMs] (first at 0). */
+internal fun sungCountAt(weights: List<Int>, effectiveMs: Long, elapsedMs: Long): Int {
+    if (elapsedMs < 0L || weights.isEmpty()) return 0
+    if (elapsedMs >= effectiveMs) return weights.size
+    val total = weights.sum().toDouble()
+    var cumulative = 0
+    var count = 0
+    for (weight in weights) {
+        val startMs = (cumulative / total * effectiveMs).toLong()
+        if (startMs <= elapsedMs) count++ else break
+        cumulative += weight
+    }
+    return count
+}
+
+/**
+ * Word-highlight timing for a whole document.
+ *
+ * LRCLIB-style sources time LINES, not words. The old model spread
+ * words evenly over the full interval to the next line — including
+ * the trailing silence — and lit a word only after its whole slot
+ * elapsed, so the highlight ran systematically behind, worst at the
+ * line end (Aster: singer had sung «درجا», red stopped two words
+ * earlier). This model instead:
+ *
+ * 1. estimates the document's singing rate (weight/sec) from the
+ *    lines themselves: apparent rates of lines whose interval is
+ *    mostly singing sit near the true rate, gap-heavy lines read
+ *    lower, so the 75th percentile of apparent rates approximates
+ *    the rate while actually singing (ballad, pop and rap documents
+ *    each calibrate themselves);
+ * 2. caps each line's sung span at weight/rate, never stretching
+ *    across the gap to the next line (last line uses the model span);
+ * 3. weights words by letter count and lights each word at its
+ *    weighted START.
+ *
+ * Real per-word timing (enhanced LRC/TTML) is used exactly as-is.
+ */
+class LyricsWordTiming(lines: List<LyricLine>) {
+
+    /** Estimated singing rate, weight units per second. */
+    val ratePerSec: Double = estimateRate(lines)
+
+    private class LinePlan(
+        val startMs: Long?,
+        val weights: List<Int>,
+        val effectiveMs: Long,
+        val wordTimesMs: List<Long>,
+    )
+
+    private val plans: List<LinePlan> = lines.mapIndexed { index, line ->
+        val nextStart = lines.getOrNull(index + 1)?.timeMs
+        val intervalMs = if (line.timeMs != null && nextStart != null &&
+            nextStart > line.timeMs
+        ) {
+            nextStart - line.timeMs
+        } else {
+            null
+        }
+        val weights = wordWeights(line.text)
+        LinePlan(
+            startMs = line.timeMs,
+            weights = weights,
+            effectiveMs = effectiveSungMs(weights.sum(), intervalMs, ratePerSec),
+            wordTimesMs = line.words.map { it.timeMs },
+        )
+    }
+
+    /** Words of line [lineIndex] already started at [positionMs]. */
+    fun sungWordCount(lineIndex: Int, positionMs: Long): Int {
+        val plan = plans.getOrNull(lineIndex) ?: return 0
+        val start = plan.startMs ?: return 0
+        if (positionMs < start) return 0
+        if (plan.wordTimesMs.isNotEmpty()) {
+            var count = 0
+            for (time in plan.wordTimesMs) {
+                if (time <= positionMs) count++ else break
+            }
+            return count
+        }
+        return sungCountAt(plan.weights, plan.effectiveMs, positionMs - start)
+    }
+
+    companion object {
+        /** Fallback when a document has too few lines to calibrate. */
+        const val DEFAULT_RATE_PER_SEC: Double = 9.0
+
+        private const val MIN_RATE_PER_SEC: Double = 4.0
+        private const val MAX_RATE_PER_SEC: Double = 22.0
+
+        internal fun estimateRate(lines: List<LyricLine>): Double {
+            val apparent = ArrayList<Double>()
+            for (index in lines.indices) {
+                val line = lines[index]
+                val start = line.timeMs ?: continue
+                if (line.words.isNotEmpty()) continue
+                val nextStart = lines.getOrNull(index + 1)?.timeMs ?: continue
+                val intervalMs = nextStart - start
+                if (intervalMs !in 800L..15_000L) continue
+                val weight = wordWeights(line.text).sum()
+                if (weight < 4) continue
+                val rate = weight / (intervalMs / 1_000.0)
+                if (rate in 2.0..30.0) apparent.add(rate)
+            }
+            if (apparent.size < 3) return DEFAULT_RATE_PER_SEC
+            apparent.sort()
+            val percentile75 = apparent[
+                ((apparent.size * 3 + 3) / 4 - 1).coerceIn(0, apparent.lastIndex)
+            ]
+            return percentile75.coerceIn(MIN_RATE_PER_SEC, MAX_RATE_PER_SEC)
+        }
     }
 }
 

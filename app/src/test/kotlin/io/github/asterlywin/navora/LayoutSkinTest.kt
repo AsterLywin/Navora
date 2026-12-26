@@ -181,8 +181,8 @@ class LayoutSkinTest {
                 .getBoundsInRoot()
             assertEquals(
                 "$skin rows height",
-                // Row height + the 0.7dp divider under each row.
-                (spec.libraryRowHeightDp + 0.7f) * skinTracks.size,
+                // Row height only: no separator line between songs.
+                spec.libraryRowHeightDp * skinTracks.size,
                 (rows.bottom - rows.top).value,
                 1.5f,
             )

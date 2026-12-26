@@ -108,12 +108,15 @@ class OnlineLyricsTest {
     }
 
     @Test
-    fun `line timed words interpolate across the line`() {
+    fun `line timed words light at their start, not after their slot`() {
+        // Old model spread words evenly to the next line and lit each
+        // only after its slot elapsed (systematic lag). Now: first
+        // word at line start, sung span capped by singing rate.
         val doc = LrcParser.parse("[00:00.00]یک دو سه چهار\n[00:04.00]بعدی")
         val line = doc.lines[0]
         assertTrue(line.words.isEmpty())
-        assertEquals(0, line.sungWordCount(0, 4_000))
-        assertEquals(2, line.sungWordCount(2_000, 4_000))
+        assertEquals(1, line.sungWordCount(0, 4_000))
+        assertEquals(4, line.sungWordCount(2_000, 4_000))
         assertEquals(4, line.sungWordCount(4_000, 4_000))
     }
 

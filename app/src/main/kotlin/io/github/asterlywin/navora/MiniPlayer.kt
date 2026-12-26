@@ -24,11 +24,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -42,8 +44,14 @@ import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.GestureFeedback
 import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.coverGestures
+import io.github.asterlywin.navora.core.ui.DiscPlayButton
+import io.github.asterlywin.navora.core.ui.SkipGlyph
+import io.github.asterlywin.navora.core.ui.discProgressFraction
 import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
+import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 
 /**
@@ -113,12 +121,17 @@ internal fun MiniPlayer(
     // Keyed by track: a scrub fraction left over from the previous track
     // must not be applied to the next one.
     var scrubbing by remember(track.id) { mutableStateOf<Float?>(null) }
+    val miniScope = rememberCoroutineScope()
+    val prevSlide = rememberSkipSlideState()
+    val nextSlide = rememberSkipSlideState()
+    val reducedMotion = rememberReducedMotion()
     val interpolated = rememberInterpolatedPositionMs(
         positionMs = playback.positionMs,
         isPlaying = playback.isPlaying,
         durationMs = playback.durationMs,
         speed = speed,
         resetKey = track.id,
+        sampledAtUptimeMs = playback.positionSampledAtUptimeMs,
     )
     val shownPosition = scrubbing?.let { (it * duration).toLong() }
         ?: interpolated
@@ -198,35 +211,58 @@ internal fun MiniPlayer(
                 androidx.compose.ui.platform.LocalLayoutDirection provides
                     androidx.compose.ui.unit.LayoutDirection.Ltr,
             ) {
+            val miniPreviousDesc = stringResource(R.string.mini_previous)
+            val miniNextDesc = stringResource(R.string.mini_next)
             Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onPrevious, modifier = Modifier.size(skin.miniTransportButtonDp.dp)) {
-                Icon(
-                    Icons.Filled.SkipPrevious,
-                    contentDescription = stringResource(R.string.mini_previous),
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(skin.miniPlayButtonDp.dp)) {
-                Icon(
-                    if (playback.isPlaying) Icons.Filled.Pause
-                    else Icons.Filled.PlayArrow,
-                    contentDescription = stringResource(
-                        if (playback.isPlaying) R.string.mini_pause
-                        else R.string.mini_play,
-                    ),
-                    tint = if (playback.isPlaying) {
-                        NavoraIdentity.LiveRed
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
+            IconButton(
+                onClick = {
+                    onPrevious()
+                    miniScope.launch {
+                        prevSlide.trigger(false, reducedMotion)
+                    }
+                },
+                modifier = Modifier.size(skin.miniTransportButtonDp.dp),
+            ) {
+                SkipGlyph(
+                    next = false,
+                    slide = prevSlide,
+                    sizeDp = 24.dp,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics {
+                        contentDescription = miniPreviousDesc
                     },
-                    modifier = Modifier.size(28.dp),
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(skin.miniTransportButtonDp.dp)) {
-                Icon(
-                    Icons.Filled.SkipNext,
-                    contentDescription = stringResource(R.string.mini_next),
-                    modifier = Modifier.size(24.dp),
+            DiscPlayButton(
+                isPlaying = playback.isPlaying,
+                isBuffering = playback.isBuffering,
+                progress = {
+                    discProgressFraction(interpolated, playback.durationMs)
+                },
+                contentDescription = stringResource(
+                    if (playback.isPlaying) R.string.mini_pause
+                    else R.string.mini_play,
+                ),
+                sizeDp = skin.miniPlayButtonDp.dp,
+                onClick = onTogglePlayPause,
+            )
+            IconButton(
+                onClick = {
+                    onNext()
+                    miniScope.launch {
+                        nextSlide.trigger(true, reducedMotion)
+                    }
+                },
+                modifier = Modifier.size(skin.miniTransportButtonDp.dp),
+            ) {
+                SkipGlyph(
+                    next = true,
+                    slide = nextSlide,
+                    sizeDp = 24.dp,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics {
+                        contentDescription = miniNextDesc
+                    },
                 )
             }
             }

@@ -50,7 +50,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.DrawerState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -174,7 +174,12 @@ internal fun NavoraApp(
     // ("add"/"select"/"sort"/"search"/"stats"/"refresh"/"view"). The
     // cleared by the library callbacks once applied, so re-entering the
     // library never replays a stale one.
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    // Transient layer: plain remember, NOT rememberDrawerState (which is
+    // rememberSaveable-backed and restored an open drawer after process
+    // death / close-and-reopen, trapped over the restored player layer
+    // with gestures disabled). A fresh launch always starts closed;
+    // rotation is a configChange here, so the state still survives it.
+    val drawerState = remember { DrawerState(DrawerValue.Closed) }
     var libraryTab by rememberSaveable { mutableStateOf(LibraryTab.SONGS) }
     var requestedTab by remember { mutableStateOf<LibraryTab?>(null) }
     var shellAction by remember { mutableStateOf<String?>(null) }
@@ -341,6 +346,8 @@ internal fun NavoraApp(
                 scope.launch {
                     runCatching {
                         container.repository.setFavorite(track.id, !track.isFavorite)
+                    }.onSuccess {
+                        controller.onTrackFavoriteChanged(track.id, !track.isFavorite)
                     }.onFailure { Log.e("NavoraApp", "Gesture favorite failed", it) }
                 }
             }
@@ -1273,7 +1280,11 @@ internal fun NavoraApp(
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !nowPlayingOpen && managerOverlay == null,
+        gesturesEnabled = drawerGesturesEnabled(
+            drawerOpen = drawerState.isOpen,
+            nowPlayingOpen = nowPlayingOpen,
+            managerOpen = managerOverlay != null,
+        ),
         drawerContent = {
             ModalDrawerSheet(
                 // ~80% of the screen, capped so wide layouts keep a
@@ -1347,6 +1358,10 @@ internal fun NavoraApp(
                         navigate(Destination.SETTINGS)
                     },
                     onExit = {
+                        // Drawer state is not saveable, so nothing leaks
+                        // into the next launch; close first anyway so
+                        // the exit never leaves a half-open drawer.
+                        scope.launch { drawerState.close() }
                         container.controller.stop()
                         context.findActivity()?.finish()
                     },
@@ -1941,6 +1956,12 @@ internal fun NavoraApp(
                         scope.launch {
                             runCatching {
                                 container.repository.setFavorite(track.id, !track.isFavorite)
+                            }.onSuccess {
+                                // Flip the heart/menu/widget now, not on
+                                // the next queue reload.
+                                container.controller.onTrackFavoriteChanged(
+                                    track.id, !track.isFavorite,
+                                )
                             }.onFailure { Log.e("NavoraApp", "Favorite toggle failed", it) }
                         }
                     },
@@ -2280,6 +2301,7 @@ internal fun NavoraApp(
         FileInfoDialog(
             track = track,
             tagEditor = container.tagEditor,
+            controller = container.controller,
             onDismiss = { infoTrack = null },
             onSetGroupArtwork = { forArtist, uriString ->
                 scope.launch {
@@ -2361,4 +2383,14 @@ internal fun NavoraApp(
     }
 }
 
-
+/**
+ * Drawer gesture gate: opening gestures are blocked while the player or
+ * a manager layer covers the content (the explicit hamburger still
+ * opens it), but an OPEN drawer must always be closable — scrim tap
+ * and swipe-close stay live over every layer.
+ */
+internal fun drawerGesturesEnabled(
+    drawerOpen: Boolean,
+    nowPlayingOpen: Boolean,
+    managerOpen: Boolean,
+): Boolean = drawerOpen || (!nowPlayingOpen && !managerOpen)

@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,7 +35,10 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
@@ -529,11 +531,122 @@ internal fun WidgetPreviewCard(
     val main = Color(colors.main)
     val secondary = Color(colors.secondary)
     val kind = WidgetLogic.kindForStyle(draft.style)
-    val showCover = draft.artwork &&
-        kind != WidgetLogic.Kind.COMPACT &&
-        kind != WidgetLogic.Kind.TEXT_ONLY
-    val bigCover = kind == WidgetLogic.Kind.COVER_ONLY ||
-        kind == WidgetLogic.Kind.LARGE_COVER
+    // Same canonical spec the RemoteViews layouts paint from: same
+    // rows, same buttons present/absent, same physical order. No
+    // gear, no circled play, no favorite/progress unless the kind
+    // really paints them.
+    val spec = WidgetLogic.spec(kind)
+    val showCover = draft.artwork && spec.artwork
+    val fullCover = spec.artwork && spec.coverDp == 0
+
+    @Composable
+    fun Cover(modifier: Modifier) {
+        Box(
+            modifier.background(secondary.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                draft.emptyCover -> Unit // reserved empty space
+                coverBitmap != null -> Image(
+                    bitmap = coverBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> MaskDiscEmblem(Modifier.size(48.dp))
+            }
+        }
+    }
+
+    @Composable
+    fun TransportRow() {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (spec.transportBelow) {
+                Arrangement.SpaceEvenly
+            } else {
+                Arrangement.End
+            },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (spec.shuffle) {
+                Icon(
+                    Icons.Filled.Shuffle,
+                    contentDescription = stringResource(
+                        R.string.widget_shuffle,
+                    ),
+                    tint = main,
+                    modifier = Modifier.size(spec.sideButtonDp.dp),
+                )
+            }
+            if (spec.seekButtons) {
+                Icon(
+                    Icons.Filled.Replay10,
+                    contentDescription = stringResource(
+                        R.string.widget_seek_back,
+                    ),
+                    tint = main,
+                    modifier = Modifier.size(spec.sideButtonDp.dp),
+                )
+            }
+            Icon(
+                Icons.Filled.SkipPrevious,
+                contentDescription = stringResource(
+                    R.string.widget_previous,
+                ),
+                tint = main,
+                modifier = Modifier.size(spec.sideButtonDp.dp),
+            )
+            Icon(
+                if (playing) Icons.Filled.Pause
+                else Icons.Filled.PlayArrow,
+                contentDescription = stringResource(
+                    R.string.widget_play_pause,
+                ),
+                // Real widget: red pause while playing, plain play else.
+                tint = if (playing) secondary else main,
+                modifier = Modifier.size(spec.playButtonDp.dp),
+            )
+            Icon(
+                Icons.Filled.SkipNext,
+                contentDescription = stringResource(R.string.widget_next),
+                tint = main,
+                modifier = Modifier.size(spec.sideButtonDp.dp),
+            )
+            if (spec.seekButtons) {
+                Icon(
+                    Icons.Filled.Forward10,
+                    contentDescription = stringResource(
+                        R.string.widget_seek_forward,
+                    ),
+                    tint = main,
+                    modifier = Modifier.size(spec.sideButtonDp.dp),
+                )
+            }
+            if (spec.repeat) {
+                Icon(
+                    Icons.Filled.Repeat,
+                    contentDescription = stringResource(
+                        R.string.widget_repeat,
+                    ),
+                    tint = main,
+                    modifier = Modifier.size(spec.sideButtonDp.dp),
+                )
+            }
+            if (spec.favorite) {
+                Icon(
+                    if (favorite) Icons.Filled.Favorite
+                    else Icons.Filled.FavoriteBorder,
+                    contentDescription = stringResource(
+                        R.string.widget_favorite_add,
+                    ),
+                    tint = if (favorite) secondary else main,
+                    modifier = Modifier.size(spec.sideButtonDp.dp),
+                )
+            }
+        }
+    }
+
     Box(
         Modifier.fillMaxWidth()
             .background(
@@ -557,29 +670,14 @@ internal fun WidgetPreviewCard(
             CompositionLocalProvider(
                 LocalLayoutDirection provides LayoutDirection.Ltr,
             ) {
+            if (fullCover && showCover) {
+                Cover(Modifier.fillMaxWidth().height(140.dp))
+                Spacer(Modifier.size(10.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (showCover) {
-                    Box(
-                        Modifier.size(if (bigCover) 96.dp else 64.dp)
-                            .background(
-                                secondary.copy(alpha = 0.18f),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        when {
-                            draft.emptyCover -> Unit // reserved empty space
-                            coverBitmap != null -> Image(
-                                bitmap = coverBitmap.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            else -> MaskDiscEmblem(
-                                Modifier.size(if (bigCover) 72.dp else 48.dp),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.size(14.dp))
+                if (showCover && !fullCover) {
+                    Cover(Modifier.size(spec.coverDp.dp))
+                    Spacer(Modifier.size(12.dp))
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -591,28 +689,27 @@ internal fun WidgetPreviewCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (kind != WidgetLogic.Kind.COMPACT &&
-                        kind != WidgetLogic.Kind.COVER_ONLY
-                    ) {
-                        val artistAlbum = listOf(artist, album)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" - ")
-                            .ifBlank {
+                    if (spec.artist) {
+                        Text(
+                            text = artist.ifBlank {
                                 stringResource(
                                     R.string.widget_preview_artist_album,
                                 )
-                            }
-                        Text(
-                            text = artistAlbum,
+                            },
                             color = main.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (draft.queueInfo &&
-                        (kind == WidgetLogic.Kind.LARGE ||
-                            kind == WidgetLogic.Kind.QUEUE)
-                    ) {
+                    if (spec.album && album.isNotBlank()) {
+                        Text(
+                            text = album,
+                            color = main.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (spec.queueInfo && draft.queueInfo) {
                         Text(
                             text = stringResource(
                                 R.string.widget_preview_queue,
@@ -622,71 +719,65 @@ internal fun WidgetPreviewCard(
                         )
                     }
                 }
-                Icon(
-                    Icons.Filled.Settings,
-                    contentDescription = null,
-                    tint = main.copy(alpha = 0.72f),
-                    modifier = Modifier.size(20.dp),
-                )
+                if (!spec.transportBelow) {
+                    Box(Modifier.weight(1.2f)) { TransportRow() }
+                }
             }
-            if (WidgetLogic.hasProgress(kind)) {
+            if (spec.progress) {
                 Spacer(Modifier.size(10.dp))
-                Box(
-                    Modifier.fillMaxWidth().height(4.dp)
-                        .background(main.copy(alpha = 0.25f)),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Text(
+                        text = "0:00",
+                        color = main.copy(alpha = 0.72f),
+                    )
+                    Spacer(Modifier.size(8.dp))
                     Box(
-                        Modifier.fillMaxWidth(0.35f).height(4.dp)
-                            .background(secondary),
+                        Modifier.weight(1f).height(4.dp)
+                            .background(main.copy(alpha = 0.25f)),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(0.35f).height(4.dp)
+                                .background(secondary),
+                        )
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = "0:00",
+                        color = main.copy(alpha = 0.72f),
                     )
                 }
             }
-            Spacer(Modifier.size(8.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Filled.SkipPrevious,
-                    contentDescription = stringResource(R.string.widget_previous),
-                    tint = main,
-                    modifier = Modifier.size(34.dp),
-                )
-                Spacer(Modifier.size(18.dp))
-                Box(
-                    Modifier.size(52.dp)
-                        .clip(CircleShape)
-                        .border(2.dp, secondary, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (playing) Icons.Filled.Pause
-                        else Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(
-                            R.string.widget_play_pause,
-                        ),
-                        tint = secondary,
-                        modifier = Modifier.size(32.dp),
-                    )
+            if (spec.transportBelow) {
+                Spacer(Modifier.size(8.dp))
+                TransportRow()
+            }
+            if (spec.queueList) {
+                Spacer(Modifier.size(10.dp))
+                repeat(3) { index ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${index + 1}",
+                            color = main.copy(alpha = 0.72f),
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Text(
+                            text = title.ifBlank {
+                                stringResource(
+                                    R.string.widget_preview_title,
+                                )
+                            },
+                            color = main,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Spacer(Modifier.size(18.dp))
-                Icon(
-                    Icons.Filled.SkipNext,
-                    contentDescription = stringResource(R.string.widget_next),
-                    tint = main,
-                    modifier = Modifier.size(34.dp),
-                )
-                Spacer(Modifier.size(18.dp))
-                Icon(
-                    if (favorite) Icons.Filled.Favorite
-                    else Icons.Filled.FavoriteBorder,
-                    contentDescription = stringResource(
-                        R.string.widget_favorite_add,
-                    ),
-                    tint = if (favorite) secondary else main,
-                    modifier = Modifier.size(28.dp),
-                )
             }
             }
         }
