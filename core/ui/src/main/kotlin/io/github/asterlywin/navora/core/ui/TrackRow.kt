@@ -350,21 +350,6 @@ fun TrackRow(
                 }
             }
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = when {
-                        selected != null && skin.libraryShowCover -> 101.dp
-                        selected != null -> 58.dp
-                        skin.libraryShowCover ->
-                            (22.3f + skin.libraryCoverDp).dp
-                        else -> 12.dp
-                    },
-                )
-                .height(0.7.dp)
-                .background(MaterialTheme.colorScheme.outlineVariant),
-        )
     }
 }
 

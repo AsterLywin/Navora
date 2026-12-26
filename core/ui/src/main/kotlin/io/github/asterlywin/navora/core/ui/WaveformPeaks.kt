@@ -46,9 +46,15 @@ import kotlinx.coroutines.withContext
  * it keeps the seeded shape; and `navora-net://` locators need the
  * player's credential resolution, which core/ui must not reach into, so
  * SMB/FTP files keep the seeded shape until the player exposes a
- * resolved byte source. Unknown durations and any decode failure return
- * null — the placeholder is shown first and swapped when real peaks
- * land, so opening the screen never waits.
+ * resolved byte source.
+ *
+ * The shape on screen must never deform (Aster phone report, twice):
+ * while real peaks decode, the bar is a neutral FLAT line — progress
+ * and seeking still work, but no fake shape is shown that would have
+ * to morph into the real one. Real peaks replace the flat line exactly
+ * once, with no interpolation. A decode failure stays flat. Only
+ * sources known up front to have no decodable shape (live radio,
+ * navora-net) show the seeded shape, and it never swaps.
  *
  * Work is capped three ways: tracks longer than [FULL_DECODE_MAX_MS] are
  * sampled in short windows at each bucket instead of decoded whole, the
@@ -56,8 +62,78 @@ import kotlinx.coroutines.withContext
  * wall-clock budget aborts a pathological decode. Cancellation (track
  * change) is checked between codec buffers.
  */
+/** What the seek bar may draw; see the file doc for the no-deform rule. */
+sealed interface WaveformPeaksState {
+    /** Real peaks are decoding: draw the neutral flat bar. */
+    data object Loading : WaveformPeaksState
+
+    /** Real decoded peaks; drawn as-is, never interpolated into. */
+    data class Ready(val peaks: FloatArray) : WaveformPeaksState
+
+    /**
+     * No real peaks will land. [stableSeeded] true only when that was
+     * known before any decode (live radio / navora-net): the seeded
+     * shape is then final. A failed decode keeps the flat bar instead
+     * of swapping flat -> fake shape.
+     */
+    data class Unavailable(val stableSeeded: Boolean) : WaveformPeaksState
+}
+
 object WaveformPeaks {
     const val BUCKET_COUNT = 160
+
+    /** Uniform bar height while loading / after a failed decode. */
+    const val FLAT_AMP = 0.12f
+
+    /** True when [track] can yield real peaks (local or finite HTTP). */
+    fun isDecodable(track: Track): Boolean {
+        if (isRemoteDecodable(track.uri, track.source, track.durationMs)) return true
+        val lower = track.uri.lowercase()
+        return lower.startsWith("content://") || lower.startsWith("file://")
+    }
+
+    /**
+     * First-frame state for [track]. [cachedPeaks] (already decoded or
+     * prefetched) wins immediately: Ready with no flat frame and no
+     * transition.
+     */
+    fun initialState(track: Track, cachedPeaks: FloatArray? = null): WaveformPeaksState =
+        when {
+            cachedPeaks != null && cachedPeaks.isNotEmpty() ->
+                WaveformPeaksState.Ready(cachedPeaks)
+            isDecodable(track) -> WaveformPeaksState.Loading
+            else -> WaveformPeaksState.Unavailable(stableSeeded = true)
+        }
+
+    /**
+     * Bar heights for [state] in the zoom window. Pure and total: the
+     * only shape change a viewer can ever see is flat -> real (once),
+     * because Loading and failed-decode bars are uniform by construction.
+     */
+    fun barAmps(
+        state: WaveformPeaksState,
+        seed: Long,
+        barCount: Int,
+        windowStart: Float,
+        windowEnd: Float,
+    ): FloatArray {
+        if (barCount <= 0) return FloatArray(0)
+        return when (state) {
+            WaveformPeaksState.Loading -> FloatArray(barCount) { FLAT_AMP }
+            is WaveformPeaksState.Ready -> {
+                val real = state.peaks.takeIf { it.isNotEmpty() }
+                    ?: return FloatArray(barCount) { FLAT_AMP }
+                val down = WaveformZoom.windowPeaks(real, windowStart, windowEnd, barCount)
+                FloatArray(down.size) { (0.08f + 0.92f * down[it]).coerceIn(0.08f, 1f) }
+            }
+            is WaveformPeaksState.Unavailable -> if (state.stableSeeded) {
+                val full = seededPeaks(seed, BUCKET_COUNT)
+                WaveformZoom.windowPeaks(full, windowStart, windowEnd, barCount)
+            } else {
+                FloatArray(barCount) { FLAT_AMP }
+            }
+        }
+    }
 
     /** Above this, decode one short window per bucket, not the whole file. */
     const val FULL_DECODE_MAX_MS = 15 * 60_000L
@@ -204,22 +280,75 @@ private val memoryCache = object : LinkedHashMap<String, FloatArray>(
 }
 
 /**
- * Real peaks for [track], or null while loading / when unavailable
- * (live stream, navora-net locator, decode failure). Re-keyed on track
- * identity, so a track change cancels the in-flight decode and resets
- * to the seeded placeholder instead of showing the previous track's shape.
+ * Synchronous identity -> peaks index, so a track whose peaks were
+ * already decoded (or prefetched) draws the real shape on the FIRST
+ * frame — no flat flash, no transition. Identity includes the CUE
+ * segment: two segments of one file have different shapes.
  */
-@Composable
-fun rememberWaveformPeaks(track: Track): FloatArray? {
-    val context = LocalContext.current
-    var peaks by remember(track.id, track.uri) { mutableStateOf<FloatArray?>(null) }
-    LaunchedEffect(track.id, track.uri) {
-        peaks = loadWaveformPeaks(context.applicationContext, track)
-    }
-    return peaks
+private val memoryCacheByIdentity = object : LinkedHashMap<String, FloatArray>(
+    16, 0.75f, true,
+) {
+    override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<String, FloatArray>,
+    ): Boolean = size > WaveformPeaks.MEMORY_CACHE_MAX
 }
 
-/** Loads (cache-first) or decodes peaks; null = keep the seeded shape. */
+private fun peaksIdentity(track: Track): String =
+    if (track.cueEndMs > track.cueStartMs || track.cueStartMs > 0L) {
+        "${track.uri}#cue${track.cueStartMs}-${track.cueEndMs}"
+    } else {
+        track.uri
+    }
+
+private fun rememberPeaks(track: Track, key: String, peaks: FloatArray) {
+    synchronized(memoryCache) {
+        memoryCache[key] = peaks
+        memoryCacheByIdentity[peaksIdentity(track)] = peaks
+    }
+}
+
+/** Already-decoded peaks for [track], synchronously; null = not cached. */
+fun cachedWaveformPeaks(track: Track): FloatArray? =
+    synchronized(memoryCache) { memoryCacheByIdentity[peaksIdentity(track)] }
+
+/**
+ * Peak state for [track]. Cached peaks are Ready on the first frame;
+ * otherwise a decodable track is Loading (flat bar) until the real
+ * peaks land exactly once, and a source with no decodable shape is
+ * Unavailable(stableSeeded) from the start. Re-keyed on track identity,
+ * so a track change cancels the in-flight decode and never shows the
+ * previous track's shape.
+ */
+@Composable
+fun rememberWaveformPeaks(track: Track): WaveformPeaksState {
+    val context = LocalContext.current
+    var state by remember(track.id, track.uri, track.cueStartMs, track.cueEndMs) {
+        mutableStateOf(
+            WaveformPeaks.initialState(track, cachedWaveformPeaks(track)),
+        )
+    }
+    LaunchedEffect(track.id, track.uri, track.cueStartMs, track.cueEndMs) {
+        if (state !is WaveformPeaksState.Loading) return@LaunchedEffect
+        val peaks = loadWaveformPeaks(context.applicationContext, track)
+        state = peaks?.let { WaveformPeaksState.Ready(it) }
+            ?: WaveformPeaksState.Unavailable(stableSeeded = false)
+    }
+    return state
+}
+
+/**
+ * Decode/cache [track]'s peaks ahead of time (the next queue track),
+ * so advancing to it draws the real shape immediately instead of the
+ * flat loading bar. No-op for undecodable sources; failures are
+ * swallowed by [loadWaveformPeaks] as usual.
+ */
+suspend fun prefetchWaveformPeaks(context: Context, track: Track) {
+    if (!WaveformPeaks.isDecodable(track)) return
+    if (cachedWaveformPeaks(track) != null) return
+    loadWaveformPeaks(context.applicationContext, track)
+}
+
+/** Loads (cache-first) or decodes peaks; null = unavailable/failed. */
 suspend fun loadWaveformPeaks(context: Context, track: Track): FloatArray? {
     val uri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return null
     val remote = WaveformPeaks.isRemoteDecodable(track.uri, track.source, track.durationMs)
@@ -232,16 +361,20 @@ suspend fun loadWaveformPeaks(context: Context, track: Track): FloatArray? {
             } else {
                 fileVersion(context, uri, track.sizeBytes)
             }
-            val key = WaveformPeaks.cacheKey(track.uri, sizeBytes, modifiedMs)
-            synchronized(memoryCache) { memoryCache[key] }?.let { return@withContext it }
+            // Identity (not bare uri) so CUE segments cache separately.
+            val key = WaveformPeaks.cacheKey(peaksIdentity(track), sizeBytes, modifiedMs)
+            synchronized(memoryCache) { memoryCache[key] }?.let { hit ->
+                rememberPeaks(track, key, hit)
+                return@withContext hit
+            }
             val cacheFile = File(File(context.cacheDir, "waveform-peaks"), "$key.bin")
             readDiskCache(cacheFile)?.let { cached ->
-                synchronized(memoryCache) { memoryCache[key] = cached }
+                rememberPeaks(track, key, cached)
                 return@withContext cached
             }
             val decoded = decodePeaks(context, uri, track, remote)
                 ?: return@withContext null
-            synchronized(memoryCache) { memoryCache[key] = decoded }
+            rememberPeaks(track, key, decoded)
             writeDiskCache(cacheFile, decoded)
             decoded
         } catch (cancelled: CancellationException) {

@@ -53,4 +53,29 @@ class PlaybackPositionTest {
             occurrenceKeys(listOf(9L, 7L)),
         )
     }
+
+    @Test
+    fun `anchor is sample time, not receipt time`() {
+        // Sampled at uptime 1000, UI receives at 1080: interpolation
+        // must include those 80ms instead of lagging them.
+        assertEquals(1_000L, positionAnchorUptimeMs(1_000L, 1_080L))
+        assertEquals(
+            10_080L,
+            interpolatedPositionMs(
+                10_000L,
+                positionAnchorUptimeMs(1_000L, 1_080L),
+                1_080L,
+                true,
+                60_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `missing future or stale sample anchors at receipt`() {
+        assertEquals(5_000L, positionAnchorUptimeMs(0L, 5_000L))
+        assertEquals(5_000L, positionAnchorUptimeMs(6_000L, 5_000L))
+        // Restored state sampled long ago must snap, not jump ahead.
+        assertEquals(9_000L, positionAnchorUptimeMs(1_000L, 9_000L))
+    }
 }

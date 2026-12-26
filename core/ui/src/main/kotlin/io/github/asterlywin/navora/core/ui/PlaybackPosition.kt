@@ -32,11 +32,32 @@ fun interpolatedPositionMs(
 }
 
 /**
- * Live position for seekbars/time labels, re-anchored on every service
- * tick ([positionMs] change) and advanced locally at ~20fps while
- * playing — smooth enough for a bar, far cheaper than a 60fps frame
- * loop redrawing the waveform canvas. Only the composable reading the
- * returned value recomposes at that rate; keep that scope small.
+ * Anchor for interpolating a sampled position: the moment the service
+ * SAMPLED it ([sampledAtUptimeMs]), not the moment the UI received
+ * it — anchoring at receipt made the shown position lag by the
+ * sampling->publish->recompose latency on every tick. A missing,
+ * future or stale (>2s, e.g. restored state) sample falls back to
+ * [nowUptimeMs] so a seek/pause/track change still snaps.
+ */
+fun positionAnchorUptimeMs(sampledAtUptimeMs: Long, nowUptimeMs: Long): Long =
+    if (sampledAtUptimeMs in 1..nowUptimeMs &&
+        nowUptimeMs - sampledAtUptimeMs <= MAX_SAMPLE_AGE_MS
+    ) {
+        sampledAtUptimeMs
+    } else {
+        nowUptimeMs
+    }
+
+private const val MAX_SAMPLE_AGE_MS = 2_000L
+
+/**
+ * Live position for seekbars/time labels/lyrics, re-anchored on every
+ * service tick and advanced locally while playing. The anchor is the
+ * service's sample time ([sampledAtUptimeMs]), so the first shown
+ * value already includes the publish latency instead of lagging it.
+ * [stepMs] bounds recomposition: 50ms for bars, 25ms for the lyrics
+ * highlight (word changes land within a frame or two; only the
+ * lyrics composable recomposes, and only while it is visible).
  * [resetKey] (track id) snaps instead of interpolating across tracks.
  */
 @Composable
@@ -46,21 +67,25 @@ fun rememberInterpolatedPositionMs(
     durationMs: Long,
     speed: Float = 1f,
     resetKey: Any? = null,
+    sampledAtUptimeMs: Long = 0L,
+    stepMs: Long = INTERPOLATION_STEP_MS,
 ): Long {
     var shown by remember(resetKey) { mutableLongStateOf(positionMs) }
-    LaunchedEffect(positionMs, isPlaying, durationMs, speed, resetKey) {
-        val anchorUptime = SystemClock.uptimeMillis()
+    LaunchedEffect(
+        positionMs, sampledAtUptimeMs, isPlaying, durationMs, speed, resetKey, stepMs,
+    ) {
+        val now = SystemClock.uptimeMillis()
+        val anchorUptime = positionAnchorUptimeMs(sampledAtUptimeMs, now)
         shown = interpolatedPositionMs(
-            positionMs, anchorUptime, anchorUptime, isPlaying, durationMs, speed,
+            positionMs, anchorUptime, now, isPlaying, durationMs, speed,
         )
         if (!isPlaying) return@LaunchedEffect
         while (true) {
             // delay, not withFrameMillis: a perpetual frame callback keeps
             // the UI perpetually busy (never idle) for the whole track.
-            delay(INTERPOLATION_STEP_MS)
-            val now = SystemClock.uptimeMillis()
+            delay(stepMs.coerceAtLeast(1L))
             shown = interpolatedPositionMs(
-                positionMs, anchorUptime, now,
+                positionMs, anchorUptime, SystemClock.uptimeMillis(),
                 isPlaying = true, durationMs = durationMs, speed = speed,
             )
         }
@@ -69,3 +94,6 @@ fun rememberInterpolatedPositionMs(
 }
 
 private const val INTERPOLATION_STEP_MS = 50L
+
+/** Lyrics highlight step: ~40fps while lyrics are on screen. */
+const val LYRICS_POSITION_STEP_MS = 25L

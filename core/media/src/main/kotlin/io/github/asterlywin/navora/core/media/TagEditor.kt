@@ -1,6 +1,8 @@
 package io.github.asterlywin.navora.core.media
 
+import android.app.RecoverableSecurityException
 import android.content.ContentResolver
+import android.content.IntentSender
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -20,6 +22,17 @@ sealed interface TagEditOutcome {
     data object ReadOnly : TagEditOutcome
     data object TooLarge : TagEditOutcome
     data object PermissionLost : TagEditOutcome
+
+    /**
+     * Android 10 (API 29) MediaStore write needs the user's consent:
+     * launch [intentSender], then retry the same edit when granted
+     * (see editTagsWithConsent). Nothing was written yet — or, when the
+     * exception arrived mid-write, the backup was restored first.
+     */
+    data class NeedsConsent(val intentSender: IntentSender) : TagEditOutcome
+
+    /** The user declined the system write-consent dialog. */
+    data object ConsentDenied : TagEditOutcome
     data class Failed(val reason: String) : TagEditOutcome
 }
 
@@ -52,6 +65,12 @@ class TagEditor(
         uri: Uri,
         changes: TagChanges,
         fileName: String? = null,
+        /**
+         * Invoked on the IO thread immediately before the file is
+         * truncated/rewritten, so the player can guard the playing
+         * track against the rewrite. Not invoked when nothing writes.
+         */
+        onWriteStarted: () -> Unit = {},
     ): TagEditOutcome = withContext(Dispatchers.IO) {
         val name = fileName ?: displayName(uri)
         val mime = mimeType(uri)
@@ -86,6 +105,7 @@ class TagEditor(
                         out.channel.force(true)
                     }
 
+                    onWriteStarted()
                     writeStarted = true
                     writeDocument(uri, result.bytes)
 
@@ -111,6 +131,12 @@ class TagEditor(
                 }
             }
             throw e
+        } catch (e: RecoverableSecurityException) {
+            // API 29 MediaStore consent: restore if a write had begun,
+            // then hand the consent sender to the caller for one retry.
+            Log.w(TAG, "Tag edit needs user consent", e)
+            if (writeStarted) backup?.let { runCatching { restore(uri, it) } }
+            TagEditOutcome.NeedsConsent(e.userAction.actionIntent.intentSender)
         } catch (e: SecurityException) {
             Log.w(TAG, "Tag edit permission lost", e)
             backup?.let { runCatching { restore(uri, it) } }
@@ -215,14 +241,20 @@ class TagEditor(
     }
 
     private fun isWritable(uri: Uri): Boolean {
-        // Persisted SAF grants carry the write flag; MediaStore audio on
-        // Android 11+ needs user consent we do not fake here.
+        // Persisted SAF grants carry the write flag. MediaStore audio
+        // the app does not own needs user consent (API 29 recoverable
+        // exception, API 30+ createWriteRequest): the probe below
+        // surfaces the former, and editTagsWithConsent runs the latter
+        // when this returns false for a MediaStore uri.
         val persisted = contentResolver.persistedUriPermissions
         val match = persisted.firstOrNull { uri.toString().startsWith(it.uri.toString()) }
         if (match != null) return match.isWritePermission
         return try {
             // Probe without truncating: "wa" appends nothing on open.
             contentResolver.openOutputStream(uri, "wa")?.use { } != null
+        } catch (e: RecoverableSecurityException) {
+            // Never swallow the consent route into a plain ReadOnly.
+            throw e
         } catch (e: Exception) {
             false
         }

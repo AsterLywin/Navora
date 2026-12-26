@@ -6,6 +6,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackSource
 
 class WaveformPeaksTest {
 
@@ -116,5 +118,76 @@ class WaveformPeaksTest {
                 0.001f,
             )
         }
+    }
+
+    private fun track(uri: String, source: TrackSource, durationMs: Long = 180_000L) =
+        Track(
+            id = 7L, title = "t", artist = "a", album = "al",
+            durationMs = durationMs, uri = uri, source = source,
+        )
+
+    @Test
+    fun `loading bars are flat uniform, never the seeded shape`() {
+        // Aster regression: the seeded placeholder deformed into the
+        // real shape mid-playback. While decoding, bars must be flat.
+        val local = track("content://media/external/audio/media/43", TrackSource.MEDIASTORE)
+        assertEquals(WaveformPeaksState.Loading, WaveformPeaks.initialState(local))
+        val amps = WaveformPeaks.barAmps(WaveformPeaksState.Loading, 7L, 80, 0f, 1f)
+        assertEquals(80, amps.size)
+        assertTrue(amps.all { it == WaveformPeaks.FLAT_AMP })
+        val seeded = WaveformPeaks.barAmps(
+            WaveformPeaksState.Unavailable(stableSeeded = true), 7L, 80, 0f, 1f,
+        )
+        assertTrue(!amps.contentEquals(seeded))
+    }
+
+    @Test
+    fun `real peaks replace flat exactly once with no intermediate shape`() {
+        val real = FloatArray(WaveformPeaks.BUCKET_COUNT) { (it % 10) / 10f }
+        val ready = WaveformPeaks.barAmps(
+            WaveformPeaksState.Ready(real), 7L, 80, 0f, 1f,
+        )
+        // Ready amps are the resampled real peaks, deterministically:
+        // recomputing (every recomposition) yields the identical array,
+        // so there is no morph sequence between flat and real.
+        val again = WaveformPeaks.barAmps(
+            WaveformPeaksState.Ready(real), 7L, 80, 0f, 1f,
+        )
+        assertArrayEquals(ready, again, 0f)
+        assertTrue(ready.any { it > WaveformPeaks.FLAT_AMP })
+        // A failed decode stays flat instead of swapping to a fake shape.
+        val failed = WaveformPeaks.barAmps(
+            WaveformPeaksState.Unavailable(stableSeeded = false), 7L, 80, 0f, 1f,
+        )
+        assertTrue(failed.all { it == WaveformPeaks.FLAT_AMP })
+    }
+
+    @Test
+    fun `undecodable sources are stable seeded from the first frame`() {
+        val radio = track("https://example.com/live", TrackSource.RADIO, durationMs = 0L)
+        val net = track("navora-net://smb/share/song.mp3", TrackSource.NETWORK)
+        for (t in listOf(radio, net)) {
+            val state = WaveformPeaks.initialState(t)
+            assertEquals(WaveformPeaksState.Unavailable(stableSeeded = true), state)
+            val a = WaveformPeaks.barAmps(state, 7L, 60, 0f, 1f)
+            val b = WaveformPeaks.barAmps(state, 7L, 60, 0f, 1f)
+            assertArrayEquals(a, b, 0f)
+        }
+        // Finite HTTP (podcast) is decodable: flat while loading.
+        val podcast = track("https://example.com/ep.mp3", TrackSource.NETWORK)
+        assertEquals(WaveformPeaksState.Loading, WaveformPeaks.initialState(podcast))
+    }
+
+    @Test
+    fun `cached peaks are ready on the first frame, no flat flash`() {
+        val local = track("content://media/external/audio/media/43", TrackSource.MEDIASTORE)
+        val cached = FloatArray(WaveformPeaks.BUCKET_COUNT) { 0.5f }
+        val state = WaveformPeaks.initialState(local, cached)
+        assertTrue(state is WaveformPeaksState.Ready)
+        assertArrayEquals(
+            cached,
+            (state as WaveformPeaksState.Ready).peaks,
+            0f,
+        )
     }
 }

@@ -176,6 +176,20 @@ class ShakeDetector(sensitivity: Int) {
  * over it. Disabled gestures still honour [onTap] (the mini-player must
  * open even with gestures off) but nothing else.
  */
+/**
+ * Interactive horizontal drag (now-playing carousel): while the drag
+ * direction's swipe slot holds its track-change action, the cover
+ * follows the finger instead of firing the swipe at threshold.
+ * [canDrag] receives true for a leftward drag (next), false for
+ * rightward (previous); a reassigned slot returns false and the
+ * gesture behaves exactly as before.
+ */
+class CarouselDragCallbacks(
+    val canDrag: (next: Boolean) -> Boolean,
+    val onDrag: (dxPx: Float) -> Unit,
+    val onRelease: (dxPx: Float, velocityXPxPerSec: Float) -> Unit,
+)
+
 @Composable
 fun Modifier.coverGestures(
     enabled: Boolean,
@@ -184,6 +198,7 @@ fun Modifier.coverGestures(
     onVolumeSteps: (Int) -> Unit,
     onTempoSteps: (Int) -> Unit = {},
     onTap: (() -> Unit)? = null,
+    carouselDrag: CarouselDragCallbacks? = null,
 ): Modifier {
     // Same stale-closure trap as the seekbars: pointerInput(actions) only
     // restarts when the assignments change, so read callbacks live.
@@ -191,6 +206,7 @@ fun Modifier.coverGestures(
     val currentOnVolumeSteps by rememberUpdatedState(onVolumeSteps)
     val currentOnTempoSteps by rememberUpdatedState(onTempoSteps)
     val currentOnTap by rememberUpdatedState(onTap)
+    val currentCarouselDrag by rememberUpdatedState(carouselDrag)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val effective = if (enabled) actions else emptyMap()
@@ -248,6 +264,7 @@ fun Modifier.coverGestures(
             var lastEventTimeMs = downTime
             var longPressFired = false
             var longPressDead = false
+            var carouselDragging = false
             val scrollAction = assigned(GestureSlot.SCROLL_VERTICALLY)
             val longPressAction = assigned(GestureSlot.LONG_PRESS)
             val verticalAssigned = scrollAction != GestureAction.NONE ||
@@ -305,7 +322,12 @@ fun Modifier.coverGestures(
                     change.uptimeMillis, change.position,
                 )
                 if (!change.pressed) {
-                    if (!fired && !longPressFired) {
+                    if (carouselDragging) {
+                        val velocity = velocityTracker.calculateVelocity()
+                        currentCarouselDrag?.onRelease(totalDx, velocity.x)
+                        carouselDragging = false
+                        change.consume()
+                    } else if (!fired && !longPressFired) {
                         // Fling: a fast short flick that never reached
                         // the swipe threshold still counts on release.
                         val velocity = velocityTracker.calculateVelocity()
@@ -426,6 +448,20 @@ fun Modifier.coverGestures(
                 }
                 if (claimed) change.consume()
                 if (fired || longPressFired || !claimed) continue
+                // Carousel drag: horizontal-dominant and the slot for
+                // this direction still holds its track action. Once
+                // dragging, the axis is locked horizontal (vertical
+                // volume/close cannot steal it).
+                val carousel = currentCarouselDrag
+                if (carousel != null &&
+                    (carouselDragging ||
+                        (abs(totalDx) >= abs(totalDy) &&
+                            carousel.canDrag(totalDx < 0f)))
+                ) {
+                    carouselDragging = true
+                    carousel.onDrag(totalDx)
+                    continue
+                }
                 // Vertical scroll = volume/tempo, stepped continuously
                 // as the finger moves, one haptic tick per step batch.
                 if (abs(totalDy) > abs(totalDx) &&
