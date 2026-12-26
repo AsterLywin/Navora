@@ -125,9 +125,13 @@ fun DiscPlayButton(
     val discColor = if (lightTheme) Color(0xFF17191C) else NavoraIdentity.Background
     val grooveColor = Color(0xFF8A939E)
     val glyphColor = NavoraIdentity.TextPrimary
+    // Footprint = disc + arc allowance on every side: the progress
+    // ring sits OUTSIDE the disc (mock proportion), never squeezed
+    // into its edge.
+    val arcAllowanceDp = (sizeDp.value * 0.09f).coerceIn(4f, 7f).dp
     Box(
         modifier
-            .size(sizeDp)
+            .size(sizeDp + arcAllowanceDp * 2)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -140,11 +144,14 @@ fun DiscPlayButton(
             )
             .semantics { this.contentDescription = contentDescription },
     ) {
-        Canvas(Modifier.size(sizeDp)) {
+        Canvas(Modifier.size(sizeDp + arcAllowanceDp * 2)) {
             val center = Offset(size.minDimension / 2f, size.minDimension / 2f)
             val outerR = size.minDimension / 2f
-            val arcStroke = outerR * 0.055f
-            val discR = outerR - arcStroke * 1.6f
+            val discR = sizeDp.toPx() / 2f
+            // Thick, clearly visible band (~4.5dp at classic size),
+            // outside the disc with a small air gap.
+            val arcStroke = (sizeDp.value * 0.058f).coerceIn(2.8f, 4.8f).dp.toPx()
+            val arcRadius = outerR - arcStroke / 2f
             // Disc + grooves.
             drawCircle(discColor, discR, center)
             for (i in 1..4) {
@@ -152,7 +159,7 @@ fun DiscPlayButton(
                     color = grooveColor.copy(alpha = if (isPlaying) 0.28f else 0.16f),
                     radius = discR * (0.38f + i * 0.14f),
                     center = center,
-                    style = Stroke(width = outerR * 0.012f),
+                    style = Stroke(width = outerR * 0.016f),
                 )
             }
             drawCircle(
@@ -164,10 +171,7 @@ fun DiscPlayButton(
             // Progress arc: dark track + red arc from top, clockwise.
             val fraction = progress()
             if (fraction != null) {
-                val arcSize = Size(
-                    (outerR - arcStroke / 2f) * 2f,
-                    (outerR - arcStroke / 2f) * 2f,
-                )
+                val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
                 val arcTopLeft = Offset(
                     center.x - arcSize.width / 2f,
                     center.y - arcSize.height / 2f,
@@ -192,10 +196,10 @@ fun DiscPlayButton(
                         style = Stroke(width = arcStroke),
                     )
                     val angle = Math.toRadians(-90.0 + 360.0 * fraction)
-                    val markerR = outerR - arcStroke / 2f
+                    val markerR = arcRadius
                     drawCircle(
                         color = NavoraIdentity.LiveRed.copy(alpha = arcAlpha),
-                        radius = arcStroke * 0.85f,
+                        radius = arcStroke * 0.95f,
                         center = Offset(
                             center.x + (markerR * cos(angle)).toFloat(),
                             center.y + (markerR * sin(angle)).toFloat(),
@@ -214,7 +218,7 @@ fun DiscPlayButton(
             // Glyph morph: triangle (0) <-> pause bars (1), with a
             // slight rotate+scale through the middle.
             val g = glyph.coerceIn(0f, 1f)
-            val glyphR = discR * 0.42f
+            val glyphR = discR * 0.46f
             val morphScale = 1f - 0.12f * sin(g * Math.PI).toFloat()
             val r = glyphR * morphScale
             if (g < 0.5f) {

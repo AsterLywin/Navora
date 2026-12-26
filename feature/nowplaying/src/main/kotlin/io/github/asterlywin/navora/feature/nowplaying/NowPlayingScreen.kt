@@ -502,7 +502,7 @@ fun NowPlayingScreen(
                     ) {
                         val tabletLayout = LocalIsTabletLayout.current
                         val coverSize = minOf(
-                            maxWidth - 10.6.dp,
+                            maxWidth,
                             maxHeight,
                             // Tablet layout: cover stops growing
                             // instead of filling a huge window.
@@ -521,6 +521,9 @@ fun NowPlayingScreen(
                             .LocalDensity.current
                         val coverWidthPx = with(density) {
                             coverSize.toPx()
+                        }
+                        val carouselGapPx = with(density) {
+                            CAROUSEL_GAP_DP.dp.toPx()
                         }
                         val rawDragPx = dragOffset.value
                         val effectiveDragPx = carouselEffectiveOffsetPx(
@@ -547,10 +550,15 @@ fun NowPlayingScreen(
                                 modifier = Modifier.size(coverSize)
                                     .graphicsLayer {
                                         translationX = effectiveDragPx +
-                                            sign * coverWidthPx
-                                        scaleX = 0.92f + 0.08f * dragFrac
-                                        scaleY = 0.92f + 0.08f * dragFrac
-                                        alpha = 0.6f + 0.4f * dragFrac
+                                            sign * (coverWidthPx +
+                                                carouselGapPx)
+                                        scaleX = 0.82f + 0.18f * dragFrac
+                                        scaleY = 0.82f + 0.18f * dragFrac
+                                        alpha = 0.45f + 0.55f * dragFrac
+                                        rotationY = -sign * 38f *
+                                            (1f - dragFrac)
+                                        cameraDistance =
+                                            12f * density.density
                                     },
                                 placeholder = ArtworkPlaceholder.MaskDisc,
                                 requestSizePx = 512,
@@ -563,15 +571,18 @@ fun NowPlayingScreen(
                             modifier = Modifier
                                 .graphicsLayer {
                                     translationX = effectiveDragPx
-                                    scaleX = 1f - 0.08f * dragFrac
-                                    scaleY = 1f - 0.08f * dragFrac
-                                    alpha = 1f - 0.3f * dragFrac
-                                    rotationY = -8f * dragFrac *
+                                    scaleX = 1f - 0.18f * dragFrac
+                                    scaleY = 1f - 0.18f * dragFrac
+                                    alpha = 1f - 0.45f * dragFrac
+                                    rotationY = 32f * dragFrac *
                                         if (rawDragPx < 0f) 1f else -1f
                                     cameraDistance = 12f * density.density
                                 },
                             transitionSpec = {
-                                carouselTransition(carouselDirection)
+                                carouselTransition(
+                                    carouselDirection,
+                                    gapPx = carouselGapPx.toInt(),
+                                )
                             },
                             label = "coverCarousel",
                         ) { shown ->
@@ -639,9 +650,11 @@ fun NowPlayingScreen(
                                                             dragOffset
                                                                 .animateTo(
                                                                     if (next) {
-                                                                        -coverWidthPx
+                                                                        -(coverWidthPx +
+                                                                            carouselGapPx)
                                                                     } else {
-                                                                        coverWidthPx
+                                                                        coverWidthPx +
+                                                                            carouselGapPx
                                                                     },
                                                                     tween(200),
                                                                 )
@@ -1034,7 +1047,7 @@ fun NowPlayingScreen(
                         SkipGlyph(
                             next = false,
                             slide = prevSlide,
-                            sizeDp = 36.dp,
+                            sizeDp = (skin.playerTransportButtonDp * 0.62f).dp,
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
@@ -1073,7 +1086,7 @@ fun NowPlayingScreen(
                         SkipGlyph(
                             next = true,
                             slide = nextSlide,
-                            sizeDp = 36.dp,
+                            sizeDp = (skin.playerTransportButtonDp * 0.62f).dp,
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
@@ -2412,6 +2425,9 @@ internal fun hasUserBookmark(bookmarks: List<Bookmark>, trackId: Long): Boolean 
  */
 internal const val CAROUSEL_FORWARD_SIGN = 1
 
+/** Visible air gap between carousel covers (mock proportion). */
+internal const val CAROUSEL_GAP_DP = 20f
+
 /** Carousel duration; standard easing, no bounce. */
 internal const val CAROUSEL_DURATION_MS = 400
 
@@ -2438,6 +2454,7 @@ internal fun carouselDirection(
 internal fun carouselTransition(
     direction: Int,
     title: Boolean = false,
+    gapPx: Int = 0,
 ): androidx.compose.animation.ContentTransform {
     if (direction == 0) {
         return fadeIn(tween(CAROUSEL_DURATION_MS)) togetherWith
@@ -2446,21 +2463,21 @@ internal fun carouselTransition(
     val enterFrom = if (title) {
         { width: Int -> direction * width / 4 }
     } else {
-        { width: Int -> direction * width }
+        { width: Int -> direction * (width + gapPx) }
     }
     val exitTo = if (title) {
         { width: Int -> -direction * width / 4 }
     } else {
-        { width: Int -> -direction * width }
+        { width: Int -> -direction * (width + gapPx) }
     }
     return (
         slideInHorizontally(tween(CAROUSEL_DURATION_MS), enterFrom) +
             fadeIn(tween(CAROUSEL_DURATION_MS)) +
-            scaleIn(tween(CAROUSEL_DURATION_MS), initialScale = 0.92f)
+            scaleIn(tween(CAROUSEL_DURATION_MS), initialScale = 0.82f)
         ) togetherWith (
         slideOutHorizontally(tween(CAROUSEL_DURATION_MS), exitTo) +
             fadeOut(tween(CAROUSEL_DURATION_MS)) +
-            scaleOut(tween(CAROUSEL_DURATION_MS), targetScale = 0.92f)
+            scaleOut(tween(CAROUSEL_DURATION_MS), targetScale = 0.82f)
         )
 }
 
@@ -2568,7 +2585,7 @@ internal fun TransportToggle(
                     label = "toggleDot",
                 )
             Box(
-                Modifier.size(4.dp)
+                Modifier.size(5.dp)
                     .graphicsLayer {
                         scaleX = dotScale
                         scaleY = dotScale

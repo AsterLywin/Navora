@@ -7,14 +7,14 @@ import org.junit.Test
 class LayoutSkinTest {
 
     @Test
-    fun `classic spec is exactly the pre-skin layout`() {
+    fun `classic spec matches the approved mock proportions`() {
         val spec = LayoutSkin.CLASSIC.spec
         // Player (AIMP-structure shell as shipped).
-        assertEquals(16f, spec.playerCoverHorizontalPaddingDp, 0f)
+        assertEquals(22f, spec.playerCoverHorizontalPaddingDp, 0f)
         assertEquals(47.3f, spec.playerTopButtonDp, 0f)
         assertEquals(53.3f, spec.playerWaveformHeightDp, 0f)
-        assertEquals(72f, spec.playerTransportRowHeightDp, 0f)
-        assertEquals(72f, spec.playerPlayButtonDp, 0f)
+        assertEquals(94f, spec.playerTransportRowHeightDp, 0f)
+        assertEquals(78f, spec.playerPlayButtonDp, 0f)
         assertEquals(42.7f, spec.playerSecondRowHeightDp, 0f)
         assertTrue(spec.playerShowAlbumLine)
         assertTrue(spec.playerShowStatsLine)
@@ -25,7 +25,7 @@ class LayoutSkinTest {
         assertTrue(spec.libraryShowCover)
         // Mini-player + shell.
         assertEquals(13.3f, spec.miniSeekHeightDp, 0f)
-        assertEquals(72f, spec.miniHeightDp, 0f)
+        assertEquals(76f, spec.miniHeightDp, 0f)
         assertEquals(56f, spec.miniCoverDp, 0f)
         assertEquals(56f, spec.topBarHeightDp, 0f)
         assertEquals(56f, spec.bottomToolbarHeightDp, 0f)
