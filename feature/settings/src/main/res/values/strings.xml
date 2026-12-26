@@ -47,6 +47,16 @@
   <string name="ready_theme_crimson">Crimson black</string>
   <string name="ready_theme_graphite">Graphite</string>
   <string name="ready_theme_porcelain">Porcelain</string>
+  <string name="settings_layout_skin">Layout skin</string>
+  <string name="settings_layout_skin_desc">Arrangement preset for player, library and mini-player; colours stay with the theme</string>
+  <string name="layout_skin_classic">Classic</string>
+  <string name="layout_skin_classic_desc">The shipped AIMP-structure layout</string>
+  <string name="layout_skin_compact">Compact</string>
+  <string name="layout_skin_compact_desc">Denser rows, smaller cover and controls, more on screen</string>
+  <string name="layout_skin_immersive">Immersive</string>
+  <string name="layout_skin_immersive_desc">Edge-to-edge cover, tall waveform, big transport</string>
+  <string name="layout_skin_minimal">Minimal</string>
+  <string name="layout_skin_minimal_desc">Small centred cover, thin waveform, text-only rows</string>
   <string name="settings_font">Font</string>
   <string name="font_system">System</string>
   <string name="font_sans">Sans</string>

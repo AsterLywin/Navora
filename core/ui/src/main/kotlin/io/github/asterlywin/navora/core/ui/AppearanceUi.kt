@@ -2,6 +2,9 @@ package io.github.asterlywin.navora.core.ui
 
 import androidx.compose.runtime.compositionLocalOf
 import io.github.asterlywin.navora.core.settingsschema.LayoutForce
+import io.github.asterlywin.navora.core.settingsschema.LayoutSkin
+import io.github.asterlywin.navora.core.settingsschema.LayoutSkinSpec
+import io.github.asterlywin.navora.core.settingsschema.spec
 
 /**
  * Batch E appearance locals, provided by NavoraTheme (app module):
@@ -13,6 +16,18 @@ val LocalLayoutForce = compositionLocalOf { LayoutForce.AUTO }
 
 /** True when the effective layout (force or width) is the tablet layout. */
 val LocalIsTabletLayout = compositionLocalOf { false }
+
+/**
+ * Active layout skin + its resolved spec, provided by NavoraTheme.
+ * Surfaces read dimensions from the spec instead of hardcoding them;
+ * the default is CLASSIC, the pre-skin layout, so any surface rendered
+ * outside the theme (previews, widget config) keeps today's look.
+ */
+val LocalLayoutSkin = compositionLocalOf { LayoutSkin.CLASSIC }
+
+val LocalLayoutSkinSpec = compositionLocalOf<LayoutSkinSpec> {
+    LayoutSkin.CLASSIC.spec
+}
 
 /**
  * Waveform zoom math (audit item 17): a zoom level magnifies a window of

@@ -89,6 +89,8 @@ fun Artwork(
     // the now-playing cover must not reuse a row-sized bitmap. Callers
     // pass ~3x their dp size (128 rows, 160 mini, 512 grid, 1024 NP).
     requestSizePx: Int = 256,
+    /** Corner radius; layout skins shape the player cover with it. */
+    cornerDp: Float = 6f,
 ) {
     // Keyed by URI so a recycled row never inherits the last track's state.
     var loaded by remember(artworkUri, requestSizePx) { mutableStateOf(false) }
@@ -102,9 +104,12 @@ fun Artwork(
     }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(cornerDp.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)),
+            .border(
+                1.dp, MaterialTheme.colorScheme.outline,
+                RoundedCornerShape(cornerDp.dp),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (artworkUri == null || failed || !loaded) {
@@ -141,9 +146,9 @@ fun Artwork(
 }
 
 /**
- * One track in a list — dense fixed row at AIMP's measured density
- * (audit: common.playlist.card 160px @density3 = 53.3dp, cover 128px =
- * 42.7dp, text margin 200px) in Navora's mask identity. The now-playing
+ * One track in a list — dense fixed row at the layout skin's density (CLASSIC = AIMP's
+ * measured common.playlist.card 160px @density3 = 53.3dp, cover
+ * 128px = 42.7dp) in Navora's mask identity. The now-playing
  * track is marked in mask-eye red with a red edge bar. [selected] non-null
  * means multi-selection mode; [queueNumber] shows the queue position;
  * [dragHandle] is the manual-sort grip supplied by the list.
@@ -161,11 +166,12 @@ fun TrackRow(
     queueNumber: Int? = null,
     dragHandle: (@Composable () -> Unit)? = null,
 ) {
+    val skin = LocalLayoutSkinSpec.current
     Column(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(53.3.dp)
+                .height(skin.libraryRowHeightDp.dp)
                 .background(
                     when {
                         // Full-bleed identity tint for the playing track
@@ -186,7 +192,7 @@ fun TrackRow(
                 Box(
                     Modifier
                         .width(3.dp)
-                        .height(40.dp)
+                        .height((skin.libraryRowHeightDp - 13.3f).dp)
                         .background(NavoraIdentity.LiveRed),
                 )
                 Spacer(Modifier.width(6.dp))
@@ -238,19 +244,22 @@ fun TrackRow(
                     modifier = Modifier.width(28.dp),
                 )
             }
-            Artwork(
-                artworkUri = track.artworkUri,
-                contentDescription = null,
-                modifier = Modifier.size(42.7.dp),
-                requestSizePx = 128,
-            )
-            Spacer(Modifier.width(10.dp))
+            if (skin.libraryShowCover) {
+                Artwork(
+                    artworkUri = track.artworkUri,
+                    contentDescription = null,
+                    modifier = Modifier.size(skin.libraryCoverDp.dp),
+                    requestSizePx = 128,
+                    cornerDp = skin.cornerDp.coerceAtMost(6f),
+                )
+                Spacer(Modifier.width(10.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 15.sp,
-                        lineHeight = 18.sp,
+                        fontSize = skin.libraryTitleSp.sp,
+                        lineHeight = (skin.libraryTitleSp + 3f).sp,
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -264,8 +273,8 @@ fun TrackRow(
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                lineHeight = 14.sp,
+                                fontSize = skin.librarySubtitleSp.sp,
+                                lineHeight = (skin.librarySubtitleSp + 2f).sp,
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -276,7 +285,7 @@ fun TrackRow(
                     if (track.rating > 0) {
                         if (subtitle.isNotEmpty()) Spacer(Modifier.width(6.dp))
                         // Inline in the subtitle line: rated rows keep the
-                        // fixed 53.3dp height, unrated rows show nothing.
+                        // fixed row height, unrated rows show nothing.
                         val ratingDescription = stringResource(
                             R.string.rating_stars,
                             track.rating.coerceIn(0, 5),
@@ -344,7 +353,15 @@ fun TrackRow(
         Box(
             Modifier
                 .fillMaxWidth()
-                .padding(start = if (selected != null) 101.dp else 65.dp)
+                .padding(
+                    start = when {
+                        selected != null && skin.libraryShowCover -> 101.dp
+                        selected != null -> 58.dp
+                        skin.libraryShowCover ->
+                            (22.3f + skin.libraryCoverDp).dp
+                        else -> 12.dp
+                    },
+                )
                 .height(0.7.dp)
                 .background(MaterialTheme.colorScheme.outlineVariant),
         )

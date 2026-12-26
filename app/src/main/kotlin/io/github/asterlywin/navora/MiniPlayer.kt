@@ -38,6 +38,7 @@ import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.LinearSeekBar
+import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.GestureFeedback
 import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.coverGestures
@@ -46,9 +47,10 @@ import kotlinx.coroutines.flow.first
 
 
 /**
- * Mini-player in the AIMP shell: linear seek 13.3dp full width above a
- * 72dp bar — cover 56dp, three text lines (title 14.7sp, artist and
- * album 10.7sp each), prev/next 32dp, play 37.3dp, on the same
+ * Mini-player in the AIMP shell: linear seek full width above the bar
+ * (CLASSIC skin: seek 13.3dp, bar 72dp, cover 56dp, three text lines,
+ * prev/next 32dp, play 37.3dp; other layout skins resize/hide lines),
+ * on the same
  * surfaceVariant as the toolbar row fused under it. The whole bar
  * (cover included) is the gesture zone: tap opens now-playing,
  * swipe/double-tap/scroll run their assigned actions, and the
@@ -105,6 +107,7 @@ internal fun MiniPlayer(
     gestureFeedback: GestureFeedback? = null,
 ) {
     val track = playback.currentTrack ?: return
+    val skin = LocalLayoutSkinSpec.current
     val seekLabel = stringResource(R.string.mini_seek)
     val duration = playback.durationMs.coerceAtLeast(1L)
     // Keyed by track: a scrub fraction left over from the previous track
@@ -130,13 +133,13 @@ internal fun MiniPlayer(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(13.3.dp),
+                .height(skin.miniSeekHeightDp.dp),
         )
         Box {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(72.dp)
+                .height(skin.miniHeightDp.dp)
                 // Whole bar incl. cover is the gesture zone. Tap opens
                 // (delayed only while a double-tap could still land);
                 // transport buttons consume their own presses first.
@@ -151,7 +154,11 @@ internal fun MiniPlayer(
                 .padding(horizontal = 5.3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Artwork(track.artworkUri, null, Modifier.size(56.dp), requestSizePx = 160)
+            Artwork(
+                track.artworkUri, null, Modifier.size(skin.miniCoverDp.dp),
+                requestSizePx = 160,
+                cornerDp = skin.cornerDp.coerceAtMost(6f),
+            )
             Column(
                 Modifier
                     .weight(1f)
@@ -159,7 +166,7 @@ internal fun MiniPlayer(
             ) {
                 Text(
                     text = track.title,
-                    fontSize = 14.7.sp,
+                    fontSize = skin.miniTitleSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -167,19 +174,19 @@ internal fun MiniPlayer(
                 // mini-player); a blank field drops its line instead of
                 // showing a placeholder. Position lives on the seek bar
                 // above and in now-playing.
-                if (track.artistDisplay.isNotBlank()) {
+                if (skin.miniShowArtistLine && track.artistDisplay.isNotBlank()) {
                     Text(
                         text = track.artistDisplay,
-                        fontSize = 10.7.sp,
+                        fontSize = skin.miniSubtitleSp.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (track.album.isNotBlank()) {
+                if (skin.miniShowAlbumLine && track.album.isNotBlank()) {
                     Text(
                         text = track.album,
-                        fontSize = 10.7.sp,
+                        fontSize = skin.miniSubtitleSp.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -192,14 +199,14 @@ internal fun MiniPlayer(
                     androidx.compose.ui.unit.LayoutDirection.Ltr,
             ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onPrevious, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onPrevious, modifier = Modifier.size(skin.miniTransportButtonDp.dp)) {
                 Icon(
                     Icons.Filled.SkipPrevious,
                     contentDescription = stringResource(R.string.mini_previous),
                     modifier = Modifier.size(24.dp),
                 )
             }
-            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(37.3.dp)) {
+            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(skin.miniPlayButtonDp.dp)) {
                 Icon(
                     if (playback.isPlaying) Icons.Filled.Pause
                     else Icons.Filled.PlayArrow,
@@ -215,7 +222,7 @@ internal fun MiniPlayer(
                     modifier = Modifier.size(28.dp),
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onNext, modifier = Modifier.size(skin.miniTransportButtonDp.dp)) {
                 Icon(
                     Icons.Filled.SkipNext,
                     contentDescription = stringResource(R.string.mini_next),

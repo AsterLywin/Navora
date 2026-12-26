@@ -99,6 +99,8 @@ import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.GestureSlot
 import io.github.asterlywin.navora.core.settingsschema.LayoutForce
+import io.github.asterlywin.navora.core.settingsschema.LayoutSkin
+import io.github.asterlywin.navora.core.settingsschema.spec
 import io.github.asterlywin.navora.core.settingsschema.NotificationButton
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
@@ -398,6 +400,20 @@ fun SettingsScreen(
         children = children,
     )
 
+    fun layoutSkinLabel(skin: LayoutSkin): Int = when (skin) {
+        LayoutSkin.CLASSIC -> R.string.layout_skin_classic
+        LayoutSkin.COMPACT -> R.string.layout_skin_compact
+        LayoutSkin.IMMERSIVE -> R.string.layout_skin_immersive
+        LayoutSkin.MINIMAL -> R.string.layout_skin_minimal
+    }
+
+    fun layoutSkinDesc(skin: LayoutSkin): Int = when (skin) {
+        LayoutSkin.CLASSIC -> R.string.layout_skin_classic_desc
+        LayoutSkin.COMPACT -> R.string.layout_skin_compact_desc
+        LayoutSkin.IMMERSIVE -> R.string.layout_skin_immersive_desc
+        LayoutSkin.MINIMAL -> R.string.layout_skin_minimal_desc
+    }
+
     fun readyThemeLabel(theme: ReadyTheme): Int = when (theme) {
         ReadyTheme.SHADOW_MASK -> R.string.ready_theme_shadow
         ReadyTheme.MIDNIGHT -> R.string.ready_theme_midnight
@@ -474,6 +490,10 @@ fun SettingsScreen(
                             }
                         },
                     ) { set(settings.copy(readyTheme = it)) },
+                    custom(
+                        "layout_skin", R.string.settings_layout_skin,
+                        R.string.settings_layout_skin_desc,
+                    ),
                     custom("accent", R.string.settings_accent, R.string.settings_accent_desc),
                     choice(
                         "font", R.string.settings_font,
@@ -1955,6 +1975,236 @@ fun SettingsScreen(
                     Spacer(Modifier.size(12.dp))
                 }
                 when (leaf.id) {
+                    "layout_skin" -> Column {
+                        // Live preview cards: each schematic is drawn
+                        // from the preset's real spec (cover inset,
+                        // waveform height, row density, mini-player),
+                        // and tapping applies the skin immediately —
+                        // the whole app behind settings rearranges.
+                        LayoutSkin.entries.chunked(2).forEach { pair ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(10.dp),
+                            ) {
+                                pair.forEach { skin ->
+                                    val spec = skin.spec
+                                    val selected = settings.layoutSkin == skin
+                                    Column(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(
+                                                RoundedCornerShape(
+                                                    spec.cornerDp.dp,
+                                                ),
+                                            )
+                                            .background(
+                                                MaterialTheme.colorScheme
+                                                    .surface,
+                                            )
+                                            .border(
+                                                width = if (selected) {
+                                                    2.dp
+                                                } else {
+                                                    1.dp
+                                                },
+                                                color = if (selected) {
+                                                    NavoraIdentity.LiveRed
+                                                } else {
+                                                    MaterialTheme.colorScheme
+                                                        .outline
+                                                },
+                                                shape = RoundedCornerShape(
+                                                    spec.cornerDp.dp,
+                                                ),
+                                            )
+                                            .clickable {
+                                                set(
+                                                    settings.copy(
+                                                        layoutSkin = skin,
+                                                    ),
+                                                )
+                                            }
+                                            .padding(10.dp),
+                                    ) {
+                                        // Cover, inset by the preset.
+                                        Box(
+                                            Modifier.fillMaxWidth(),
+                                            contentAlignment =
+                                                Alignment.Center,
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth(
+                                                        (1f - spec
+                                                            .playerCoverHorizontalPaddingDp /
+                                                            90f)
+                                                            .coerceIn(0.35f, 1f),
+                                                    )
+                                                    .height(44.dp)
+                                                    .clip(
+                                                        RoundedCornerShape(
+                                                            spec
+                                                                .playerCoverCornerDp
+                                                                .dp,
+                                                        ),
+                                                    )
+                                                    .background(
+                                                        MaterialTheme
+                                                            .colorScheme
+                                                            .surfaceVariant,
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme
+                                                            .colorScheme
+                                                            .outline,
+                                                        RoundedCornerShape(
+                                                            spec
+                                                                .playerCoverCornerDp
+                                                                .dp,
+                                                        ),
+                                                    ),
+                                                contentAlignment =
+                                                    Alignment.Center,
+                                            ) {
+                                                MaskEmblem(
+                                                    Modifier.size(22.dp),
+                                                    color = MaterialTheme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.size(6.dp))
+                                        // Waveform bar, preset height.
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .height(
+                                                    (spec
+                                                        .playerWaveformHeightDp /
+                                                        4f).dp,
+                                                )
+                                                .background(
+                                                    NavoraIdentity.LiveRed
+                                                        .copy(alpha = 0.55f),
+                                                ),
+                                        )
+                                        Spacer(Modifier.size(6.dp))
+                                        // Library rows, preset density.
+                                        repeat(3) {
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(
+                                                        (spec
+                                                            .libraryRowHeightDp /
+                                                            3f).dp,
+                                                    ),
+                                                verticalAlignment =
+                                                    Alignment
+                                                        .CenterVertically,
+                                            ) {
+                                                if (spec.libraryShowCover) {
+                                                    Box(
+                                                        Modifier
+                                                            .size(
+                                                                (spec
+                                                                    .libraryCoverDp /
+                                                                    3f).dp,
+                                                            )
+                                                            .background(
+                                                                MaterialTheme
+                                                                    .colorScheme
+                                                                    .surfaceVariant,
+                                                            ),
+                                                    )
+                                                    Spacer(
+                                                        Modifier.size(6.dp),
+                                                    )
+                                                }
+                                                Box(
+                                                    Modifier
+                                                        .weight(1f)
+                                                        .height(5.dp)
+                                                        .background(
+                                                            MaterialTheme
+                                                                .colorScheme
+                                                                .onSurfaceVariant
+                                                                .copy(
+                                                                    alpha =
+                                                                        0.6f,
+                                                                ),
+                                                        ),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.size(6.dp))
+                                        // Mini-player bar, preset height.
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .height(
+                                                    (spec.miniHeightDp /
+                                                        3f).dp,
+                                                )
+                                                .background(
+                                                    MaterialTheme.colorScheme
+                                                        .surfaceVariant,
+                                                ),
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                        Row(
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    layoutSkinLabel(skin),
+                                                ),
+                                                style = MaterialTheme
+                                                    .typography.titleSmall,
+                                                fontWeight =
+                                                    FontWeight.SemiBold,
+                                                color = if (selected) {
+                                                    NavoraIdentity.LiveRed
+                                                } else {
+                                                    MaterialTheme.colorScheme
+                                                        .onSurface
+                                                },
+                                                modifier =
+                                                    Modifier.weight(1f),
+                                            )
+                                            if (selected) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    tint = NavoraIdentity
+                                                        .LiveRed,
+                                                    modifier =
+                                                        Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = stringResource(
+                                                layoutSkinDesc(skin),
+                                            ),
+                                            style = MaterialTheme.typography
+                                                .bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                            Spacer(Modifier.size(10.dp))
+                        }
+                    }
                     "accent" -> FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2201,7 +2451,8 @@ fun SettingsScreen(
                 AppLanguage.PERSIAN -> R.string.settings_language_persian
                 AppLanguage.ENGLISH -> R.string.settings_language_english
             },
-        ) + separator + stringResource(readyThemeLabel(settings.readyTheme))
+        ) + separator + stringResource(readyThemeLabel(settings.readyTheme)) +
+            separator + stringResource(layoutSkinLabel(settings.layoutSkin))
         "sound" -> stringResource(
             R.string.settings_root_equalizer,
             stringResource(

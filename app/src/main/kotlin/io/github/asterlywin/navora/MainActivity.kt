@@ -220,6 +220,7 @@ class MainActivity : ComponentActivity() {
                 coverTintArgb = coverTintArgb,
                 uiScalePercent = settings.uiScalePercent,
                 layoutForce = settings.layoutForce,
+                layoutSkin = settings.layoutSkin,
             ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     NavoraApp(

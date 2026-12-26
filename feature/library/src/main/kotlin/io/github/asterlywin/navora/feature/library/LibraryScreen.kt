@@ -128,6 +128,7 @@ import io.github.asterlywin.navora.core.model.TrackFilter
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
+import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
@@ -1024,9 +1025,18 @@ fun LibraryScreen(
                                 },
                             ),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(
+                                LocalLayoutSkinSpec.current
+                                    .libraryGridSpacingDp.dp,
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                LocalLayoutSkinSpec.current
+                                    .libraryGridSpacingDp.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(
+                                LocalLayoutSkinSpec.current
+                                    .libraryGridSpacingDp.dp,
+                            ),
                         ) {
                             items(
                                 SUB_VIEW_ORDER,
@@ -1680,9 +1690,15 @@ private fun GroupList(
             LazyVerticalGrid(
                 columns = GridCells.Fixed(gridColumns),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(
+                    LocalLayoutSkinSpec.current.libraryGridSpacingDp.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(
+                    LocalLayoutSkinSpec.current.libraryGridSpacingDp.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(
+                    LocalLayoutSkinSpec.current.libraryGridSpacingDp.dp,
+                ),
             ) {
                 items(groups, key = { it.key }) { group ->
                     GroupCard(

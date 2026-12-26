@@ -902,7 +902,8 @@ fun ProfessionalTrackList(
     var menuKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val density = LocalDensity.current
-    val rowHeightPx = with(density) { 53.3.dp.toPx() }
+    val skin = LocalLayoutSkinSpec.current
+    val rowHeightPx = with(density) { skin.libraryRowHeightDp.dp.toPx() }
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var dragOrder by remember { mutableStateOf<List<Track>?>(null) }
@@ -1117,12 +1118,15 @@ private fun TrackCardGrid(
     modifier: Modifier = Modifier,
 ) {
     var menuKey by remember { mutableStateOf<String?>(null) }
+    val skin = LocalLayoutSkinSpec.current
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(skin.libraryGridSpacingDp.dp),
+        horizontalArrangement =
+            Arrangement.spacedBy(skin.libraryGridSpacingDp.dp),
+        verticalArrangement =
+            Arrangement.spacedBy(skin.libraryGridSpacingDp.dp),
     ) {
         tracks.forEachIndexed { index, track ->
             val itemKey = keys[index]
@@ -1206,6 +1210,7 @@ private fun TrackCardGrid(
                                 null,
                                 Modifier.fillMaxWidth().aspectRatio(1f),
                                 requestSizePx = if (compact) 256 else 512,
+                                cornerDp = skin.cornerDp.coerceAtMost(6f),
                             )
                             if (selected == true) {
                                 Box(

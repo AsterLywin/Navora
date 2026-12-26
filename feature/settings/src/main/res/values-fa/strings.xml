@@ -47,6 +47,16 @@
   <string name="ready_theme_crimson">مشکی سرخ</string>
   <string name="ready_theme_graphite">گرافیتی</string>
   <string name="ready_theme_porcelain">چینی</string>
+  <string name="settings_layout_skin">اسکین چیدمان</string>
+  <string name="settings_layout_skin_desc">پریست چیدمان پلیر، کتابخانه و مینی‌پلیر؛ رنگ‌ها با تم می‌مانند</string>
+  <string name="layout_skin_classic">کلاسیک</string>
+  <string name="layout_skin_classic_desc">همان چیدمان فعلی با ساختار AIMP</string>
+  <string name="layout_skin_compact">فشرده</string>
+  <string name="layout_skin_compact_desc">ردیف‌های متراکم‌تر، کاور و کنترل‌های کوچک‌تر، محتوای بیشتر در صفحه</string>
+  <string name="layout_skin_immersive">غوطه‌ور</string>
+  <string name="layout_skin_immersive_desc">کاور تمام‌عرض، موج‌نمای بلند، کنترل‌های بزرگ</string>
+  <string name="layout_skin_minimal">مینیمال</string>
+  <string name="layout_skin_minimal_desc">کاور کوچک وسط‌چین، موج‌نمای باریک، ردیف‌های فقط‌متن</string>
   <string name="settings_font">فونت</string>
   <string name="font_system">سیستم</string>
   <string name="font_sans">بدون سریف</string>

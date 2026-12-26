@@ -28,11 +28,15 @@ import io.github.asterlywin.navora.core.settingsschema.AppearanceLogic
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.AppFont
 import io.github.asterlywin.navora.core.settingsschema.LayoutForce
+import io.github.asterlywin.navora.core.settingsschema.LayoutSkin
+import io.github.asterlywin.navora.core.settingsschema.spec
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.ui.LocalIsTabletLayout
 import io.github.asterlywin.navora.core.ui.LocalLayoutForce
+import io.github.asterlywin.navora.core.ui.LocalLayoutSkin
+import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.NightBoundary
 import io.github.asterlywin.navora.core.ui.rememberNightBoundaryTick
@@ -170,6 +174,8 @@ fun NavoraTheme(
     uiScalePercent: Int = 100,
     /** Force phone/tablet layout; provided via LocalLayoutForce. */
     layoutForce: LayoutForce = LayoutForce.AUTO,
+    /** Layout skin preset; provided via LocalLayoutSkin/Spec. */
+    layoutSkin: LayoutSkin = LayoutSkin.CLASSIC,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -289,8 +295,10 @@ fun NavoraTheme(
         )
     }
     // Sharp, low-radius corners everywhere — nothing soft or round. A file
-    // theme may widen them within its validated 0..24dp range.
-    val radius = activeFileTheme?.cornerRadiusDp?.coerceIn(0, 24) ?: 8
+    // theme may widen them within its validated 0..24dp range; otherwise
+    // the layout skin shapes them (CLASSIC = the shipped 8dp).
+    val radius = activeFileTheme?.cornerRadiusDp?.coerceIn(0, 24)
+        ?: layoutSkin.spec.cornerDp.toInt()
     val shapes = Shapes(
         extraSmall = RoundedCornerShape((radius / 2).dp),
         small = RoundedCornerShape(((radius * 3) / 4).dp),
@@ -380,6 +388,8 @@ fun NavoraTheme(
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
         LocalLayoutForce provides layoutForce,
+        LocalLayoutSkin provides layoutSkin,
+        LocalLayoutSkinSpec provides layoutSkin.spec,
         LocalIsTabletLayout provides
             AppearanceLogic.isTabletLayout(layoutForce, widthDp),
     ) {

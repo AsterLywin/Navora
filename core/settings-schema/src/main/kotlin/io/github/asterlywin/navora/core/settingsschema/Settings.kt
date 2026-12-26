@@ -358,6 +358,12 @@ data class NavoraSettings(
     val playCountThresholdSeconds: Int = 30,
     /** Broadcast scrobble intents for Last.fm scrobbler apps. */
     val scrobbleEnabled: Boolean = false,
+    /**
+     * Layout skin preset (arrangement, not colours — themes paint,
+     * skins arrange; see LayoutSkin.kt). CLASSIC is the shipped
+     * AIMP-structure layout, so existing installs see no change.
+     */
+    val layoutSkin: LayoutSkin = LayoutSkin.CLASSIC,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -548,6 +554,7 @@ data class NavoraSettings(
         put(KEY_RG_ANALYZE, replayGainAnalyze.toString())
         put(KEY_PLAY_COUNT_THRESHOLD_SECONDS, playCountThresholdSeconds.coerceIn(1, 600).toString())
         put(KEY_SCROBBLE_ENABLED, scrobbleEnabled.toString())
+        put(KEY_LAYOUT_SKIN, layoutSkin.name)
     }
 
     companion object {
@@ -669,6 +676,7 @@ data class NavoraSettings(
         const val KEY_RG_ANALYZE = "replaygain_analyze"
         const val KEY_PLAY_COUNT_THRESHOLD_SECONDS = "play_count_threshold_seconds"
         const val KEY_SCROBBLE_ENABLED = "scrobble_enabled"
+        const val KEY_LAYOUT_SKIN = "layout_skin"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -958,6 +966,7 @@ data class NavoraSettings(
                         ?: defaults.playCountThresholdSeconds).coerceIn(1, 600),
                 scrobbleEnabled = map[KEY_SCROBBLE_ENABLED]
                     ?.toBooleanStrictOrNull() ?: defaults.scrobbleEnabled,
+                layoutSkin = enumOrDefault(map[KEY_LAYOUT_SKIN], defaults.layoutSkin),
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

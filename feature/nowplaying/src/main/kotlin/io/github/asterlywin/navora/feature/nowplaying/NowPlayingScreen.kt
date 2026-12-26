@@ -91,6 +91,7 @@ import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.LocalIsTabletLayout
+import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.SharpSlider
 import io.github.asterlywin.navora.core.ui.WaveformSeekBar
 import io.github.asterlywin.navora.core.ui.WaveformZoom
@@ -194,6 +195,9 @@ fun NowPlayingScreen(
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
+    // Layout skin dimensions (CLASSIC = the shipped AIMP-structure
+    // player). Gestures/swipe-close below are skin-independent.
+    val skin = LocalLayoutSkinSpec.current
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var tabName by rememberSaveable { mutableStateOf(NowPlayingTab.INFO.name) }
     val tab = NowPlayingTab.entries.firstOrNull { it.name == tabName }
@@ -290,7 +294,7 @@ fun NowPlayingScreen(
                 if (onOpenDrawer != null) {
                     IconButton(
                         onClick = onOpenDrawer,
-                        modifier = Modifier.size(47.3.dp),
+                        modifier = Modifier.size(skin.playerTopButtonDp.dp),
                     ) {
                         Icon(
                             Icons.Filled.Menu,
@@ -304,7 +308,7 @@ fun NowPlayingScreen(
                 Spacer(Modifier.weight(1f))
                 IconButton(
                     onClick = { onToggleFavorite(track) },
-                    modifier = Modifier.size(47.3.dp),
+                    modifier = Modifier.size(skin.playerTopButtonDp.dp),
                 ) {
                     Icon(
                         if (track.isFavorite) Icons.Filled.Favorite
@@ -322,7 +326,7 @@ fun NowPlayingScreen(
                 Box {
                     var eqMenuOpen by remember { mutableStateOf(false) }
                     Box(
-                        Modifier.size(47.3.dp).combinedClickable(
+                        Modifier.size(skin.playerTopButtonDp.dp).combinedClickable(
                             onClick = onOpenEqualizer,
                             onLongClick = {
                                 if (dspSettings != null) eqMenuOpen = true
@@ -357,7 +361,7 @@ fun NowPlayingScreen(
                 }
                 IconButton(
                     onClick = { sleepOpen = true },
-                    modifier = Modifier.size(47.3.dp),
+                    modifier = Modifier.size(skin.playerTopButtonDp.dp),
                 ) {
                     Icon(
                         Icons.Filled.Snooze,
@@ -405,7 +409,9 @@ fun NowPlayingScreen(
                     // width: always fully visible, never pushes the
                     // controls off-screen.
                     BoxWithConstraints(
-                        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        Modifier.fillMaxSize().padding(
+                            horizontal = skin.playerCoverHorizontalPaddingDp.dp,
+                        ),
                         contentAlignment = Alignment.Center,
                     ) {
                         val tabletLayout = LocalIsTabletLayout.current
@@ -415,6 +421,10 @@ fun NowPlayingScreen(
                             // Tablet layout: cover stops growing
                             // instead of filling a huge window.
                             if (tabletLayout) 520.dp else maxWidth,
+                            // Layout-skin cap: compact/minimal keep a
+                            // deliberately smaller cover even though
+                            // their shorter transport frees height.
+                            skin.playerCoverMaxDp.dp,
                         ).coerceAtLeast(0.dp)
                         Artwork(
                             artworkUri = coverUri,
@@ -433,6 +443,7 @@ fun NowPlayingScreen(
                                 ),
                             placeholder = ArtworkPlaceholder.MaskDisc,
                             requestSizePx = 1600,
+                            cornerDp = skin.playerCoverCornerDp,
                         )
                     }
                 }
@@ -504,7 +515,7 @@ fun NowPlayingScreen(
                 val addBookmarkLabel = stringResource(R.string.action_add_bookmark)
                 val bookmarksLabel = stringResource(R.string.bookmarks_title)
                 Box(
-                    Modifier.size(47.3.dp).combinedClickable(
+                    Modifier.size(skin.playerTopButtonDp.dp).combinedClickable(
                         onClickLabel = addBookmarkLabel,
                         onLongClickLabel = bookmarksLabel,
                         onClick = {
@@ -543,7 +554,7 @@ fun NowPlayingScreen(
                 ) {
                     Text(
                         text = track.title,
-                        fontSize = 19.sp,
+                        fontSize = skin.playerTitleSp.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -574,17 +585,17 @@ fun NowPlayingScreen(
                     if (track.artistDisplay.isNotBlank()) {
                         Text(
                             text = track.artistDisplay,
-                            fontSize = 15.sp,
+                            fontSize = skin.playerSubtitleSp.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
                     }
-                    if (track.album.isNotBlank()) {
+                    if (skin.playerShowAlbumLine && track.album.isNotBlank()) {
                         Text(
                             text = track.album,
-                            fontSize = 15.sp,
+                            fontSize = skin.playerSubtitleSp.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -604,7 +615,9 @@ fun NowPlayingScreen(
                             loader = lyricsLoader!!,
                         )
                     }
-                    if (track.playCount > 0 || track.totalListenedMs > 0) {
+                    if (skin.playerShowStatsLine &&
+                        (track.playCount > 0 || track.totalListenedMs > 0)
+                    ) {
                         Text(
                             text = stringResource(
                                 R.string.track_stats,
@@ -712,13 +725,13 @@ fun NowPlayingScreen(
                     LocalLayoutDirection provides LayoutDirection.Ltr,
                 ) {
                 Row(
-                    Modifier.fillMaxWidth().height(72.dp),
+                    Modifier.fillMaxWidth().height(skin.playerTransportRowHeightDp.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
                         onClick = { controller.setShuffle(!state.shuffle) },
-                        modifier = Modifier.size(53.3.dp),
+                        modifier = Modifier.size(skin.playerTransportButtonDp.dp),
                     ) {
                         Icon(
                             Icons.Filled.Shuffle,
@@ -735,7 +748,7 @@ fun NowPlayingScreen(
                     // Hold = repeat seek every 333ms, accelerating
                     // (audit transport hold); tap still goes previous.
                     Box(
-                        Modifier.size(53.3.dp).transportHold(
+                        Modifier.size(skin.playerTransportButtonDp.dp).transportHold(
                             contentDescription = stringResource(
                                 R.string.nowplaying_previous,
                             ),
@@ -753,7 +766,7 @@ fun NowPlayingScreen(
                     }
                     Box(
                         Modifier
-                            .size(72.dp)
+                            .size(skin.playerPlayButtonDp.dp)
                             .clip(CircleShape)
                             .background(NavoraIdentity.Background)
                             .border(
@@ -779,11 +792,11 @@ fun NowPlayingScreen(
                                 else R.string.nowplaying_play,
                             ),
                             tint = NavoraIdentity.TextPrimary,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(skin.playerPlayIconDp.dp),
                         )
                     }
                     Box(
-                        Modifier.size(53.3.dp).transportHold(
+                        Modifier.size(skin.playerTransportButtonDp.dp).transportHold(
                             contentDescription = stringResource(
                                 R.string.nowplaying_next,
                             ),
@@ -809,7 +822,7 @@ fun NowPlayingScreen(
                                 },
                             )
                         },
-                        modifier = Modifier.size(53.3.dp),
+                        modifier = Modifier.size(skin.playerTransportButtonDp.dp),
                     ) {
                         Icon(
                             if (state.repeat == RepeatMode.ONE) Icons.Filled.RepeatOne
@@ -827,7 +840,7 @@ fun NowPlayingScreen(
                 }
                 // Second row (audit): speed / queue info / A-B.
                 Row(
-                    Modifier.fillMaxWidth().height(42.7.dp),
+                    Modifier.fillMaxWidth().height(skin.playerSecondRowHeightDp.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -933,8 +946,9 @@ fun NowPlayingScreen(
                     }
                 }
                 // Smart shuffle as a toggle chip — no settings switch on
-                // this screen (audit G7).
-                Row(
+                // this screen (audit G7). Layout skins may hide the chip;
+                // the setting itself stays in Settings → Playback.
+                if (skin.playerShowSmartShuffleChip) Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
@@ -1025,6 +1039,7 @@ private fun SeekSection(
     onScrubbingChange: (Float?) -> Unit,
     onSeek: (Long) -> Unit,
 ) {
+    val skin = LocalLayoutSkinSpec.current
     val duration = durationMs.coerceAtLeast(1L)
     val interpolated = rememberInterpolatedPositionMs(
         positionMs = positionMs,
@@ -1070,7 +1085,7 @@ private fun SeekSection(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 21.3.dp)
-            .height(53.3.dp),
+            .height(skin.playerWaveformHeightDp.dp),
     )
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Row(
@@ -1228,11 +1243,12 @@ private fun PlayerOverflowMenu(
     onRemoveFromDevice: (() -> Unit)?,
 ) {
     var open by remember { mutableStateOf(false) }
+    val skin = LocalLayoutSkinSpec.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box {
         IconButton(
             onClick = { open = true },
-            modifier = Modifier.size(47.3.dp),
+            modifier = Modifier.size(skin.playerTopButtonDp.dp),
         ) {
             Icon(
                 Icons.Filled.MoreVert,

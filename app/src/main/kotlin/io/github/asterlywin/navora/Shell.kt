@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Playlist
 import io.github.asterlywin.navora.core.model.playlistSections
+import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryTab
@@ -137,7 +138,7 @@ internal fun ShellTopBar(
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
                 .statusBarsPadding()
-                .height(56.dp),
+                .height(LocalLayoutSkinSpec.current.topBarHeightDp.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onOpenDrawer) {
@@ -272,7 +273,7 @@ internal fun ShellToolbar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(LocalLayoutSkinSpec.current.bottomToolbarHeightDp.dp)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -397,7 +398,7 @@ internal fun ShellToolbarButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(48.dp)
+            .size(LocalLayoutSkinSpec.current.bottomToolbarButtonDp.dp)
             .background(
                 if (highlighted) {
                     MaterialTheme.colorScheme.surface

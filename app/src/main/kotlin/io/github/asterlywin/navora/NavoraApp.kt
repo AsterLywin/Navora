@@ -99,6 +99,7 @@ import io.github.asterlywin.navora.core.model.FolderExclusions
 import io.github.asterlywin.navora.core.model.ScanRules
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.settingsschema.BackupCodec
+import io.github.asterlywin.navora.core.settingsschema.spec
 import io.github.asterlywin.navora.core.settingsschema.BackupError
 import io.github.asterlywin.navora.core.settingsschema.BackupResult
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
@@ -1277,7 +1278,9 @@ internal fun NavoraApp(
             ModalDrawerSheet(
                 // ~80% of the screen, capped so wide layouts keep a
                 // drawer instead of a second screen; sharp corners.
-                modifier = Modifier.fillMaxWidth(0.8f).widthIn(max = 360.dp),
+                modifier = Modifier
+                    .fillMaxWidth(settings.layoutSkin.spec.drawerWidthFraction)
+                    .widthIn(max = 360.dp),
                 drawerShape = RoundedCornerShape(0.dp),
                 drawerContainerColor = MaterialTheme.colorScheme.surface,
             ) {
