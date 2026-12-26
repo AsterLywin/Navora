@@ -100,6 +100,7 @@ import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
 import io.github.asterlywin.navora.core.ui.TransportSeek
 import io.github.asterlywin.navora.core.ui.coverGestures
+import io.github.asterlywin.navora.core.ui.dragDownToClose
 import io.github.asterlywin.navora.core.ui.transportHold
 import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
@@ -188,6 +189,8 @@ fun NowPlayingScreen(
      * manager; null falls back to the queue manager overlay here.
      */
     onGoToPlaylist: (() -> Unit)? = null,
+    /** Drag-down on player chrome / swipe-down closes to content. */
+    onClosePlayer: (() -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
@@ -277,7 +280,11 @@ fun NowPlayingScreen(
                 LocalLayoutDirection provides LayoutDirection.Ltr,
             ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                Modifier.fillMaxWidth()
+                    .dragDownToClose(onClosePlayer != null) {
+                        onClosePlayer?.invoke()
+                    }
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onOpenDrawer != null) {
@@ -488,6 +495,9 @@ fun NowPlayingScreen(
             ) {
             Row(
                 Modifier.fillMaxWidth()
+                    .dragDownToClose(onClosePlayer != null) {
+                        onClosePlayer?.invoke()
+                    }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

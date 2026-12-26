@@ -325,6 +325,11 @@
   <string name="settings_battery_settings">Background playback</string>
   <string name="settings_battery_settings_desc">Battery settings for uninterrupted playback</string>
   <string name="settings_search_no_results">No settings match</string>
+  <string name="settings_search_results">%1$d results</string>
+  <string name="settings_root_equalizer">Equalizer: %1$s</string>
+  <string name="settings_root_proxy">Proxy: %1$s</string>
+  <string name="settings_root_updates">Update check: %1$s</string>
+  <string name="settings_search_no_results_hint">Try another word, or browse the sections below.</string>
   <string name="settings_value_never">Never</string>
   <string name="settings_value_minutes">%1$d min</string>
   <string name="settings_value_db">%1$.1f dB</string>
@@ -373,6 +378,7 @@
     <string name="gesture_action_send_playlist">Send to playlist</string>
     <string name="gesture_action_go_library">Go to library</string>
     <string name="gesture_action_go_playlists">Go to playlists</string>
+    <string name="gesture_action_close_player">Close player</string>
     <string name="gesture_action_stop">Stop</string>
     <string name="gesture_action_volume">Volume</string>
     <string name="settings_gesture_tap">Tap on cover</string>

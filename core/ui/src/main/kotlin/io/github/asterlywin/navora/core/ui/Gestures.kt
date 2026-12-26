@@ -430,7 +430,13 @@ fun Modifier.coverGestures(
                 // as the finger moves, one haptic tick per step batch.
                 if (abs(totalDy) > abs(totalDx) &&
                     (scrollAction == GestureAction.VOLUME ||
-                        scrollAction == GestureAction.TEMPO)
+                        scrollAction == GestureAction.TEMPO) &&
+                    // A downward drag with an assigned swipe-down slot
+                    // (close player) must reach the swipe, not spend
+                    // itself on volume-down steps first.
+                    !(totalDy > 0f &&
+                        assigned(GestureSlot.SWIPE_TOP_TO_BOTTOM) !=
+                        GestureAction.NONE)
                 ) {
                     scrollAccumulated += delta.y
                     val steps = GestureClassifier.scrollSteps(
@@ -580,4 +586,65 @@ fun Modifier.transportHold(
                 }
             }
         }
+}
+
+/**
+ * Sheet-style drag-down-to-close for player chrome (top bar / title
+ * block): a downward drag past [thresholdDp] (or a downward fling)
+ * closes the player, AIMP pager behaviour in sheet form. Only downward
+ * travel counts, so buttons in the row keep their taps and upward /
+ * horizontal gestures are untouched.
+ */
+@Composable
+fun Modifier.dragDownToClose(
+    enabled: Boolean = true,
+    thresholdDp: Float = 72f,
+    onClose: () -> Unit,
+): Modifier {
+    val currentOnClose by rememberUpdatedState(onClose)
+    if (!enabled) return this
+    return pointerInput(Unit) {
+        val threshold = thresholdDp.dp.toPx()
+        val flingMin = GestureClassifier.FLING_MIN_DISTANCE_DP.dp.toPx()
+        val flingVelocity =
+            GestureClassifier.FLING_VELOCITY_DP_PER_SEC.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.isConsumed) return@awaitEachGesture
+            val tracker = VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            var totalDx = 0f
+            var totalDy = 0f
+            var fired = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                    ?: break
+                tracker.addPosition(change.uptimeMillis, change.position)
+                if (!change.pressed) {
+                    if (!fired && totalDy > flingMin &&
+                        totalDy > abs(totalDx) &&
+                        tracker.calculateVelocity().y >= flingVelocity
+                    ) {
+                        currentOnClose()
+                    }
+                    break
+                }
+                val delta = change.positionChange()
+                totalDx += delta.x
+                totalDy += delta.y
+                if (!fired && totalDy >= threshold &&
+                    totalDy > abs(totalDx)
+                ) {
+                    fired = true
+                    change.consume()
+                    currentOnClose()
+                } else if (totalDy > viewConfiguration.touchSlop &&
+                    totalDy > abs(totalDx)
+                ) {
+                    change.consume()
+                }
+            }
+        }
+    }
 }

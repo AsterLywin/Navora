@@ -325,6 +325,11 @@
   <string name="settings_battery_settings">پخش پس‌زمینه</string>
   <string name="settings_battery_settings_desc">تنظیمات باتری برای پخش بدون قطع</string>
   <string name="settings_search_no_results">چیزی پیدا نشد</string>
+  <string name="settings_search_results">%1$d نتیجه</string>
+  <string name="settings_root_equalizer">اکولایزر: %1$s</string>
+  <string name="settings_root_proxy">پروکسی: %1$s</string>
+  <string name="settings_root_updates">بررسی به‌روزرسانی: %1$s</string>
+  <string name="settings_search_no_results_hint">واژه‌ی دیگری را امتحان کنید یا بخش‌ها را بگردید.</string>
   <string name="settings_value_never">هرگز</string>
   <string name="settings_value_minutes">%1$d دقیقه</string>
   <string name="settings_value_db">%1$.1f دسی‌بل</string>
@@ -373,6 +378,7 @@
     <string name="gesture_action_send_playlist">ارسال به پلی‌لیست</string>
     <string name="gesture_action_go_library">رفتن به کتابخانه</string>
     <string name="gesture_action_go_playlists">رفتن به پلی‌لیست‌ها</string>
+    <string name="gesture_action_close_player">بستن پلیر</string>
     <string name="gesture_action_stop">توقف</string>
     <string name="gesture_action_volume">صدا</string>
     <string name="settings_gesture_tap">ضرب روی کاور</string>

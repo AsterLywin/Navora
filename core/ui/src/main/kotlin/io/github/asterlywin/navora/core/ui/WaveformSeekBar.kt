@@ -4,7 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,22 +74,40 @@ fun WaveformSeekBar(
     // Zoom window follows the playhead (not the scrub preview, so the
     // window cannot run away from the finger mid-drag).
     val (windowStart, windowEnd) = WaveformZoom.window(fraction, zoom)
-    val barAmps = remember(peaks, seed, barCount, windowStart, windowEnd) {
+    // Target shape. The seeded placeholder uses the SAME fixed bucket
+    // count as real peaks, so resizing/zooming resamples one stable
+    // shape instead of generating a different one per bar count.
+    val targetAmps = remember(peaks, seed, barCount, windowStart, windowEnd) {
         val real = peaks?.takeIf { it.isNotEmpty() }
         if (real != null) {
             val down = WaveformZoom.windowPeaks(real, windowStart, windowEnd, barCount)
             FloatArray(down.size) { (0.08f + 0.92f * down[it]).coerceIn(0.08f, 1f) }
         } else {
-            // Seeded shape at window resolution so zooming reveals bars
-            // instead of stretching the same ones.
-            val span = (windowEnd - windowStart).coerceAtLeast(0.01f)
-            val full = WaveformPeaks.seededPeaks(
-                seed,
-                (barCount / span).toInt().coerceIn(barCount, barCount * 16),
-            )
+            val full = WaveformPeaks.seededPeaks(seed, WaveformPeaks.BUCKET_COUNT)
             WaveformZoom.windowPeaks(full, windowStart, windowEnd, barCount)
         }
     }
+    // Morph, never jump: when real peaks land mid-playback (or the
+    // window/zoom changes the resampling), bars interpolate from the
+    // shape on screen to the new one over 450ms. The old code swapped
+    // seeded -> real in one frame, which read as the waveform suddenly
+    // deforming during playback (Aster phone report).
+    var shownAmps by remember(seed) { mutableStateOf(targetAmps) }
+    val morph = remember(seed) { Animatable(1f) }
+    LaunchedEffect(targetAmps) {
+        if (shownAmps.contentEquals(targetAmps)) return@LaunchedEffect
+        val from = shownAmps
+        morph.snapTo(0f)
+        morph.animateTo(1f, tween(durationMillis = 450)) {
+            val t = value
+            shownAmps = FloatArray(targetAmps.size) { i ->
+                val a = from.getOrElse(i) { targetAmps[i] }
+                a + (targetAmps[i] - a) * t
+            }
+        }
+        shownAmps = targetAmps
+    }
+    val barAmps = shownAmps
     // pointerInput(Unit) captures this lambda once; read the window
     // through updated state or zoomed touches map through the old window.
     val currentWindow by rememberUpdatedState(windowStart to windowEnd)

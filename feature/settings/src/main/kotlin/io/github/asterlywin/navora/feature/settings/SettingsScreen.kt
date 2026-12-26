@@ -32,6 +32,24 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -1755,15 +1773,40 @@ fun SettingsScreen(
     @Composable
     fun RowTexts(title: String, summary: String, modifier: Modifier = Modifier) {
         Column(modifier) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
             if (summary.isNotBlank()) {
+                Spacer(Modifier.size(2.dp))
                 Text(
                     text = summary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+    }
+
+    /** Current-value pill: the chosen value reads at a glance, AIMP-style. */
+    @Composable
+    fun ValuePill(text: String) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(6.dp),
+                )
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 
     @Composable
@@ -1771,13 +1814,18 @@ fun SettingsScreen(
         val highlighted = leaf.id == highlightLeafId
         val rowModifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .then(
                 if (highlighted) {
-                    Modifier.border(
-                        width = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(6.dp),
-                    )
+                    Modifier
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        )
+                        .border(
+                            width = 2.dp,
+                            color = NavoraIdentity.LiveRed,
+                            shape = RoundedCornerShape(6.dp),
+                        )
                 } else {
                     Modifier
                 },
@@ -1785,7 +1833,9 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp)
         when (leaf) {
             is SwitchLeaf -> Row(
-                rowModifier,
+                rowModifier.clickable(role = Role.Switch) {
+                    leaf.onChange(!leaf.checked)
+                },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1802,7 +1852,10 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RowTexts(leaf.titleText, leaf.summaryText, Modifier.weight(1f))
+                RowTexts(leaf.titleText, "", Modifier.weight(1f))
+                Spacer(Modifier.size(12.dp))
+                ValuePill(leaf.summaryText)
+                Spacer(Modifier.size(4.dp))
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
@@ -1825,6 +1878,12 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelLarge,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
                 if (leaf.summaryText.isNotBlank()) {
@@ -2068,22 +2127,37 @@ fun SettingsScreen(
     @Composable
     fun GroupCard(group: SettingsGroup) {
         if (group.titleText != null) {
-            Spacer(Modifier.size(20.dp))
-            Text(
-                text = group.titleText,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.size(6.dp))
-            CrackDivider()
-            Spacer(Modifier.size(10.dp))
+            Spacer(Modifier.size(22.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(width = 3.dp, height = 18.dp)
+                        .background(NavoraIdentity.LiveRed),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = group.titleText,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = group.leaves.size.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.size(8.dp))
         } else {
             Spacer(Modifier.size(12.dp))
         }
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
                 .border(
                     width = 1.dp,
                     color = MaterialTheme.colorScheme.outline,
@@ -2100,6 +2174,66 @@ fun SettingsScreen(
                 LeafRow(leaf)
             }
         }
+    }
+
+    fun sectionIcon(id: String): ImageVector = when (id) {
+        "interface" -> Icons.Filled.Palette
+        "sound" -> Icons.Filled.GraphicEq
+        "playback" -> Icons.Filled.PlayArrow
+        "adding_files" -> Icons.Filled.FolderOpen
+        "playlists" -> Icons.Filled.QueueMusic
+        "library" -> Icons.Filled.LibraryMusic
+        "bookmarks" -> Icons.Filled.Bookmark
+        "album_arts" -> Icons.Filled.Image
+        "control" -> Icons.Filled.TouchApp
+        "integration" -> Icons.Filled.Extension
+        "network" -> Icons.Filled.Language
+        "backup" -> Icons.Filled.Backup
+        else -> Icons.Filled.Info
+    }
+
+    /** Cheap current-value line for root cards; never builds the tree. */
+    @Composable
+    fun sectionValue(id: String): String? = when (id) {
+        "interface" -> stringResource(
+            when (settings.language) {
+                AppLanguage.SYSTEM -> R.string.settings_language_system
+                AppLanguage.PERSIAN -> R.string.settings_language_persian
+                AppLanguage.ENGLISH -> R.string.settings_language_english
+            },
+        ) + separator + stringResource(readyThemeLabel(settings.readyTheme))
+        "sound" -> stringResource(
+            R.string.settings_root_equalizer,
+            stringResource(
+                if (settings.equalizer.enabled) {
+                    R.string.settings_on
+                } else {
+                    R.string.settings_off
+                },
+            ),
+        )
+        "network" -> stringResource(
+            R.string.settings_root_proxy,
+            stringResource(
+                if (proxyConfig.type == ProxyType.NONE) {
+                    R.string.settings_off
+                } else {
+                    R.string.settings_on
+                },
+            ),
+        )
+        "backup" -> stringResource(
+            R.string.settings_root_updates,
+            stringResource(
+                if (settings.updateCheckOnStart) {
+                    R.string.settings_on
+                } else {
+                    R.string.settings_off
+                },
+            ),
+        )
+        "about" -> stringResource(R.string.settings_about_version, versionName)
+        else -> null
     }
 
     // -- Screen --------------------------------------------------------------
@@ -2120,9 +2254,12 @@ fun SettingsScreen(
         if (currentPage == null) {
             Text(
                 text = settingsTitle,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.size(12.dp))
+            Spacer(Modifier.size(4.dp))
+            CrackDivider()
+            Spacer(Modifier.size(14.dp))
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -2170,14 +2307,29 @@ fun SettingsScreen(
                         text = (listOf(settingsTitle) + path.mapNotNull {
                             pagesById[it]?.titleText
                         }).joinToString(separator),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
+                    if (currentPage.descText.isNotBlank()) {
+                        Text(
+                            text = currentPage.descText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
         Spacer(Modifier.size(8.dp))
+        // Jump-to-leaf from search: bring the highlighted group on screen.
+        LaunchedEffect(currentPage?.id, highlightLeafId) {
+            val page = currentPage ?: return@LaunchedEffect
+            val leafId = highlightLeafId ?: return@LaunchedEffect
+            val index = page.groups.indexOfFirst { group ->
+                group.leaves.any { it.id == leafId }
+            }
+            if (index >= 0) pageListState.animateScrollToItem(index)
+        }
         Box(Modifier.weight(1f)) {
             when {
                 currentPage != null -> LazyColumn(
@@ -2211,17 +2363,51 @@ fun SettingsScreen(
                                 entry.breadcrumbText.lowercase().contains(query)
                         }
                     }
+                    Column(Modifier.fillMaxSize()) {
                     if (results.isEmpty()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                Icons.Filled.SearchOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(44.dp),
+                            )
+                            Spacer(Modifier.size(12.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_search_no_results,
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Spacer(Modifier.size(4.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_search_no_results_hint,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
                         Text(
-                            text = stringResource(R.string.settings_search_no_results),
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = stringResource(
+                                R.string.settings_search_results,
+                                results.size,
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 16.dp),
+                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
                         )
                     }
                     LazyColumn(
                         state = searchListState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.weight(1f),
                     ) {
                         items(
                             results,
@@ -2248,7 +2434,17 @@ fun SettingsScreen(
                                     Text(
                                         text = entry.leaf.titleText,
                                         style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
                                     )
+                                    if (entry.leaf.summaryText.isNotBlank()) {
+                                        Text(
+                                            text = entry.leaf.summaryText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
                                     Text(
                                         text = entry.breadcrumbText,
                                         style = MaterialTheme.typography.bodySmall,
@@ -2267,6 +2463,7 @@ fun SettingsScreen(
                             Spacer(Modifier.size(24.dp))
                         }
                     }
+                    }
                 }
                 else -> LazyColumn(
                     state = rootListState,
@@ -2279,24 +2476,60 @@ fun SettingsScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
+                                .heightIn(min = 68.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .border(
                                     width = 1.dp,
                                     color = MaterialTheme.colorScheme.outline,
-                                    shape = RoundedCornerShape(6.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                 )
                                 .clickable {
                                     path = listOf(section.first)
                                     highlightLeafId = null
                                 }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RowTexts(
-                                stringResource(section.second),
-                                stringResource(section.third),
-                                Modifier.weight(1f),
-                            )
+                            Box(
+                                Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        MaterialTheme.colorScheme.primary
+                                            .copy(alpha = 0.12f),
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                            .copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    sectionIcon(section.first),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            Spacer(Modifier.size(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                RowTexts(
+                                    stringResource(section.second),
+                                    stringResource(section.third),
+                                )
+                                sectionValue(section.first)?.let { value ->
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(
+                                        text = value,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
@@ -2334,12 +2567,23 @@ fun SettingsScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (option.selected) {
+                                        Modifier.background(
+                                            MaterialTheme.colorScheme.primary
+                                                .copy(alpha = 0.14f),
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable {
                                     option.onSelect()
                                     choiceLeafId = null
                                 }
-                                .padding(vertical = 4.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(
@@ -2352,7 +2596,20 @@ fun SettingsScreen(
                             Text(
                                 text = option.labelText,
                                 style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (option.selected) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Normal
+                                },
+                                modifier = Modifier.weight(1f),
                             )
+                            if (option.selected) {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = NavoraIdentity.LiveRed,
+                                )
+                            }
                         }
                     }
                 }
@@ -2907,6 +3164,7 @@ private fun GestureAction.labelRes(): Int = when (this) {
     GestureAction.SEND_TO_PLAYLIST -> R.string.gesture_action_send_playlist
     GestureAction.GO_TO_LIBRARY -> R.string.gesture_action_go_library
     GestureAction.GO_TO_PLAYLISTS -> R.string.gesture_action_go_playlists
+    GestureAction.CLOSE_PLAYER -> R.string.gesture_action_close_player
     GestureAction.STOP -> R.string.gesture_action_stop
     GestureAction.VOLUME -> R.string.gesture_action_volume
     GestureAction.TEMPO -> R.string.gesture_action_tempo

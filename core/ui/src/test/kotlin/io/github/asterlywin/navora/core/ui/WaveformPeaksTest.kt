@@ -94,4 +94,27 @@ class WaveformPeaksTest {
         assertTrue(a.all { it in 0.08f..1f })
         assertTrue(!a.contentEquals(WaveformPeaks.seededPeaks(43L, 60)))
     }
+
+    @Test
+    fun `seeded placeholder shape is stable across bar counts`() {
+        // Regression (Aster): the waveform suddenly deformed during
+        // playback. The seeded placeholder was generated per bar count,
+        // so any resize produced a different shape, and real peaks then
+        // swapped in over it. The placeholder now uses the fixed bucket
+        // count and is resampled like real peaks: same shape at any
+        // width, deterministic for a seed.
+        val full = WaveformPeaks.seededPeaks(42L, WaveformPeaks.BUCKET_COUNT)
+        assertArrayEquals(full, WaveformPeaks.seededPeaks(42L, WaveformPeaks.BUCKET_COUNT), 0f)
+        val narrow = WaveformZoom.windowPeaks(full, 0f, 1f, 40)
+        val wide = WaveformZoom.windowPeaks(full, 0f, 1f, 80)
+        // Every narrow bar max-pools the same region as its two wide
+        // neighbours: the shape is one shape at two resolutions.
+        for (i in narrow.indices) {
+            assertEquals(
+                narrow[i],
+                maxOf(wide[2 * i], wide[2 * i + 1]),
+                0.001f,
+            )
+        }
+    }
 }

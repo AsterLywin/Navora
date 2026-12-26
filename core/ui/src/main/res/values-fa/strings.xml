@@ -68,6 +68,7 @@
     <string name="gesture_feedback_send_playlist">ارسال به پلی‌لیست</string>
     <string name="gesture_feedback_go_library">کتابخانه</string>
     <string name="gesture_feedback_go_playlists">پلی‌لیست‌ها</string>
+    <string name="gesture_feedback_close_player">بستن پلیر</string>
     <string name="gesture_feedback_stop">توقف</string>
     <string name="gesture_feedback_volume">صدا</string>
     <string name="gesture_feedback_tempo">تمپو</string>

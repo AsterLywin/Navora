@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -139,6 +140,7 @@ private fun GestureAction.feedbackIcon(direction: Int): ImageVector =
             Icons.AutoMirrored.Filled.PlaylistAdd
         GestureAction.GO_TO_LIBRARY -> Icons.Filled.LibraryMusic
         GestureAction.GO_TO_PLAYLISTS -> Icons.Filled.QueueMusic
+        GestureAction.CLOSE_PLAYER -> Icons.Filled.KeyboardArrowDown
         GestureAction.STOP -> Icons.Filled.Stop
         GestureAction.VOLUME ->
             if (direction < 0) Icons.Filled.VolumeDown
@@ -163,6 +165,7 @@ private fun GestureAction.feedbackLabelRes(): Int = when (this) {
     GestureAction.SEND_TO_PLAYLIST -> R.string.gesture_feedback_send_playlist
     GestureAction.GO_TO_LIBRARY -> R.string.gesture_feedback_go_library
     GestureAction.GO_TO_PLAYLISTS -> R.string.gesture_feedback_go_playlists
+    GestureAction.CLOSE_PLAYER -> R.string.gesture_feedback_close_player
     GestureAction.STOP -> R.string.gesture_feedback_stop
     GestureAction.VOLUME -> R.string.gesture_feedback_volume
     GestureAction.TEMPO -> R.string.gesture_feedback_tempo

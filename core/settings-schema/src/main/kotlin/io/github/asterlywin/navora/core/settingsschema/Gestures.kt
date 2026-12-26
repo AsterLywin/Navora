@@ -27,6 +27,7 @@ enum class GestureAction {
     SEND_TO_PLAYLIST,
     GO_TO_LIBRARY,
     GO_TO_PLAYLISTS,
+    CLOSE_PLAYER,
     STOP,
     VOLUME,
     TEMPO,
@@ -57,7 +58,7 @@ enum class GestureSlot {
 val DEFAULT_GESTURE_ACTIONS: Map<GestureSlot, GestureAction> = mapOf(
     GestureSlot.SWIPE_LEFT_TO_RIGHT to GestureAction.PREVIOUS_TRACK,
     GestureSlot.SWIPE_RIGHT_TO_LEFT to GestureAction.NEXT_TRACK,
-    GestureSlot.SWIPE_TOP_TO_BOTTOM to GestureAction.NONE,
+    GestureSlot.SWIPE_TOP_TO_BOTTOM to GestureAction.CLOSE_PLAYER,
     GestureSlot.SWIPE_BOTTOM_TO_TOP to GestureAction.NONE,
     GestureSlot.DOUBLE_TAP_LEFT to GestureAction.SEEK_BACKWARD,
     GestureSlot.DOUBLE_TAP_RIGHT to GestureAction.SEEK_FORWARD,
