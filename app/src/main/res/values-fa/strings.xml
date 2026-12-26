@@ -25,7 +25,7 @@
   <string name="widget_previous">قبلی</string>
   <string name="widget_play_pause">پخش یا مکث</string>
   <string name="widget_next">بعدی</string>
-  <string name="widget_config_title">سبک ویجت</string>
+  <string name="widget_config_title">تنظیمات ویجت</string>
   <string name="widget_config_full">استاندارد (کاور و هنرمند)</string>
   <string name="widget_config_compact">فشرده (عنوان و کنترل‌ها)</string>
   <string name="widget_config_artwork">نمایش کاور</string>
@@ -59,11 +59,11 @@
   <string name="widget_config_queue">لیست صف پخش</string>
   <string name="widget_queue_empty">صف پخش خالی است</string>
   <string name="widget_config_colors">رنگ‌ها</string>
-  <string name="widget_config_color_background">پس‌زمینه</string>
+  <string name="widget_config_color_background">رنگ پس‌زمینه</string>
   <string name="widget_config_color_text">متن</string>
   <string name="widget_config_color_accent">رنگ تأکیدی</string>
   <string name="widget_config_color_theme">تم</string>
-  <string name="widget_config_reset">بازنشانی تنظیمات ویجت</string>
+  <string name="widget_config_reset">ریست</string>
   <string name="tile_next_label">ناوُرا: بعدی</string>
   <string name="tile_previous_label">ناوُرا: قبلی</string>
   <string name="shortcut_resume_short">ادامه پخش</string>
@@ -179,4 +179,16 @@
   <string name="restore_merged_note">در %1$d پلی‌لیست موجود ادغام شد.</string>
   <string name="group_cover_done">کاور روی %1$d ترک اعمال شد.</string>
   <string name="group_cover_failed">اعمال کاور نشد.</string>
+  <string name="widget_config_confirm">تایید</string>
+  <string name="widget_config_color_main">رنگ اصلی</string>
+  <string name="widget_config_color_secondary">رنگ ثانویه</string>
+  <string name="widget_config_empty_cover">همیشه جای عکس آلبوم رو خالی بزار</string>
+  <string name="widget_config_auto_color">تنظیم خودکار رنگ نسبت به عکس آلبوم</string>
+  <string name="widget_config_resize_hint">بعد از قرار دادن ویجت روی دسکتاپ، می‌توانید اندازه آن را تغییر دهید. کافیست ویجت را نگه دارید تا حالت تغییر اندازه فعال شود.</string>
+  <string name="widget_config_transparent">شفاف</string>
+  <string name="widget_config_color_opacity">ماتی %1$d٪</string>
+  <string name="widget_config_more_options">سبک و گزینه‌های بیشتر</string>
+  <string name="widget_preview_title">Title</string>
+  <string name="widget_preview_artist_album">Artist - Album</string>
+  <string name="widget_preview_queue">۱/۱۲</string>
 </resources>

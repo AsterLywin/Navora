@@ -7,7 +7,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -19,6 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
@@ -70,6 +78,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import io.github.asterlywin.navora.core.model.LibraryLayout
 import io.github.asterlywin.navora.core.model.Track
 
 /**
@@ -877,6 +886,12 @@ fun ProfessionalTrackList(
     onReorderEnd: ((List<Track>) -> Unit)? = null,
     /** W4 grouping headers: section label per track; header shows on change. */
     sectionLabel: ((Track) -> String)? = null,
+    /**
+     * Card/thumbnail grid instead of rows (library view settings).
+     * Sorting mode always falls back to rows (drag needs fixed rows).
+     */
+    layout: LibraryLayout = LibraryLayout.ROWS,
+    gridColumns: Int = 3,
 ) {
     BackHandler(enabled = mode == TrackListMode.SELECTION || mode == TrackListMode.SORTING) {
         selection.clear()
@@ -899,6 +914,27 @@ fun ProfessionalTrackList(
     val currentOnReorder by rememberUpdatedState(onReorder)
     val currentOnReorderEnd by rememberUpdatedState(onReorderEnd)
 
+    if (layout != LibraryLayout.ROWS && mode != TrackListMode.SORTING) {
+        TrackCardGrid(
+            tracks = shown,
+            keys = shownKeys,
+            currentTrackId = currentTrackId,
+            mode = mode,
+            selection = selection,
+            onPlay = onPlay,
+            menuActions = menuActions,
+            menuActionsAt = menuActionsAt,
+            sectionLabel = sectionLabel,
+            compact = layout == LibraryLayout.THUMBNAILS,
+            columns = if (layout == LibraryLayout.CARDS) {
+                gridColumns.coerceIn(2, 3)
+            } else {
+                gridColumns.coerceIn(2, 6)
+            },
+            modifier = modifier,
+        )
+        return
+    }
     Box(modifier) {
         LazyColumn(state = listState, userScrollEnabled = mode != TrackListMode.SORTING, modifier = Modifier.fillMaxWidth()) {
             itemsIndexed(shown, key = { index, _ -> shownKeys[index] }) { index, track ->
@@ -1046,6 +1082,200 @@ fun ProfessionalTrackList(
                             expanded = true,
                             title = track.title,
                             actions = menuActionsAt?.invoke(index, listOf(track))
+                                ?: menuActions(listOf(track)),
+                            onDismiss = { menuKey = null },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Card/thumbnail form of [ProfessionalTrackList]: same tap-to-play,
+ * long-press menu and selection semantics as the rows, cover-first
+ * cards in a grid. Grouping headers span the full row. This is what
+ * makes the library «دید کارتی» toggle actually change Tracks /
+ * Favorites / group-detail lists (they previously always rendered
+ * rows, so the toggle appeared dead).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TrackCardGrid(
+    tracks: List<Track>,
+    keys: List<String>,
+    currentTrackId: Long?,
+    mode: TrackListMode,
+    selection: TrackSelection,
+    onPlay: (index: Int) -> Unit,
+    menuActions: (tracks: List<Track>) -> TrackMenuActions,
+    menuActionsAt: ((index: Int, tracks: List<Track>) -> TrackMenuActions)?,
+    sectionLabel: ((Track) -> String)?,
+    compact: Boolean,
+    columns: Int,
+    modifier: Modifier = Modifier,
+) {
+    var menuKey by remember { mutableStateOf<String?>(null) }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        tracks.forEachIndexed { index, track ->
+            val itemKey = keys[index]
+            if (sectionLabel != null) {
+                val label = sectionLabel(track)
+                val prev = tracks.getOrNull(index - 1)?.let(sectionLabel)
+                if (label.isNotBlank() && label != prev) {
+                    item(
+                        key = "header:$itemKey",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = itemKey) {
+                val isCurrent = track.id == currentTrackId
+                val selected = if (mode == TrackListMode.SELECTION) {
+                    selection.isSelected(index, track.id)
+                } else {
+                    null
+                }
+                Box {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(
+                                when {
+                                    selected == true ->
+                                        MaterialTheme.colorScheme
+                                            .surfaceVariant
+                                    isCurrent -> NavoraIdentity.LiveRed
+                                        .copy(alpha = 0.14f)
+                                    else -> MaterialTheme.colorScheme.surface
+                                },
+                            )
+                            .border(
+                                width = if (isCurrent || selected == true) {
+                                    1.5.dp
+                                } else {
+                                    1.dp
+                                },
+                                color = when {
+                                    isCurrent -> NavoraIdentity.LiveRed
+                                    selected == true ->
+                                        MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme
+                                        .outlineVariant
+                                },
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    if (mode == TrackListMode.SELECTION) {
+                                        selection.toggle(index, track.id)
+                                    } else {
+                                        onPlay(index)
+                                    }
+                                },
+                                onLongClick = { menuKey = itemKey },
+                            )
+                            .padding(6.dp),
+                    ) {
+                        Box(Modifier.fillMaxWidth()) {
+                            Artwork(
+                                track.artworkUri,
+                                null,
+                                Modifier.fillMaxWidth().aspectRatio(1f),
+                                requestSizePx = if (compact) 256 else 512,
+                            )
+                            if (selected == true) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd)
+                                        .size(24.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme
+                                            .onPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { menuKey = itemKey },
+                                modifier = Modifier.align(Alignment.TopStart)
+                                    .size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = stringResource(
+                                        R.string.core_ui_more,
+                                    ),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isCurrent) {
+                                NavoraIdentity.LiveRed
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = if (compact) 1 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!compact) {
+                            Text(
+                                text = track.artistDisplay,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = formatDuration(track.durationMs),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    if (menuKey == itemKey) {
+                        TrackContextMenu(
+                            expanded = true,
+                            title = track.title,
+                            actions = menuActionsAt
+                                ?.invoke(index, listOf(track))
                                 ?: menuActions(listOf(track)),
                             onDismiss = { menuKey = null },
                         )

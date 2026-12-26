@@ -24,38 +24,78 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.asterlywin.navora.core.model.BackupWidgetConfig
+import io.github.asterlywin.navora.core.settingsschema.AccentColor
+import io.github.asterlywin.navora.core.settingsschema.ThemeMode
+import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.service.PlaybackService
 import java.util.concurrent.Executors
@@ -219,6 +259,195 @@ object WidgetLogic {
     }
 }
 
+/**
+ * Widget color decisions (AIMP config model): background / main /
+ * secondary, each an ARGB int where 0 = identity default and alpha is
+ * honoured (a fully transparent pick keeps its RGB, e.g. 0x00C7CDD6,
+ * so it never collides with the 0 sentinel). Pure and unit-tested;
+ * the auto palette is extracted from cover pixels here, no Bitmap or
+ * Android color APIs, so JVM tests drive it directly.
+ */
+object WidgetColorLogic {
+
+    /** Identity defaults: deep black, porcelain, mask-eye red. */
+    const val DEFAULT_BACKGROUND: Int = 0xFF050607.toInt()
+    const val DEFAULT_MAIN: Int = 0xFFF2F3F5.toInt()
+    const val DEFAULT_SECONDARY: Int = 0xFFE11D2E.toInt()
+    const val DEFAULT_SECONDARY_TEXT: Int = 0xFF9AA3AD.toInt()
+
+    data class Colors(val background: Int, val main: Int, val secondary: Int)
+
+    /** Resolved paint colors; null = keep the layout/theme default. */
+    data class Effective(
+        val background: Int?,
+        val main: Int?,
+        val secondary: Int?,
+    )
+
+    fun alphaOf(argb: Int): Int = (argb ushr 24) and 0xFF
+
+    fun withAlpha(argb: Int, alpha: Int): Int =
+        (alpha.coerceIn(0, 255) shl 24) or (argb and 0x00FFFFFF)
+
+    /** Fully transparent version of a color (RGB kept, see class doc). */
+    fun transparent(argb: Int): Int =
+        withAlpha(if (argb and 0x00FFFFFF == 0) DEFAULT_MAIN else argb, 0)
+
+    fun isTransparent(argb: Int): Boolean = argb != 0 && alphaOf(argb) == 0
+
+    /**
+     * What to paint: an auto palette (when enabled and a cover was
+     * readable) wins over the manual picks; a manual 0 keeps the
+     * layout/theme default for that slot.
+     */
+    fun resolve(
+        background: Int,
+        main: Int,
+        secondary: Int,
+        auto: Colors?,
+    ): Effective = if (auto != null) {
+        Effective(auto.background, auto.main, auto.secondary)
+    } else {
+        Effective(
+            background = background.takeIf { it != 0 },
+            main = main.takeIf { it != 0 },
+            secondary = secondary.takeIf { it != 0 },
+        )
+    }
+
+    /** Preview colors: defaults filled in, opacity applied to a default bg. */
+    fun previewColors(
+        background: Int,
+        main: Int,
+        secondary: Int,
+        opacityPercent: Int,
+        auto: Colors?,
+    ): Colors {
+        if (auto != null) return auto
+        return Colors(
+            background = if (background != 0) {
+                background
+            } else {
+                withAlpha(
+                    DEFAULT_BACKGROUND,
+                    (opacityPercent.coerceIn(0, 100) * 255) / 100,
+                )
+            },
+            main = if (main != 0) main else DEFAULT_MAIN,
+            secondary = if (secondary != 0) secondary else DEFAULT_SECONDARY,
+        )
+    }
+
+    /**
+     * Palette from cover pixels: background = the cover's average
+     * color darkened to a deep tone, main = porcelain (the background
+     * is always dark), secondary = the most saturated hue bucket's
+     * average, lifted until it reads on the background. Gray covers
+     * fall back to silver. Null when no opaque pixel exists.
+     */
+    fun fromPixels(pixels: IntArray): Colors? {
+        var count = 0
+        var sumR = 0L; var sumG = 0L; var sumB = 0L
+        // 12 hue buckets for the vibrant pick.
+        val bucketCount = IntArray(12)
+        val bucketR = LongArray(12); val bucketG = LongArray(12)
+        val bucketB = LongArray(12)
+        val bucketSat = DoubleArray(12)
+        for (pixel in pixels) {
+            if (alphaOf(pixel) < 128) continue
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+            count++
+            sumR += r; sumG += g; sumB += b
+            val max = maxOf(r, g, b)
+            val min = minOf(r, g, b)
+            if (max == 0) continue
+            val saturation = (max - min).toDouble() / max
+            if (saturation < 0.25 || max < 40) continue
+            val hue = hueDegrees(r, g, b, max, min)
+            val bucket = ((hue / 30f).toInt()).coerceIn(0, 11)
+            bucketCount[bucket]++
+            bucketR[bucket] += r; bucketG[bucket] += g; bucketB[bucket] += b
+            bucketSat[bucket] += saturation
+        }
+        if (count == 0) return null
+        val avgR = (sumR / count).toInt()
+        val avgG = (sumG / count).toInt()
+        val avgB = (sumB / count).toInt()
+        val background = darkenTo(avgR, avgG, avgB, maxLuminance = 0.16)
+        var bestBucket = -1
+        var bestScore = 0.0
+        for (bucket in 0 until 12) {
+            if (bucketCount[bucket] == 0) continue
+            val score = bucketSat[bucket] *
+                kotlin.math.sqrt(bucketCount[bucket].toDouble())
+            if (score > bestScore) {
+                bestScore = score
+                bestBucket = bucket
+            }
+        }
+        val secondary = if (bestBucket >= 0) {
+            val n = bucketCount[bestBucket]
+            liftTo(
+                (bucketR[bestBucket] / n).toInt(),
+                (bucketG[bestBucket] / n).toInt(),
+                (bucketB[bestBucket] / n).toInt(),
+                minLuminance = 0.32,
+            )
+        } else {
+            0xFFC7CDD6.toInt()
+        }
+        return Colors(
+            background = background,
+            main = DEFAULT_MAIN,
+            secondary = secondary,
+        )
+    }
+
+    private fun hueDegrees(r: Int, g: Int, b: Int, max: Int, min: Int): Float {
+        val delta = (max - min).toFloat()
+        if (delta == 0f) return 0f
+        val hue = when (max) {
+            r -> 60f * (((g - b) / delta) % 6f)
+            g -> 60f * ((b - r) / delta + 2f)
+            else -> 60f * ((r - g) / delta + 4f)
+        }
+        return if (hue < 0f) hue + 360f else hue
+    }
+
+    private fun luminance(r: Int, g: Int, b: Int): Double =
+        (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+
+    private fun darkenTo(r: Int, g: Int, b: Int, maxLuminance: Double): Int {
+        val lum = luminance(r, g, b)
+        val scale = if (lum > maxLuminance) maxLuminance / lum else 1.0
+        // Keep a floor so a black cover still reads as a surface.
+        val floor = 0x0A
+        return argb(
+            maxOf(floor, (r * scale).toInt()),
+            maxOf(floor, (g * scale).toInt()),
+            maxOf(floor, (b * scale).toInt()),
+        )
+    }
+
+    private fun liftTo(r: Int, g: Int, b: Int, minLuminance: Double): Int {
+        var cr = r; var cg = g; var cb = b
+        var guard = 0
+        while (luminance(cr, cg, cb) < minLuminance && guard < 24) {
+            cr += (255 - cr) / 4 + 1
+            cg += (255 - cg) / 4 + 1
+            cb += (255 - cb) / 4 + 1
+            guard++
+        }
+        return argb(cr.coerceAtMost(255), cg.coerceAtMost(255), cb.coerceAtMost(255))
+    }
+
+    private fun argb(r: Int, g: Int, b: Int): Int =
+        (0xFF shl 24) or (r.coerceIn(0, 255) shl 16) or
+            (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
+}
+
 object WidgetPrefs {
     private const val PREFS = "navora_widget"
 
@@ -324,6 +553,29 @@ object WidgetPrefs {
         }
     }
 
+    /** Always leave the album-cover space empty (AIMP checkbox). */
+    fun emptyCover(context: Context, widgetId: Int): Boolean =
+        booleanPref(context, widgetId, "empty_cover", "default_empty_cover")
+
+    /** Auto-adjust widget colors from the album cover (AIMP checkbox). */
+    fun autoColor(context: Context, widgetId: Int): Boolean =
+        booleanPref(context, widgetId, "auto_color", "default_auto_color")
+
+    private fun booleanPref(
+        context: Context,
+        widgetId: Int,
+        keyPrefix: String,
+        defaultKey: String,
+    ): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return when {
+            prefs.contains("${keyPrefix}_$widgetId") ->
+                prefs.getBoolean("${keyPrefix}_$widgetId", false)
+            prefs.contains(defaultKey) -> prefs.getBoolean(defaultKey, false)
+            else -> false
+        }
+    }
+
     /** Theme accent mirrored by NavoraTheme on every app composition. */
     fun themeAccentColor(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -336,6 +588,7 @@ object WidgetPrefs {
             .remove("opacity_$widgetId").remove("queue_info_$widgetId")
             .remove("bg_color_$widgetId").remove("text_color_$widgetId")
             .remove("accent_color_$widgetId")
+            .remove("empty_cover_$widgetId").remove("auto_color_$widgetId")
             .commit()
     }
 
@@ -373,6 +626,8 @@ object WidgetPrefs {
         backgroundColorArgb = backgroundColor(context, widgetId),
         textColorArgb = textColor(context, widgetId),
         accentColorArgb = accentColor(context, widgetId),
+        emptyCover = emptyCover(context, widgetId),
+        autoColor = autoColor(context, widgetId),
     )
 
     /**
@@ -409,10 +664,11 @@ object WidgetPrefs {
         val editor = prefs.edit()
         val first = configs.firstOrNull()
         if (first == null) {
-            editor.remove("default_style").remove("default_artwork")
+                editor.remove("default_style").remove("default_artwork")
                 .remove("default_opacity").remove("default_queue_info")
                 .remove("default_bg_color").remove("default_text_color")
                 .remove("default_accent_color")
+                .remove("default_empty_cover").remove("default_auto_color")
         } else {
             editor.putString("default_style", first.style)
                 .putBoolean("default_artwork", first.showArtwork)
@@ -421,6 +677,8 @@ object WidgetPrefs {
                 .putInt("default_bg_color", first.backgroundColorArgb)
                 .putInt("default_text_color", first.textColorArgb)
                 .putInt("default_accent_color", first.accentColorArgb)
+                .putBoolean("default_empty_cover", first.emptyCover)
+                .putBoolean("default_auto_color", first.autoColor)
         }
         editor.commit()
         val ids = runCatching {
@@ -438,6 +696,8 @@ object WidgetPrefs {
                 backgroundColor = config.backgroundColorArgb,
                 textColor = config.textColorArgb,
                 accentColor = config.accentColorArgb,
+                emptyCover = config.emptyCover,
+                autoColor = config.autoColor,
             )
         }
         if (ids.isNotEmpty()) NavoraWidgetProvider.refreshAll(context)
@@ -456,6 +716,8 @@ object WidgetPrefs {
         backgroundColor: Int = 0,
         textColor: Int = 0,
         accentColor: Int = 0,
+        emptyCover: Boolean = false,
+        autoColor: Boolean = false,
     ) {
         // commit(), not apply(): the config activity finishes right after
         // saving and the widget host may repaint (or the process may die)
@@ -468,6 +730,8 @@ object WidgetPrefs {
             .putInt("bg_color_$widgetId", backgroundColor)
             .putInt("text_color_$widgetId", textColor)
             .putInt("accent_color_$widgetId", accentColor)
+            .putBoolean("empty_cover_$widgetId", emptyCover)
+            .putBoolean("auto_color_$widgetId", autoColor)
             .commit()
     }
 
@@ -477,6 +741,7 @@ object WidgetPrefs {
             .remove("opacity_$widgetId").remove("queue_info_$widgetId")
             .remove("bg_color_$widgetId").remove("text_color_$widgetId")
             .remove("accent_color_$widgetId")
+            .remove("empty_cover_$widgetId").remove("auto_color_$widgetId")
             .apply()
     }
 
@@ -644,7 +909,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             Thread(runnable, "navora-widget-refresh").apply { isDaemon = true }
         }
 
-        /** Last decoded cover, keyed by artwork URI + decode size. */
+        /** Last decoded cover, keyed by artwork URI (largest decode). */
         @Volatile
         private var cachedArtwork: Pair<String, Bitmap>? = null
         private val artworkLock = Any()
@@ -707,12 +972,42 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                     context.packageName,
                     WidgetLogic.layoutRes(kind),
                 )
-                val customBg = WidgetPrefs.backgroundColor(context, widgetId)
-                if (WidgetLogic.isCustomColor(customBg)) {
-                    // A flat custom color replaces the rounded drawable
-                    // (RemoteViews cannot tint a shape drawable pre-31
-                    // reliably); opacity levels apply to the drawable.
-                    views.setInt(R.id.widget_root, "setBackgroundColor", customBg)
+                // AIMP color model: background / main / secondary,
+                // alpha honoured; the auto palette (extracted from
+                // the current cover) wins over the manual picks.
+                val autoColors = if (WidgetPrefs.autoColor(context, widgetId)) {
+                    autoPalette(context, state)
+                } else {
+                    null
+                }
+                val effective = WidgetColorLogic.resolve(
+                    background = WidgetPrefs.backgroundColor(context, widgetId),
+                    main = WidgetPrefs.textColor(context, widgetId),
+                    secondary = WidgetPrefs.accentColor(context, widgetId),
+                    auto = autoColors,
+                )
+                val customBg = effective.background
+                if (customBg != null) {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        // Tint the white rounded shape so the chosen
+                        // color (and its alpha) keeps the corners.
+                        views.setInt(
+                            R.id.widget_root,
+                            "setBackgroundResource",
+                            R.drawable.widget_background_tintable,
+                        )
+                        views.setColorStateList(
+                            R.id.widget_root,
+                            "setBackgroundTintList",
+                            ColorStateList.valueOf(customBg),
+                        )
+                    } else {
+                        // Pre-31 RemoteViews cannot tint a shape
+                        // drawable reliably; flat color it is.
+                        views.setInt(
+                            R.id.widget_root, "setBackgroundColor", customBg,
+                        )
+                    }
                 } else {
                     views.setInt(
                         R.id.widget_root,
@@ -722,7 +1017,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                         ),
                     )
                 }
-                paintCustomColors(context, views, kind, widgetId)
+                paintCustomColors(views, kind, effective)
                 views.setTextViewText(
                     R.id.widget_title,
                     state.title.ifBlank { context.getString(R.string.widget_empty_title) },
@@ -755,33 +1050,33 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                     actionIntent(context, ACTION_PREVIOUS, 3),
                 )
                 when (kind) {
-                    WidgetLogic.Kind.COMPACT -> paintFavorite(context, views, state)
+                    WidgetLogic.Kind.COMPACT -> paintFavorite(context, views, state, effective)
                     WidgetLogic.Kind.STANDARD -> {
                         paintArtist(context, views, state)
-                        paintArtwork(context, views, state, widgetId, sizePx = 192)
+                        paintArtwork(context, views, state, widgetId, sizePx = 192, effective = effective)
                     }
                     WidgetLogic.Kind.LARGE -> {
                         paintArtist(context, views, state)
-                        paintArtwork(context, views, state, widgetId, sizePx = 320)
-                        paintLarge(context, views, state, widgetId)
+                        paintArtwork(context, views, state, widgetId, sizePx = 320, effective = effective)
+                        paintLarge(context, views, state, widgetId, effective)
                     }
                     WidgetLogic.Kind.COVER_ONLY ->
-                        paintArtwork(context, views, state, widgetId, sizePx = 512)
+                        paintArtwork(context, views, state, widgetId, sizePx = 512, effective = effective)
                     WidgetLogic.Kind.TEXT_ONLY -> {
                         paintArtist(context, views, state)
                         paintAlbum(context, views, state)
-                        paintProgress(context, views, state, widgetId)
-                        paintFavorite(context, views, state)
+                        paintProgress(context, views, state, widgetId, effective)
+                        paintFavorite(context, views, state, effective)
                     }
                     WidgetLogic.Kind.LARGE_COVER -> {
                         paintArtist(context, views, state)
-                        paintArtwork(context, views, state, widgetId, sizePx = 512)
-                        paintProgress(context, views, state, widgetId)
-                        paintStateButtons(context, views, state)
+                        paintArtwork(context, views, state, widgetId, sizePx = 512, effective = effective)
+                        paintProgress(context, views, state, widgetId, effective)
+                        paintStateButtons(context, views, state, effective)
                     }
                     WidgetLogic.Kind.QUEUE -> {
                         paintArtist(context, views, state)
-                        paintArtwork(context, views, state, widgetId, sizePx = 192)
+                        paintArtwork(context, views, state, widgetId, sizePx = 192, effective = effective)
                         paintQueue(context, views, widgetId)
                     }
                 }
@@ -816,6 +1111,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             state: WidgetPrefs.LastState,
             widgetId: Int,
             sizePx: Int,
+            effective: WidgetColorLogic.Effective,
         ) {
             if (!WidgetPrefs.showArtwork(context, widgetId)) {
                 // AIMP-style hide-cover: the text column takes the space.
@@ -823,6 +1119,20 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 return
             }
             views.setViewVisibility(R.id.widget_artwork, View.VISIBLE)
+            if (WidgetPrefs.emptyCover(context, widgetId)) {
+                // Always leave the cover space empty: the box keeps
+                // its size, painted with a faint secondary wash.
+                views.setImageViewResource(
+                    R.id.widget_artwork, android.R.color.transparent,
+                )
+                val wash = WidgetColorLogic.withAlpha(
+                    effective.secondary
+                        ?: WidgetColorLogic.DEFAULT_SECONDARY,
+                    0x2E,
+                )
+                views.setInt(R.id.widget_artwork, "setBackgroundColor", wash)
+                return
+            }
             val artwork = state.artwork
             val bitmap = if (!artwork.isNullOrBlank()) {
                 decodeArtwork(context, artwork, sizePx)
@@ -846,7 +1156,17 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             context: Context,
             views: RemoteViews,
             state: WidgetPrefs.LastState,
+            effective: WidgetColorLogic.Effective,
         ) {
+            if (state.favorite && effective.secondary != null) {
+                views.setInt(
+                    R.id.widget_favorite, "setColorFilter", effective.secondary,
+                )
+            } else if (!state.favorite && effective.main != null) {
+                views.setInt(
+                    R.id.widget_favorite, "setColorFilter", effective.main,
+                )
+            }
             views.setImageViewResource(
                 R.id.widget_favorite,
                 if (state.favorite) {
@@ -877,6 +1197,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             views: RemoteViews,
             state: WidgetPrefs.LastState,
             widgetId: Int,
+            effective: WidgetColorLogic.Effective,
         ) {
             val albumLine = state.album.ifBlank { state.streamTitle.orEmpty() }
             views.setTextViewText(R.id.widget_album, albumLine)
@@ -892,8 +1213,8 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 R.id.widget_queue_info,
                 if (showQueue) View.VISIBLE else View.GONE,
             )
-            paintProgress(context, views, state, widgetId)
-            paintStateButtons(context, views, state)
+            paintProgress(context, views, state, widgetId, effective)
+            paintStateButtons(context, views, state, effective)
             // RemoteViews cannot drag-seek; step buttons instead (the step
             // size is the user's seek-step setting in the service).
             views.setOnClickPendingIntent(
@@ -916,6 +1237,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             views: RemoteViews,
             state: WidgetPrefs.LastState,
             widgetId: Int,
+            effective: WidgetColorLogic.Effective,
         ) {
             val position = WidgetLogic.effectivePositionMs(
                 positionMs = state.positionMs,
@@ -938,10 +1260,8 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 R.id.widget_duration,
                 WidgetLogic.formatTime(state.durationMs),
             )
-            val accent = WidgetLogic.effectiveAccent(
-                WidgetPrefs.accentColor(context, widgetId),
-                WidgetPrefs.themeAccentColor(context),
-            )
+            val accent = effective.secondary
+                ?: WidgetPrefs.themeAccentColor(context)
             if (accent != 0 && Build.VERSION.SDK_INT >= 31) {
                 views.setColorStateList(
                     R.id.widget_progress,
@@ -956,7 +1276,18 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             context: Context,
             views: RemoteViews,
             state: WidgetPrefs.LastState,
+            effective: WidgetColorLogic.Effective,
         ) {
+            if (state.shuffle && effective.secondary != null) {
+                views.setInt(
+                    R.id.widget_shuffle, "setColorFilter", effective.secondary,
+                )
+            }
+            if (state.repeat != "OFF" && effective.secondary != null) {
+                views.setInt(
+                    R.id.widget_repeat, "setColorFilter", effective.secondary,
+                )
+            }
             views.setImageViewResource(
                 R.id.widget_shuffle,
                 if (state.shuffle) {
@@ -1001,7 +1332,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 R.id.widget_repeat,
                 actionIntent(context, NavoraWidgetActionReceiver.ACTION_REPEAT, 6),
             )
-            paintFavorite(context, views, state)
+            paintFavorite(context, views, state, effective)
         }
 
         private fun paintAlbum(
@@ -1029,44 +1360,100 @@ class NavoraWidgetProvider : AppWidgetProvider() {
         }
 
         /**
-         * Custom text/accent colors. Text color applies to the text ids
-         * the kind's layout actually has; a custom accent also tints the
-         * play/pause button (the theme accent alone only tints progress,
-         * keeping the identity red on play).
+         * Main/secondary colors. Main paints the text (secondary text
+         * at reduced alpha) and the prev/next icons; secondary paints
+         * play/pause (progress/favorite/state buttons are tinted in
+         * their own painters). Null slots keep the layout defaults.
          */
         private fun paintCustomColors(
-            context: Context,
             views: RemoteViews,
             kind: WidgetLogic.Kind,
-            widgetId: Int,
+            effective: WidgetColorLogic.Effective,
         ) {
-            val text = WidgetPrefs.textColor(context, widgetId)
-            if (WidgetLogic.isCustomColor(text)) {
-                views.setTextColor(R.id.widget_title, text)
+            val main = effective.main
+            if (main != null) {
+                val dimmed = WidgetColorLogic.withAlpha(
+                    main,
+                    (WidgetColorLogic.alphaOf(main) * 0.72f).toInt(),
+                )
+                views.setTextColor(R.id.widget_title, main)
                 if (kind != WidgetLogic.Kind.COMPACT &&
                     kind != WidgetLogic.Kind.COVER_ONLY
                 ) {
-                    views.setTextColor(R.id.widget_artist, text)
+                    views.setTextColor(R.id.widget_artist, dimmed)
                 }
                 if (kind == WidgetLogic.Kind.LARGE ||
                     kind == WidgetLogic.Kind.TEXT_ONLY
                 ) {
-                    views.setTextColor(R.id.widget_album, text)
+                    views.setTextColor(R.id.widget_album, dimmed)
                 }
                 if (WidgetLogic.hasProgress(kind)) {
-                    views.setTextColor(R.id.widget_position, text)
-                    views.setTextColor(R.id.widget_duration, text)
+                    views.setTextColor(R.id.widget_position, dimmed)
+                    views.setTextColor(R.id.widget_duration, dimmed)
                 }
                 if (kind == WidgetLogic.Kind.LARGE) {
-                    views.setTextColor(R.id.widget_queue_info, text)
+                    views.setTextColor(R.id.widget_queue_info, dimmed)
+                }
+                if (kind == WidgetLogic.Kind.QUEUE) {
+                    views.setTextColor(R.id.widget_queue_empty, dimmed)
+                }
+                views.setInt(R.id.widget_previous, "setColorFilter", main)
+                views.setInt(R.id.widget_next, "setColorFilter", main)
+                if (kind == WidgetLogic.Kind.LARGE) {
+                    views.setInt(R.id.widget_seek_back, "setColorFilter", main)
+                    views.setInt(
+                        R.id.widget_seek_forward, "setColorFilter", main,
+                    )
                 }
             }
-            val customAccent = WidgetPrefs.accentColor(context, widgetId)
-            if (WidgetLogic.isCustomColor(customAccent)) {
+            val secondary = effective.secondary
+            if (secondary != null) {
                 views.setInt(
-                    R.id.widget_play_pause, "setColorFilter", customAccent,
+                    R.id.widget_play_pause, "setColorFilter", secondary,
                 )
             }
+        }
+
+        /** Last auto palette, keyed by artwork URI. */
+        @Volatile
+        private var cachedPalette: Pair<String, WidgetColorLogic.Colors>? =
+            null
+
+        /**
+         * Auto palette from the current cover: decode small, sample
+         * pixels, extract. Cached per artwork URI so the progress
+         * ticker does not re-extract every repaint.
+         */
+        private fun autoPalette(
+            context: Context,
+            state: WidgetPrefs.LastState,
+        ): WidgetColorLogic.Colors? {
+            val artwork = state.artwork?.takeIf { it.isNotBlank() }
+                ?: return null
+            cachedPalette?.let { (uri, colors) ->
+                if (uri == artwork) return colors
+            }
+            val bitmap = decodeArtwork(context, artwork, sizePx = 96)
+                ?: return null
+            val scaled = if (bitmap.width > 48 || bitmap.height > 48) {
+                runCatching {
+                    Bitmap.createScaledBitmap(bitmap, 48, 48, true)
+                }.getOrNull() ?: bitmap
+            } else {
+                bitmap
+            }
+            val pixels = IntArray(scaled.width * scaled.height)
+            runCatching {
+                scaled.getPixels(
+                    pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height,
+                )
+            }.onFailure {
+                Log.e(TAG, "Widget palette pixel read failed", it)
+                return null
+            }
+            val colors = WidgetColorLogic.fromPixels(pixels) ?: return null
+            cachedPalette = artwork to colors
+            return colors
         }
 
         private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent =
@@ -1083,13 +1470,24 @@ class NavoraWidgetProvider : AppWidgetProvider() {
          * the placeholder drawable instead.
          */
         private fun decodeArtwork(context: Context, artworkUri: String, sizePx: Int): Bitmap? {
-            val cacheKey = "$artworkUri@$sizePx"
-            cachedArtwork?.let { (key, bitmap) ->
-                if (key == cacheKey) return bitmap
+            cachedArtwork?.let { (uri, bitmap) ->
+                if (uri == artworkUri && bitmap.width >= sizePx) {
+                    return if (bitmap.width > sizePx * 2) {
+                        runCatching {
+                            Bitmap.createScaledBitmap(
+                                bitmap, sizePx, sizePx, true,
+                            )
+                        }.getOrNull() ?: bitmap
+                    } else {
+                        bitmap
+                    }
+                }
             }
             synchronized(artworkLock) {
-                cachedArtwork?.let { (key, bitmap) ->
-                    if (key == cacheKey) return bitmap
+                cachedArtwork?.let { (uri, bitmap) ->
+                    if (uri == artworkUri && bitmap.width >= sizePx) {
+                        return bitmap
+                    }
                 }
                 val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
                 val bitmap = runCatching {
@@ -1103,7 +1501,14 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                     // or file artwork still decodes from the stream.
                     decodeSampled(context, uri, sizePx)
                 }.getOrNull()
-                if (bitmap != null) cachedArtwork = cacheKey to bitmap
+                if (bitmap != null) {
+                    val existing = cachedArtwork
+                    if (existing == null || existing.first != artworkUri ||
+                        bitmap.width > existing.second.width
+                    ) {
+                        cachedArtwork = artworkUri to bitmap
+                    }
+                }
                 return bitmap
             }
         }
@@ -1312,10 +1717,17 @@ object WidgetProgressTicker {
  */
 class WidgetQueueService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
-        QueueFactory(applicationContext)
+        QueueFactory(
+            applicationContext,
+            intent.getIntExtra(
+                AppWidgetManager.EXTRA_APPWIDGET_ID,
+                AppWidgetManager.INVALID_APPWIDGET_ID,
+            ),
+        )
 
     private class QueueFactory(
         private val context: Context,
+        private val widgetId: Int,
     ) : RemoteViewsFactory {
         private var titles: List<String> = emptyList()
         private var artists: List<String> = emptyList()
@@ -1350,12 +1762,21 @@ class WidgetQueueService : RemoteViewsService() {
                 R.id.widget_queue_artist,
                 artists.getOrElse(position) { "" },
             )
+            val secondary = WidgetPrefs.accentColor(context, widgetId)
+                .takeIf { it != 0 } ?: WidgetColorLogic.DEFAULT_SECONDARY
+            val main = WidgetPrefs.textColor(context, widgetId)
+                .takeIf { it != 0 }
             if (current) {
+                views.setTextColor(R.id.widget_queue_title, secondary)
+                views.setTextColor(R.id.widget_queue_index, secondary)
+            } else if (main != null) {
+                views.setTextColor(R.id.widget_queue_title, main)
                 views.setTextColor(
-                    R.id.widget_queue_title, 0xFFE11D2E.toInt(),
-                )
-                views.setTextColor(
-                    R.id.widget_queue_index, 0xFFE11D2E.toInt(),
+                    R.id.widget_queue_artist,
+                    WidgetColorLogic.withAlpha(
+                        main,
+                        (WidgetColorLogic.alphaOf(main) * 0.72f).toInt(),
+                    ),
                 )
             }
             return views
@@ -1368,10 +1789,26 @@ class WidgetQueueService : RemoteViewsService() {
     }
 }
 
+/** Draft widget configuration edited by [WidgetConfigScreen]. */
+data class WidgetConfigDraft(
+    val style: String = WidgetPrefs.STYLE_FULL,
+    val artwork: Boolean = true,
+    val opacityPercent: Int = 100,
+    val queueInfo: Boolean = true,
+    val backgroundColor: Int = 0,
+    val mainColor: Int = 0,
+    val secondaryColor: Int = 0,
+    val emptyCover: Boolean = false,
+    val autoColor: Boolean = false,
+)
+
 /**
- * Widget configuration, per widget: one of seven styles, artwork on/off,
- * background transparency, queue-position visibility, custom
- * background/text/accent colors, and a reset to defaults.
+ * Widget configuration, per widget, AIMP-ease layout: a live preview
+ * card on top, the resize hint banner, background/main/secondary
+ * color pickers (alpha included), the empty-cover and
+ * auto-color-from-cover checkboxes, then the seven styles and the
+ * remaining per-widget options, with reset/confirm pinned at the
+ * bottom. Every change repaints the preview immediately.
  */
 class WidgetConfigActivity : ComponentActivity() {
 
@@ -1386,238 +1823,783 @@ class WidgetConfigActivity : ComponentActivity() {
             finish()
             return
         }
+        val lastState = WidgetPrefs.lastState(this)
         setContent {
-            MaterialTheme {
-                Surface(Modifier.fillMaxSize()) {
-                    // rememberSaveable: a rotation must not reset the picks.
-                    var style by rememberSaveable {
-                        mutableStateOf(WidgetPrefs.style(this, widgetId))
-                    }
-                    var artwork by rememberSaveable {
-                        mutableStateOf(WidgetPrefs.showArtwork(this, widgetId))
-                    }
-                    var opacity by rememberSaveable {
-                        mutableIntStateOf(WidgetPrefs.opacityPercent(this, widgetId))
-                    }
-                    var queueInfo by rememberSaveable {
-                        mutableStateOf(WidgetPrefs.showQueueInfo(this, widgetId))
-                    }
-                    var bgColor by rememberSaveable {
-                        mutableIntStateOf(WidgetPrefs.backgroundColor(this, widgetId))
-                    }
-                    var textColor by rememberSaveable {
-                        mutableIntStateOf(WidgetPrefs.textColor(this, widgetId))
-                    }
-                    var accentColor by rememberSaveable {
-                        mutableIntStateOf(WidgetPrefs.accentColor(this, widgetId))
-                    }
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(24.dp),
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(
+                    Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    var draft by rememberSaveable(
+                        stateSaver = androidx.compose.runtime.saveable.listSaver(
+                            save = { d: WidgetConfigDraft ->
+                                listOf(
+                                    d.style, d.artwork, d.opacityPercent,
+                                    d.queueInfo, d.backgroundColor, d.mainColor,
+                                    d.secondaryColor, d.emptyCover, d.autoColor,
+                                )
+                            },
+                            restore = { values ->
+                                WidgetConfigDraft(
+                                    style = values[0] as String,
+                                    artwork = values[1] as Boolean,
+                                    opacityPercent = values[2] as Int,
+                                    queueInfo = values[3] as Boolean,
+                                    backgroundColor = values[4] as Int,
+                                    mainColor = values[5] as Int,
+                                    secondaryColor = values[6] as Int,
+                                    emptyCover = values[7] as Boolean,
+                                    autoColor = values[8] as Boolean,
+                                )
+                            },
+                        ),
                     ) {
-                        Text(
-                            text = stringResource(R.string.widget_config_title),
-                            style = MaterialTheme.typography.titleLarge,
+                        mutableStateOf(
+                            WidgetConfigDraft(
+                                style = WidgetPrefs.style(this, widgetId),
+                                artwork = WidgetPrefs.showArtwork(this, widgetId),
+                                opacityPercent = WidgetPrefs.opacityPercent(
+                                    this, widgetId,
+                                ),
+                                queueInfo = WidgetPrefs.showQueueInfo(
+                                    this, widgetId,
+                                ),
+                                backgroundColor = WidgetPrefs.backgroundColor(
+                                    this, widgetId,
+                                ),
+                                mainColor = WidgetPrefs.textColor(this, widgetId),
+                                secondaryColor = WidgetPrefs.accentColor(
+                                    this, widgetId,
+                                ),
+                                emptyCover = WidgetPrefs.emptyCover(
+                                    this, widgetId,
+                                ),
+                                autoColor = WidgetPrefs.autoColor(this, widgetId),
+                            ),
                         )
-                        Spacer(Modifier.size(16.dp))
-                        listOf(
-                            WidgetPrefs.STYLE_COMPACT to R.string.widget_config_compact,
-                            WidgetPrefs.STYLE_FULL to R.string.widget_config_full,
-                            WidgetPrefs.STYLE_LARGE to R.string.widget_config_large,
-                            WidgetPrefs.STYLE_COVER_ONLY to
-                                R.string.widget_config_cover_only,
-                            WidgetPrefs.STYLE_TEXT_ONLY to
-                                R.string.widget_config_text_only,
-                            WidgetPrefs.STYLE_LARGE_COVER to
-                                R.string.widget_config_large_cover,
-                            WidgetPrefs.STYLE_QUEUE to R.string.widget_config_queue,
-                        ).forEach { (value, labelRes) ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(
-                                    selected = style == value,
-                                    onClick = { style = value },
-                                )
-                                Text(stringResource(labelRes))
-                            }
-                        }
-                        Spacer(Modifier.size(12.dp))
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.widget_config_artwork),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(checked = artwork, onCheckedChange = { artwork = it })
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.widget_config_queue_info),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(
-                                checked = queueInfo,
-                                onCheckedChange = { queueInfo = it },
-                            )
-                        }
-                        Spacer(Modifier.size(12.dp))
-                        Text(
-                            text = stringResource(R.string.widget_config_transparency),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        WidgetPrefs.OPACITY_LEVELS.forEach { level ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(
-                                    selected = opacity == level,
-                                    onClick = { opacity = level },
-                                )
-                                Text(
-                                    stringResource(
-                                        when (level) {
-                                            100 -> R.string.widget_config_opacity_opaque
-                                            75 -> R.string.widget_config_opacity_75
-                                            50 -> R.string.widget_config_opacity_50
-                                            else -> R.string.widget_config_opacity_25
-                                        },
-                                    ),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.size(16.dp))
-                        Text(
-                            text = stringResource(R.string.widget_config_colors),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        ColorSwatchRow(
-                            labelRes = R.string.widget_config_color_background,
-                            selected = bgColor,
-                        ) { bgColor = it }
-                        ColorSwatchRow(
-                            labelRes = R.string.widget_config_color_text,
-                            selected = textColor,
-                        ) { textColor = it }
-                        ColorSwatchRow(
-                            labelRes = R.string.widget_config_color_accent,
-                            selected = accentColor,
-                        ) { accentColor = it }
-                        Spacer(Modifier.size(16.dp))
-                        OutlinedButton(
-                            onClick = {
-                                WidgetPrefs.reset(this@WidgetConfigActivity, widgetId)
-                                style = WidgetPrefs.STYLE_FULL
-                                artwork = true
-                                opacity = 100
-                                queueInfo = true
-                                bgColor = 0
-                                textColor = 0
-                                accentColor = 0
-                                NavoraWidgetProvider.updateWidgetAsync(
-                                    this@WidgetConfigActivity,
-                                    widgetId,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.widget_config_reset))
-                        }
-                        Spacer(Modifier.size(24.dp))
-                        Button(
-                            onClick = {
-                                WidgetPrefs.save(
-                                    this@WidgetConfigActivity,
-                                    widgetId,
-                                    style,
-                                    artwork,
-                                    opacityPercent = opacity,
-                                    showQueueInfo = queueInfo,
-                                    backgroundColor = bgColor,
-                                    textColor = textColor,
-                                    accentColor = accentColor,
-                                )
-                                NavoraWidgetProvider.updateWidgetAsync(
-                                    this@WidgetConfigActivity,
-                                    widgetId,
-                                )
-                                setResult(
-                                    RESULT_OK,
-                                    Intent().putExtra(
-                                        AppWidgetManager.EXTRA_APPWIDGET_ID,
-                                        widgetId,
-                                    ),
-                                )
-                                finish()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.widget_config_done))
+                    }
+                    // Current cover for the preview + auto palette.
+                    var coverBitmap by remember { mutableStateOf<Bitmap?>(null) }
+                    LaunchedEffect(lastState.artwork) {
+                        coverBitmap = withContext(Dispatchers.IO) {
+                            decodeConfigCover(lastState.artwork)
                         }
                     }
+                    WidgetConfigScreen(
+                        draft = draft,
+                        onDraftChange = { draft = it },
+                        title = lastState.title,
+                        artist = lastState.artist,
+                        album = lastState.album,
+                        playing = lastState.playing,
+                        favorite = lastState.favorite,
+                        coverBitmap = coverBitmap,
+                        onReset = {
+                            WidgetPrefs.reset(this@WidgetConfigActivity, widgetId)
+                            draft = WidgetConfigDraft()
+                            NavoraWidgetProvider.updateWidgetAsync(
+                                this@WidgetConfigActivity,
+                                widgetId,
+                            )
+                        },
+                        onConfirm = {
+                            WidgetPrefs.save(
+                                this@WidgetConfigActivity,
+                                widgetId,
+                                draft.style,
+                                draft.artwork,
+                                opacityPercent = draft.opacityPercent,
+                                showQueueInfo = draft.queueInfo,
+                                backgroundColor = draft.backgroundColor,
+                                textColor = draft.mainColor,
+                                accentColor = draft.secondaryColor,
+                                emptyCover = draft.emptyCover,
+                                autoColor = draft.autoColor,
+                            )
+                            NavoraWidgetProvider.updateWidgetAsync(
+                                this@WidgetConfigActivity,
+                                widgetId,
+                            )
+                            setResult(
+                                RESULT_OK,
+                                Intent().putExtra(
+                                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                                    widgetId,
+                                ),
+                            )
+                            finish()
+                        },
+                    )
                 }
+            }
+        }
+    }
+
+    /** Small cover decode for the preview; null on any failure. */
+    private fun decodeConfigCover(artworkUri: String?): Bitmap? {
+        val uri = artworkUri?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return null
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                contentResolver.loadThumbnail(uri, Size(256, 256), null)
+            } else {
+                contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }
+        }.getOrNull() ?: runCatching {
+            contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it)
+            }
+        }.getOrNull()
+    }
+}
+
+@Composable
+fun WidgetConfigScreen(
+    draft: WidgetConfigDraft,
+    onDraftChange: (WidgetConfigDraft) -> Unit,
+    title: String = "",
+    artist: String = "",
+    album: String = "",
+    playing: Boolean = false,
+    favorite: Boolean = false,
+    coverBitmap: Bitmap? = null,
+    onReset: () -> Unit = {},
+    onConfirm: () -> Unit = {},
+) {
+    // Which color slot the picker panel edits: 0 bg, 1 main, 2 secondary.
+    var pickerSlot by rememberSaveable { mutableIntStateOf(-1) }
+    val autoColors = remember(draft.autoColor, coverBitmap) {
+        if (draft.autoColor && coverBitmap != null) {
+            val scaled = if (coverBitmap.width > 48 || coverBitmap.height > 48) {
+                runCatching {
+                    Bitmap.createScaledBitmap(coverBitmap, 48, 48, true)
+                }.getOrNull() ?: coverBitmap
+            } else {
+                coverBitmap
+            }
+            val pixels = IntArray(scaled.width * scaled.height)
+            runCatching {
+                scaled.getPixels(
+                    pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height,
+                )
+                WidgetColorLogic.fromPixels(pixels)
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.widget_config_title),
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Spacer(Modifier.size(14.dp))
+            WidgetPreviewCard(
+                draft = draft,
+                autoColors = autoColors,
+                title = title,
+                artist = artist,
+                album = album,
+                playing = playing,
+                favorite = favorite,
+                coverBitmap = coverBitmap,
+            )
+            Spacer(Modifier.size(14.dp))
+            // Resize hint banner (AIMP info strip).
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp),
+                )
+                Spacer(Modifier.size(12.dp))
+                Text(
+                    text = stringResource(R.string.widget_config_resize_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.size(18.dp))
+            // Three color pickers, physical order like the reference:
+            // background / main / secondary.
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+            ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                WidgetColorSwatch(
+                    labelRes = R.string.widget_config_color_background,
+                    color = draft.backgroundColor,
+                    defaultColor = WidgetColorLogic.DEFAULT_BACKGROUND,
+                    selected = pickerSlot == 0,
+                    onClick = { pickerSlot = if (pickerSlot == 0) -1 else 0 },
+                )
+                WidgetColorSwatch(
+                    labelRes = R.string.widget_config_color_main,
+                    color = draft.mainColor,
+                    defaultColor = WidgetColorLogic.DEFAULT_MAIN,
+                    selected = pickerSlot == 1,
+                    onClick = { pickerSlot = if (pickerSlot == 1) -1 else 1 },
+                )
+                WidgetColorSwatch(
+                    labelRes = R.string.widget_config_color_secondary,
+                    color = draft.secondaryColor,
+                    defaultColor = WidgetColorLogic.DEFAULT_SECONDARY,
+                    selected = pickerSlot == 2,
+                    onClick = { pickerSlot = if (pickerSlot == 2) -1 else 2 },
+                )
+            }
+            }
+            if (pickerSlot in 0..2) {
+                Spacer(Modifier.size(12.dp))
+                val slotColor = when (pickerSlot) {
+                    0 -> draft.backgroundColor
+                    1 -> draft.mainColor
+                    else -> draft.secondaryColor
+                }
+                val slotDefault = when (pickerSlot) {
+                    0 -> WidgetColorLogic.DEFAULT_BACKGROUND
+                    1 -> WidgetColorLogic.DEFAULT_MAIN
+                    else -> WidgetColorLogic.DEFAULT_SECONDARY
+                }
+                WidgetColorPickerPanel(
+                    color = slotColor,
+                    defaultColor = slotDefault,
+                    onColorChange = { picked ->
+                        onDraftChange(
+                            when (pickerSlot) {
+                                0 -> draft.copy(backgroundColor = picked)
+                                1 -> draft.copy(mainColor = picked)
+                                else -> draft.copy(secondaryColor = picked)
+                            },
+                        )
+                    },
+                )
+            }
+            Spacer(Modifier.size(14.dp))
+            WidgetCheckboxRow(
+                labelRes = R.string.widget_config_empty_cover,
+                checked = draft.emptyCover,
+            ) { onDraftChange(draft.copy(emptyCover = it)) }
+            WidgetCheckboxRow(
+                labelRes = R.string.widget_config_auto_color,
+                checked = draft.autoColor,
+            ) { onDraftChange(draft.copy(autoColor = it)) }
+            Spacer(Modifier.size(20.dp))
+            Text(
+                text = stringResource(R.string.widget_config_more_options),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.size(8.dp))
+            listOf(
+                WidgetPrefs.STYLE_COMPACT to R.string.widget_config_compact,
+                WidgetPrefs.STYLE_FULL to R.string.widget_config_full,
+                WidgetPrefs.STYLE_LARGE to R.string.widget_config_large,
+                WidgetPrefs.STYLE_COVER_ONLY to
+                    R.string.widget_config_cover_only,
+                WidgetPrefs.STYLE_TEXT_ONLY to
+                    R.string.widget_config_text_only,
+                WidgetPrefs.STYLE_LARGE_COVER to
+                    R.string.widget_config_large_cover,
+                WidgetPrefs.STYLE_QUEUE to R.string.widget_config_queue,
+            ).forEach { (value, labelRes) ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { onDraftChange(draft.copy(style = value)) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = draft.style == value,
+                        onClick = { onDraftChange(draft.copy(style = value)) },
+                    )
+                    Text(stringResource(labelRes))
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.widget_config_artwork),
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = draft.artwork,
+                    onCheckedChange = { onDraftChange(draft.copy(artwork = it)) },
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.widget_config_queue_info),
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = draft.queueInfo,
+                    onCheckedChange = {
+                        onDraftChange(draft.copy(queueInfo = it))
+                    },
+                )
+            }
+            Spacer(Modifier.size(12.dp))
+            Text(
+                text = stringResource(R.string.widget_config_transparency),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            WidgetPrefs.OPACITY_LEVELS.forEach { level ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            onDraftChange(draft.copy(opacityPercent = level))
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = draft.opacityPercent == level,
+                        onClick = {
+                            onDraftChange(draft.copy(opacityPercent = level))
+                        },
+                    )
+                    Text(
+                        stringResource(
+                            when (level) {
+                                100 -> R.string.widget_config_opacity_opaque
+                                75 -> R.string.widget_config_opacity_75
+                                50 -> R.string.widget_config_opacity_50
+                                else -> R.string.widget_config_opacity_25
+                            },
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.size(16.dp))
+        }
+        // Reset / confirm pinned at the bottom, like the reference.
+        Row(
+            Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            OutlinedButton(onClick = onReset, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.widget_config_reset))
+            }
+            Button(onClick = onConfirm, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.widget_config_confirm))
             }
         }
     }
 }
 
 /**
- * One color-picker row in the widget config: a "Theme" chip (0 = follow
- * theme/default) plus the swatch palette. Selection is a thick border.
+ * Live preview of the widget as it will paint: cover (or the reserved
+ * empty space / emblem), title, artist-album, transport + heart, gear
+ * in the corner, over a wallpaper-like backdrop so background alpha
+ * is visible. Colors come from the draft (auto palette included).
  */
-@androidx.compose.runtime.Composable
-private fun ColorSwatchRow(
-    labelRes: Int,
-    selected: Int,
-    onSelect: (Int) -> Unit,
+@Composable
+private fun WidgetPreviewCard(
+    draft: WidgetConfigDraft,
+    autoColors: WidgetColorLogic.Colors?,
+    title: String,
+    artist: String,
+    album: String,
+    playing: Boolean,
+    favorite: Boolean,
+    coverBitmap: Bitmap?,
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+    val colors = WidgetColorLogic.previewColors(
+        background = draft.backgroundColor,
+        main = draft.mainColor,
+        secondary = draft.secondaryColor,
+        opacityPercent = draft.opacityPercent,
+        auto = autoColors,
+    )
+    val bg = Color(colors.background)
+    val main = Color(colors.main)
+    val secondary = Color(colors.secondary)
+    val kind = WidgetLogic.kindForStyle(draft.style)
+    val showCover = draft.artwork &&
+        kind != WidgetLogic.Kind.COMPACT &&
+        kind != WidgetLogic.Kind.TEXT_ONLY
+    val bigCover = kind == WidgetLogic.Kind.COVER_ONLY ||
+        kind == WidgetLogic.Kind.LARGE_COVER
+    Box(
+        Modifier.fillMaxWidth()
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        Color(0xFF2A2E33),
+                        Color(0xFF101214),
+                        Color(0xFF3A0E14),
+                    ),
+                ),
+            )
+            .border(1.dp, MaterialTheme.colorScheme.outline)
+            .padding(18.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(bg)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (showCover) {
+                    Box(
+                        Modifier.size(if (bigCover) 96.dp else 64.dp)
+                            .background(
+                                secondary.copy(alpha = 0.18f),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            draft.emptyCover -> Unit // reserved empty space
+                            coverBitmap != null -> Image(
+                                bitmap = coverBitmap.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            else -> MaskDiscEmblem(
+                                Modifier.size(if (bigCover) 72.dp else 48.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.size(14.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title.ifBlank {
+                            stringResource(R.string.widget_preview_title)
+                        },
+                        color = main,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (kind != WidgetLogic.Kind.COMPACT &&
+                        kind != WidgetLogic.Kind.COVER_ONLY
+                    ) {
+                        val artistAlbum = listOf(artist, album)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" - ")
+                            .ifBlank {
+                                stringResource(
+                                    R.string.widget_preview_artist_album,
+                                )
+                            }
+                        Text(
+                            text = artistAlbum,
+                            color = main.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (draft.queueInfo &&
+                        (kind == WidgetLogic.Kind.LARGE ||
+                            kind == WidgetLogic.Kind.QUEUE)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.widget_preview_queue,
+                            ),
+                            color = main.copy(alpha = 0.72f),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = null,
+                    tint = main.copy(alpha = 0.72f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (WidgetLogic.hasProgress(kind)) {
+                Spacer(Modifier.size(10.dp))
+                Box(
+                    Modifier.fillMaxWidth().height(4.dp)
+                        .background(main.copy(alpha = 0.25f)),
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth(0.35f).height(4.dp)
+                            .background(secondary),
+                    )
+                }
+            }
+            Spacer(Modifier.size(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.SkipPrevious,
+                    contentDescription = stringResource(R.string.widget_previous),
+                    tint = main,
+                    modifier = Modifier.size(34.dp),
+                )
+                Spacer(Modifier.size(18.dp))
+                Box(
+                    Modifier.size(52.dp)
+                        .clip(CircleShape)
+                        .border(2.dp, secondary, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (playing) Icons.Filled.Pause
+                        else Icons.Filled.PlayArrow,
+                        contentDescription = stringResource(
+                            R.string.widget_play_pause,
+                        ),
+                        tint = secondary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+                Spacer(Modifier.size(18.dp))
+                Icon(
+                    Icons.Filled.SkipNext,
+                    contentDescription = stringResource(R.string.widget_next),
+                    tint = main,
+                    modifier = Modifier.size(34.dp),
+                )
+                Spacer(Modifier.size(18.dp))
+                Icon(
+                    if (favorite) Icons.Filled.Favorite
+                    else Icons.Filled.FavoriteBorder,
+                    contentDescription = stringResource(
+                        R.string.widget_favorite_add,
+                    ),
+                    tint = if (favorite) secondary else main,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            }
+        }
+    }
+}
+
+/** One big labeled color swatch; checkerboard shows through alpha. */
+@Composable
+private fun WidgetColorSwatch(
+    labelRes: Int,
+    color: Int,
+    defaultColor: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val label = stringResource(labelRes)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = stringResource(labelRes),
+            text = label,
             style = MaterialTheme.typography.bodyLarge,
         )
-        Spacer(Modifier.size(6.dp))
+        Spacer(Modifier.size(8.dp))
+        Box(
+            Modifier.size(72.dp)
+                .border(
+                    width = if (selected) 3.dp else 1.dp,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outline
+                    },
+                )
+                .clickable(onClick = onClick)
+                .semantics { contentDescription = label },
+        ) {
+            Checkerboard(Modifier.fillMaxSize())
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color(if (color != 0) color else defaultColor)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Checkerboard(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val cell = size.minDimension / 6f
+        val light = Color(0xFFF2F3F5)
+        val dark = Color(0xFF9AA3AD)
+        var row = 0
+        var y = 0f
+        while (y < size.height) {
+            var col = 0
+            var x = 0f
+            while (x < size.width) {
+                drawRect(
+                    color = if ((row + col) % 2 == 0) light else dark,
+                    topLeft = Offset(x, y),
+                    size = androidx.compose.ui.geometry.Size(cell, cell),
+                )
+                x += cell
+                col++
+            }
+            y += cell
+            row++
+        }
+    }
+}
+
+/**
+ * Picker panel for one color slot: theme/default, transparent, the
+ * swatch palette, and an alpha (opacity) slider. Picking a palette
+ * color keeps the current alpha unless it was fully transparent.
+ */
+@Composable
+private fun WidgetColorPickerPanel(
+    color: Int,
+    defaultColor: Int,
+    onColorChange: (Int) -> Unit,
+) {
+    val transparentLabel = stringResource(R.string.widget_config_transparent)
+    val effective = if (color != 0) color else defaultColor
+    val alphaPercent = (WidgetColorLogic.alphaOf(effective) * 100) / 255
+    Column(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline)
+            .padding(14.dp),
+    ) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WidgetPrefs.COLOR_PALETTE.forEach { color ->
-                if (color == 0) {
-                    Box(
-                        Modifier
-                            .border(
-                                width = if (selected == 0) 3.dp else 1.dp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            .clickable { onSelect(0) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Text(stringResource(R.string.widget_config_color_theme))
-                    }
-                } else {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .background(androidx.compose.ui.graphics.Color(color))
-                            .border(
-                                width = if (selected == color) 3.dp else 1.dp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            .clickable { onSelect(color) },
+            Box(
+                Modifier
+                    .border(
+                        width = if (color == 0) 3.dp else 1.dp,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                }
+                    .clickable { onColorChange(0) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(stringResource(R.string.widget_config_color_theme))
+            }
+            Spacer(Modifier.size(8.dp))
+            Box(
+                Modifier.size(40.dp)
+                    .border(
+                        width = if (WidgetColorLogic.isTransparent(color)) {
+                            3.dp
+                        } else {
+                            1.dp
+                        },
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    .clickable {
+                        onColorChange(WidgetColorLogic.transparent(effective))
+                    }
+                    .semantics {
+                        contentDescription = transparentLabel
+                    },
+            ) {
+                Checkerboard(Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.size(8.dp))
+            WidgetPrefs.COLOR_PALETTE.filter { it != 0 }.forEach { swatch ->
+                Box(
+                    Modifier.size(40.dp)
+                        .background(Color(swatch))
+                        .border(
+                            width = if (
+                                (color and 0x00FFFFFF) ==
+                                (swatch and 0x00FFFFFF) && color != 0
+                            ) {
+                                3.dp
+                            } else {
+                                1.dp
+                            },
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        .clickable {
+                            val alpha = WidgetColorLogic.alphaOf(effective)
+                            onColorChange(
+                                WidgetColorLogic.withAlpha(
+                                    swatch,
+                                    if (alpha == 0) 255 else alpha,
+                                ),
+                            )
+                        },
+                )
                 Spacer(Modifier.size(8.dp))
             }
         }
+        Spacer(Modifier.size(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(
+                    R.string.widget_config_color_opacity,
+                    alphaPercent,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.size(12.dp))
+            Slider(
+                value = alphaPercent.toFloat(),
+                onValueChange = { percent ->
+                    onColorChange(
+                        WidgetColorLogic.withAlpha(
+                            effective,
+                            (percent.toInt().coerceIn(0, 100) * 255) / 100,
+                        ),
+                    )
+                },
+                valueRange = 0f..100f,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Text(
+            text = stringResource(R.string.widget_config_transparent),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun WidgetCheckboxRow(
+    labelRes: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

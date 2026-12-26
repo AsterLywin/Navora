@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Keys whose value differs between two flat settings maps (pure, tested). */
@@ -45,6 +47,17 @@ private val CRITICAL_SETTING_KEYS = setOf(
     NavoraSettings.KEY_IMPORT_PLAY_IMMEDIATELY,
     NavoraSettings.KEY_AUTO_BOOKMARK,
     NavoraSettings.KEY_SMART_SHUFFLE,
+    // Library view choices: a fast kill right after picking a sort /
+    // filter / card layout must not eat the choice («حفظ نمیشن»).
+    NavoraSettings.KEY_LIBRARY_SORT,
+    NavoraSettings.KEY_LIBRARY_SORT_ASC,
+    NavoraSettings.KEY_LIBRARY_TAB_SORTS,
+    NavoraSettings.KEY_LIBRARY_FILTER,
+    NavoraSettings.KEY_LIBRARY_LAYOUT,
+    NavoraSettings.KEY_LIBRARY_TAB_LAYOUTS,
+    NavoraSettings.KEY_LIBRARY_GRID_COLUMNS,
+    NavoraSettings.KEY_LIBRARY_GROUPING_OFF,
+    NavoraSettings.KEY_PINNED_FOLDERS,
 )
 
 /** Debounce before a coalesced persist, by what changed (pure, tested). */
@@ -94,6 +107,7 @@ class SettingsStore(private val context: Context) {
     private var pendingTransforms = mutableListOf<(NavoraSettings) -> NavoraSettings>()
     private var lastPersistedMap: Map<String, String> = emptyMap()
     private var persistJob: Job? = null
+    private val writeMutex = Mutex()
     private var lastLanguageName: String? = null
 
     init {
@@ -176,14 +190,17 @@ class SettingsStore(private val context: Context) {
         persistJob = scope.launch(Dispatchers.IO) { writeChanged() }
     }
 
-    private suspend fun writeChanged() {
+    private suspend fun writeChanged() = writeMutex.withLock {
+        // Serialized: flush() and the debounce job can race, and an
+        // older changed-keys write landing after a newer one would
+        // resurrect stale values on disk.
         // Always write the latest value, never the snapshot that
         // scheduled this job: a newer edit may have landed while
         // the debounce ran, and writing the old map after it would
         // resurrect stale keys.
         val map = _settings.value.toMap()
         val changed = changedSettingKeys(lastPersistedMap, map)
-        if (changed.isEmpty()) return
+        if (changed.isEmpty()) return@withLock
         runCatching {
             withContext(Dispatchers.IO) {
                 PersistedSettings.writeChangedKeys(context, changed)

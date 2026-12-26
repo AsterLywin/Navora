@@ -64,6 +64,19 @@ class ColdStartLogicTest {
     }
 
     @Test
+    fun `defaults restore paused and never autoplay`() {
+        // 0.5.0 regression: fresh defaults (and unmarked persisted
+        // maps, covered in SettingsBatchATest) must decide PAUSE.
+        val control = NavoraSettings().toControlSettings()
+        assertFalse(control.resumeOnStart)
+        assertEquals(StartAction.PAUSE, control.startAction)
+        assertFalse(StartActionLogic.decide(control.startAction).play)
+        // Explicit choices still play.
+        assertTrue(StartActionLogic.decide(StartAction.RESUME).play)
+        assertTrue(StartActionLogic.decide(StartAction.PLAY).play)
+    }
+
+    @Test
     fun `legacy resume toggle overrides the resume pause pair only`() {
         assertEquals(
             StartAction.PAUSE,

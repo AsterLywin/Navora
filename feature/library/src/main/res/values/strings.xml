@@ -163,4 +163,9 @@
     <string name="library_view_rows">Rows</string>
     <string name="library_view_cards">Card view</string>
     <string name="library_view_grouping">Group items</string>
+    <string name="library_sort_section_main">Main</string>
+    <string name="library_sort_section_dates">Dates and plays</string>
+    <string name="library_sort_section_file">File</string>
+    <string name="library_view_columns">Grid columns</string>
+    <string name="library_sheet_close">Close</string>
 </resources>

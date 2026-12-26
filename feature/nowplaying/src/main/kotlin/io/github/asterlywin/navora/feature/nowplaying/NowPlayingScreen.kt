@@ -10,15 +10,21 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
@@ -58,6 +64,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -66,9 +73,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.LaunchedEffect
@@ -80,8 +87,6 @@ import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.ArtworkPlaceholder
-import io.github.asterlywin.navora.core.ui.RatingStars
-import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
@@ -174,6 +179,15 @@ fun NowPlayingScreen(
     /** W7 managers (audit G12); null = open as an overlay on this screen. */
     onOpenQueueManager: (() -> Unit)? = null,
     onOpenBookmarkManager: (() -> Unit)? = null,
+    /** Hamburger: open the shell drawer; null hides the button. */
+    onOpenDrawer: (() -> Unit)? = null,
+    /** Overflow "go to album"; null (or a blank album) hides the item. */
+    onGoToAlbum: ((Track) -> Unit)? = null,
+    /**
+     * Overflow "go to playlist": the host shows the queue/playlist
+     * manager; null falls back to the queue manager overlay here.
+     */
+    onGoToPlaylist: (() -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack
@@ -256,12 +270,31 @@ fun NowPlayingScreen(
             Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Top action row (audit §4.1: 47.3dp buttons — favorite /
-            // equalizer / sleep timer; bookmark + file info kept beside).
+            // Top bar (AIMP layout, physical order in every language):
+            // hamburger at the left, favorite / equalizer / sleep timer
+            // at the right. Bookmark + overflow live by the title block.
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+            ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onOpenDrawer != null) {
+                    IconButton(
+                        onClick = onOpenDrawer,
+                        modifier = Modifier.size(47.3.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Menu,
+                            contentDescription = stringResource(
+                                R.string.nowplaying_open_menu,
+                            ),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
                 IconButton(
                     onClick = { onToggleFavorite(track) },
                     modifier = Modifier.size(47.3.dp),
@@ -273,7 +306,7 @@ fun NowPlayingScreen(
                         tint = if (track.isFavorite) {
                             NavoraIdentity.LiveRed
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.onSurface
                         },
                     )
                 }
@@ -298,7 +331,7 @@ fun NowPlayingScreen(
                             tint = if (dspSettings?.equalizer?.enabled == true) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                MaterialTheme.colorScheme.onSurface
                             },
                         )
                     }
@@ -327,65 +360,16 @@ fun NowPlayingScreen(
                         tint = if (state.sleepTimer != null) {
                             NavoraIdentity.LiveRed
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.onSurface
                         },
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                IconButton(
-                    onClick = {
-                        val position = state.positionMs
-                        scope.launch {
-                            runCatching { repository?.addBookmark(track.id, position) }
-                                .onSuccess {
-                                    snackbar.showSnackbar(
-                                        bookmarkAddedMessage.format(
-                                            formatDuration(position),
-                                        ),
-                                    )
-                                }
-                        }
-                    },
-                    modifier = Modifier.size(47.3.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.BookmarkAdd,
-                        contentDescription = stringResource(R.string.action_add_bookmark),
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (onOpenBookmarkManager != null) {
-                            onOpenBookmarkManager()
-                        } else {
-                            bookmarksOpen = true
-                        }
-                    },
-                    modifier = Modifier.size(47.3.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.Bookmark,
-                        contentDescription = stringResource(R.string.bookmarks_title),
-                    )
-                }
-                if (onOpenFileInfo != null) {
-                    IconButton(
-                        onClick = { onOpenFileInfo(track) },
-                        modifier = Modifier.size(47.3.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Info,
-                            contentDescription = stringResource(
-                                R.string.nowplaying_file_info,
-                            ),
-                        )
-                    }
-                }
+            }
             }
 
-            // Flexible middle: INFO = big cover + track info; LYRICS =
-            // compact cover header + internally scrolling lyrics. Either
-            // way the tabs, seekbar and transport below never move.
+            // Flexible middle: the large cover, or the internally
+            // scrolling synced lyrics when the LYRICS pill is on. The
+            // pill, title block, waveform and transport below never move.
             val lyricsAvailable = showLyrics && lyricsLoader != null
             val showLyricsTab = tab == NowPlayingTab.LYRICS && lyricsAvailable
             Box(
@@ -393,245 +377,269 @@ fun NowPlayingScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 if (showLyricsTab) {
-                    Column(Modifier.fillMaxSize()) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Artwork(
-                                artworkUri = coverUri,
-                                contentDescription = track.album,
-                                modifier = Modifier.size(56.dp)
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline,
-                                    )
-                                    .coverGestures(
-                                        enabled = gesturesEnabled,
-                                        actions = gestureActions,
-                                        onAction = onGestureAction,
-                                        onVolumeSteps = onVolumeSteps,
-                                        onTempoSteps = onTempoSteps,
-                                    ),
-                                placeholder = ArtworkPlaceholder.MaskDisc,
-                                requestSizePx = 512,
-                            )
-                            Spacer(Modifier.size(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.basicMarquee(),
+                    LyricsContent(
+                        track = track,
+                        positionMs = state.positionMs,
+                        isPlaying = state.isPlaying,
+                        durationMs = state.durationMs,
+                        speed = speed,
+                        loader = lyricsLoader!!,
+                        onSeek = { controller.seekTo(it) },
+                        onlineFetcher = onlineLyricsFetcher,
+                        onlineAccept = onlineLyricsAccept,
+                        onlineAuto = onlineLyricsAuto,
+                        tagEditor = tagEditor,
+                        lyricsSidecarWriter = lyricsSidecarWriter,
+                        wordByWord = wordByWordLyrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    // Cover takes whatever height is left, capped by
+                    // width: always fully visible, never pushes the
+                    // controls off-screen.
+                    BoxWithConstraints(
+                        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val tabletLayout = LocalIsTabletLayout.current
+                        val coverSize = minOf(
+                            maxWidth - 10.6.dp,
+                            maxHeight,
+                            // Tablet layout: cover stops growing
+                            // instead of filling a huge window.
+                            if (tabletLayout) 520.dp else maxWidth,
+                        ).coerceAtLeast(0.dp)
+                        Artwork(
+                            artworkUri = coverUri,
+                            contentDescription = track.album,
+                            modifier = Modifier.size(coverSize)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline,
                                 )
-                                if (track.artistDisplay.isNotBlank()) {
-                                    Text(
-                                        text = track.artistDisplay,
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                .coverGestures(
+                                    enabled = gesturesEnabled,
+                                    actions = gestureActions,
+                                    onAction = onGestureAction,
+                                    onVolumeSteps = onVolumeSteps,
+                                    onTempoSteps = onTempoSteps,
+                                ),
+                            placeholder = ArtworkPlaceholder.MaskDisc,
+                            requestSizePx = 1600,
+                        )
+                    }
+                }
+            }
+
+            // LYRICS pill: toggles the lyrics view over the cover.
+            if (lyricsAvailable) {
+                Box(
+                    Modifier
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (showLyricsTab) {
+                                NavoraIdentity.LiveRed.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        )
+                        .border(
+                            1.dp,
+                            if (showLyricsTab) {
+                                NavoraIdentity.LiveRed
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
+                            RoundedCornerShape(50),
+                        )
+                        .clickable {
+                            tabName = if (showLyricsTab) {
+                                NowPlayingTab.INFO.name
+                            } else {
+                                NowPlayingTab.LYRICS.name
+                            }
+                        }
+                        .padding(horizontal = 22.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.nowplaying_lyrics_pill),
+                        fontSize = 13.3.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (showLyricsTab) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Bookmark + centered title/artist/album + overflow, in
+            // physical order (bookmark left, overflow right) like the
+            // reference, in every language. Tap bookmark = add one here,
+            // long-press = the bookmark manager. Rating stars are gone
+            // from this screen on purpose: rating lives in the track
+            // long-press menu and the media session only.
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+            ) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val addBookmarkLabel = stringResource(R.string.action_add_bookmark)
+                val bookmarksLabel = stringResource(R.string.bookmarks_title)
+                Box(
+                    Modifier.size(47.3.dp).combinedClickable(
+                        onClickLabel = addBookmarkLabel,
+                        onLongClickLabel = bookmarksLabel,
+                        onClick = {
+                            val position = state.positionMs
+                            scope.launch {
+                                runCatching {
+                                    repository?.addBookmark(track.id, position)
+                                }.onSuccess {
+                                    snackbar.showSnackbar(
+                                        bookmarkAddedMessage.format(
+                                            formatDuration(position),
+                                        ),
                                     )
                                 }
                             }
+                        },
+                        onLongClick = {
+                            if (onOpenBookmarkManager != null) {
+                                onOpenBookmarkManager()
+                            } else {
+                                bookmarksOpen = true
+                            }
+                        },
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.BookmarkBorder,
+                        contentDescription = addBookmarkLabel,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Column(
+                    Modifier.weight(1f).padding(horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = track.title,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.basicMarquee(),
+                    )
+                    state.streamTitle?.takeIf { it.isNotBlank() }
+                        ?.let { liveTitle ->
+                            Text(
+                                text = liveTitle,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
-                        LyricsContent(
+                    if (state.reconnecting) {
+                        Text(
+                            text = stringResource(
+                                R.string.nowplaying_reconnecting,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (track.artistDisplay.isNotBlank()) {
+                        Text(
+                            text = track.artistDisplay,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (track.album.isNotBlank()) {
+                        Text(
+                            text = track.album,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    // Live synced-lyrics line under the title block:
+                    // current line + next line dim, only when local
+                    // synced lyrics exist and the lyrics view is off.
+                    if (lyricsAvailable && !showLyricsTab) {
+                        InfoLyricsLine(
                             track = track,
                             positionMs = state.positionMs,
                             isPlaying = state.isPlaying,
                             durationMs = state.durationMs,
                             speed = speed,
                             loader = lyricsLoader!!,
-                            onSeek = { controller.seekTo(it) },
-                            onlineFetcher = onlineLyricsFetcher,
-                            onlineAccept = onlineLyricsAccept,
-                            onlineAuto = onlineLyricsAuto,
-                            tagEditor = tagEditor,
-                            lyricsSidecarWriter = lyricsSidecarWriter,
-                            wordByWord = wordByWordLyrics,
-                            modifier = Modifier.fillMaxWidth().weight(1f),
                         )
                     }
-                } else {
-                    Column(
-                        Modifier.fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        // Cover takes whatever height is left after the
-                        // info block, capped by width: always fully
-                        // visible, never pushes controls off-screen.
-                        BoxWithConstraints(
-                            Modifier.fillMaxWidth().weight(1f),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val tabletLayout = LocalIsTabletLayout.current
-                            val coverSize = minOf(
-                                maxWidth - 10.6.dp,
-                                maxHeight,
-                                // Tablet layout: cover stops growing
-                                // instead of filling a huge window.
-                                if (tabletLayout) 520.dp else maxWidth,
-                            ).coerceAtLeast(0.dp)
-                            Artwork(
-                                artworkUri = coverUri,
-                                contentDescription = track.album,
-                                modifier = Modifier.size(coverSize)
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline,
-                                    )
-                                    .coverGestures(
-                                        enabled = gesturesEnabled,
-                                        actions = gestureActions,
-                                        onAction = onGestureAction,
-                                        onVolumeSteps = onVolumeSteps,
-                                        onTempoSteps = onTempoSteps,
-                                    ),
-                                placeholder = ArtworkPlaceholder.MaskDisc,
-                                requestSizePx = 1600,
-                            )
-                        }
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = track.title,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.basicMarquee(),
-                            )
-                            state.streamTitle?.takeIf { it.isNotBlank() }
-                                ?.let { liveTitle ->
-                                    Text(
-                                        text = liveTitle,
-                                        fontSize = 15.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                            if (state.reconnecting) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.nowplaying_reconnecting,
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            val artistAlbum = listOf(
-                                track.artistDisplay,
-                                track.album,
-                            ).filter { it.isNotBlank() }
-                                .joinToString(" — ")
-                            if (artistAlbum.isNotBlank()) {
-                                Text(
-                                    text = artistAlbum,
-                                    fontSize = 15.sp,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            // Live synced-lyrics line on INFO (audit
-                            // item 17): current line + next line dim,
-                            // only when local synced lyrics exist.
-                            if (lyricsAvailable) {
-                                InfoLyricsLine(
-                                    track = track,
-                                    positionMs = state.positionMs,
-                                    isPlaying = state.isPlaying,
-                                    durationMs = state.durationMs,
-                                    speed = speed,
-                                    loader = lyricsLoader!!,
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                // Keyed by track: the picker's optimistic
-                                // state must not leak to the next song.
-                                key(track.id) {
-                                    RatingStars(
-                                        rating = track.rating,
-                                        onRate = { stars ->
-                                            scope.launch {
-                                                runCatching {
-                                                    repository?.setRating(
-                                                        track.id,
-                                                        stars,
-                                                    )
-                                                }.onSuccess {
-                                                    controller.onTrackRated(
-                                                        track.id,
-                                                        stars,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                                if (track.playCount > 0 ||
-                                    track.totalListenedMs > 0
-                                ) {
-                                    Spacer(Modifier.size(10.dp))
-                                    Text(
-                                        text = stringResource(
-                                            R.string.track_stats,
-                                            track.playCount,
-                                            formatDuration(
-                                                track.totalListenedMs,
-                                            ),
-                                        ),
-                                        style = MaterialTheme.typography
-                                            .bodySmall.copy(
-                                                fontFamily = FontFamily.Monospace,
-                                            ),
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
+                    if (track.playCount > 0 || track.totalListenedMs > 0) {
+                        Text(
+                            text = stringResource(
+                                R.string.track_stats,
+                                track.playCount,
+                                formatDuration(track.totalListenedMs),
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-            }
-
-            // LYRICS / INFO tabs (audit §4.1: 66.7x25.3dp, 13.3sp bold,
-            // INFO is the default page) — fixed above the seekbar.
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (lyricsAvailable) {
-                    TrackInfoTab(
-                        text = stringResource(R.string.nowplaying_tab_lyrics),
-                        selected = tab == NowPlayingTab.LYRICS,
-                        onClick = { tabName = NowPlayingTab.LYRICS.name },
-                    )
-                }
-                TrackInfoTab(
-                    text = stringResource(R.string.nowplaying_tab_info),
-                    selected = tab == NowPlayingTab.INFO || !lyricsAvailable,
-                    onClick = { tabName = NowPlayingTab.INFO.name },
+                PlayerOverflowMenu(
+                    track = track,
+                    onFileInfo = onOpenFileInfo
+                        ?: trackActions?.let { actions ->
+                            { t: Track -> actions.onFileInfo(t) }
+                        },
+                    onToggleFavorite = { onToggleFavorite(track) },
+                    onGoToAlbum = onGoToAlbum?.takeIf {
+                        track.album.isNotBlank()
+                    }?.let { go -> { go(track) } },
+                    onGoToPlaylist = {
+                        when {
+                            onGoToPlaylist != null -> onGoToPlaylist()
+                            onOpenQueueManager != null -> onOpenQueueManager()
+                            else -> queueOpen = true
+                        }
+                    },
+                    onShare = trackActions?.let { actions ->
+                        { actions.onShare(listOf(track)) }
+                    },
+                    onSendToPlaylists = trackActions?.let { actions ->
+                        { actions.onSendToPlaylists(listOf(track)) }
+                    },
+                    onRemoveFromPlaylist = {
+                        controller.removeFromQueue(state.currentIndex)
+                    },
+                    onRemoveFromDevice = trackActions?.let { actions ->
+                        { actions.onRemoveFromDevice(listOf(track)) }
+                    },
                 )
             }
-            CrackDivider(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            }
 
             // Waveform seekbar (audit §4.1: 53.3dp, 21.3dp side margins).
             // Own composable so the interpolated position (20fps) only
@@ -677,11 +685,14 @@ fun NowPlayingScreen(
             }
 
             var tempoOpen by rememberSaveable { mutableStateOf(false) }
-            // Bottom bar (audit §4.1: 122.7dp, two rows).
+            // Bottom transport surface (charcoal in the identity theme,
+            // where AIMP paints orange): shuffle / prev / big
+            // play-pause / next / repeat, then speed / queue position
+            // / A-B. Physical LTR in every language.
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
                     .border(1.dp, MaterialTheme.colorScheme.outline)
                     .padding(horizontal = 10.7.dp, vertical = 10.7.dp),
             ) {
@@ -691,7 +702,7 @@ fun NowPlayingScreen(
                     LocalLayoutDirection provides LayoutDirection.Ltr,
                 ) {
                 Row(
-                    Modifier.fillMaxWidth().height(66.7.dp),
+                    Modifier.fillMaxWidth().height(72.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -732,7 +743,7 @@ fun NowPlayingScreen(
                     }
                     Box(
                         Modifier
-                            .size(66.7.dp)
+                            .size(72.dp)
                             .clip(CircleShape)
                             .background(NavoraIdentity.Background)
                             .border(
@@ -758,7 +769,7 @@ fun NowPlayingScreen(
                                 else R.string.nowplaying_play,
                             ),
                             tint = NavoraIdentity.TextPrimary,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(44.dp),
                         )
                     }
                     Box(
@@ -810,7 +821,7 @@ fun NowPlayingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "%.2f×".format(speed),
+                        text = localizedDigits("%.2f×".format(speed)),
                         fontSize = 12.7.sp,
                         fontFamily = FontFamily.Monospace,
                         color = if (speed != 1f) {
@@ -827,8 +838,8 @@ fun NowPlayingScreen(
                     Text(
                         text = stringResource(
                             R.string.nowplaying_queue_position,
-                            state.currentIndex + 1,
-                            state.queue.size,
+                            localizedDigits((state.currentIndex + 1).toString()),
+                            localizedDigits(state.queue.size.toString()),
                         ),
                         fontSize = 12.7.sp,
                         fontFamily = FontFamily.Monospace,
@@ -902,7 +913,7 @@ fun NowPlayingScreen(
                             },
                         )
                         Text(
-                            text = "%.2f×".format(speed),
+                            text = localizedDigits("%.2f×".format(speed)),
                             fontSize = 12.7.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier
@@ -1187,37 +1198,121 @@ private fun InfoLyricsLine(
 }
 private enum class NowPlayingTab { LYRICS, INFO }
 
-/** LYRICS/INFO tab at audit size 66.7x25.3dp, 13.3sp bold (§4.1). */
+/**
+ * Player overflow menu (AIMP order): file info, favorite, go to
+ * album / playlist, share, send to playlists, remove from playlist,
+ * remove from device. A null action hides its item — never a dead
+ * item. In RTL the icon sits at the physical left with the label
+ * right-aligned, exactly like the reference screenshot.
+ */
 @Composable
-private fun TrackInfoTab(text: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .width(66.7.dp)
-            .height(25.3.dp)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = text,
-                fontSize = 13.3.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onSurface
+private fun PlayerOverflowMenu(
+    track: Track,
+    onFileInfo: ((Track) -> Unit)?,
+    onToggleFavorite: () -> Unit,
+    onGoToAlbum: (() -> Unit)?,
+    onGoToPlaylist: () -> Unit,
+    onShare: (() -> Unit)?,
+    onSendToPlaylists: (() -> Unit)?,
+    onRemoveFromPlaylist: () -> Unit,
+    onRemoveFromDevice: (() -> Unit)?,
+) {
+    var open by remember { mutableStateOf(false) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Box {
+        IconButton(
+            onClick = { open = true },
+            modifier = Modifier.size(47.3.dp),
+        ) {
+            Icon(
+                Icons.Filled.MoreVert,
+                contentDescription = stringResource(R.string.nowplaying_more),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        NavoraDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            @Composable
+            fun item(
+                labelRes: Int,
+                icon: androidx.compose.ui.graphics.vector.ImageVector,
+                action: (() -> Unit)?,
+            ) {
+                if (action == null) return
+                DropdownMenuItem(
+                    text = { Text(stringResource(labelRes)) },
+                    onClick = {
+                        open = false
+                        action()
+                    },
+                    leadingIcon = if (rtl) null else {
+                        { Icon(icon, contentDescription = null) }
+                    },
+                    trailingIcon = if (rtl) {
+                        { Icon(icon, contentDescription = null) }
+                    } else {
+                        null
+                    },
+                )
+            }
+            item(
+                R.string.menu_player_file_info,
+                Icons.Filled.Info,
+                onFileInfo?.let { info -> { info(track) } },
+            )
+            item(
+                if (track.isFavorite) {
+                    R.string.menu_player_remove_favorite
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    R.string.menu_player_add_favorite
                 },
-                maxLines = 1,
+                if (track.isFavorite) {
+                    Icons.Filled.Favorite
+                } else {
+                    Icons.Filled.FavoriteBorder
+                },
+                onToggleFavorite,
             )
-            Box(
-                Modifier
-                    .width(66.7.dp)
-                    .height(2.dp)
-                    .background(
-                        if (selected) NavoraIdentity.LiveRed
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                    ),
+            HorizontalDivider()
+            item(
+                R.string.menu_player_go_to_album,
+                Icons.Filled.Album,
+                onGoToAlbum,
             )
+            item(
+                R.string.menu_player_go_to_playlist,
+                Icons.AutoMirrored.Filled.QueueMusic,
+                onGoToPlaylist,
+            )
+            HorizontalDivider()
+            item(R.string.menu_player_share, Icons.Filled.Share, onShare)
+            item(
+                R.string.menu_player_send_to_playlists,
+                Icons.AutoMirrored.Filled.ArrowForward,
+                onSendToPlaylists,
+            )
+            HorizontalDivider()
+            item(
+                R.string.menu_player_remove_from_playlist,
+                Icons.Filled.Delete,
+                onRemoveFromPlaylist,
+            )
+            item(
+                R.string.menu_player_remove_from_device,
+                Icons.Filled.Close,
+                onRemoveFromDevice,
+            )
+        }
+    }
+}
+
+/** Persian digits in the fa locale; Latin digits everywhere else. */
+@Composable
+private fun localizedDigits(text: String): String {
+    val persian = LocalConfiguration.current.locales[0]?.language == "fa"
+    if (!persian) return text
+    return buildString(text.length) {
+        for (ch in text) {
+            append(if (ch in '0'..'9') '\u06F0' + (ch - '0') else ch)
         }
     }
 }

@@ -405,4 +405,11 @@
   <string name="settings_previous_restart">Previous restarts track after</string>
   <string name="settings_previous_restart_desc">Pressing previous past this point restarts the track instead of going back</string>
   <string name="settings_value_seconds">%1$d s</string>
+  <string name="settings_about_tagline">A free, open-source music player with a mask.</string>
+  <string name="settings_about_license_title">License</string>
+  <string name="settings_about_credits_title">Credits</string>
+  <string name="settings_about_formats_title">Formats</string>
+  <string name="settings_about_formats_playable">Plays here</string>
+  <string name="settings_about_formats_declared">Declared, not played yet — these need a native decoder; Navora says so instead of faking playback.</string>
+  <string name="settings_about_formats_alac">ALAC has no bundled decoder; it may play only if this device itself has an ALAC codec.</string>
 </resources>

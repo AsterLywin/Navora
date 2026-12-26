@@ -405,4 +405,11 @@
   <string name="settings_previous_restart">شروع دوباره آهنگ با دکمه قبلی پس از</string>
   <string name="settings_previous_restart_desc">اگر از این زمان گذشته باشد، دکمه قبلی آهنگ را از اول پخش می‌کند نه آهنگ قبلی را</string>
   <string name="settings_value_seconds">%1$d ثانیه</string>
+  <string name="settings_about_tagline">پخش‌کنندهٔ موسیقی آزاد و اوپن‌سورس، با یک نقاب.</string>
+  <string name="settings_about_license_title">لایسنس</string>
+  <string name="settings_about_credits_title">اعتبارها</string>
+  <string name="settings_about_formats_title">فرمت‌ها</string>
+  <string name="settings_about_formats_playable">این‌جا پخش می‌شوند</string>
+  <string name="settings_about_formats_declared">اعلام‌شده‌اند ولی فعلاً پخش نمی‌شوند — دیکودر نیتیو می‌خواهند؛ ناورا شفاف می‌گوید، تظاهر به پخش نمی‌کند.</string>
+  <string name="settings_about_formats_alac">ALAC دیکودر همراه ندارد؛ فقط اگر خود این دستگاه کدک ALAC داشته باشد شاید پخش شود.</string>
 </resources>

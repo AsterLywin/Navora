@@ -47,7 +47,7 @@
   <string name="nowplaying_tab_lyrics">LYRICS</string>
   <string name="nowplaying_ab_repeat">A-B repeat</string>
   <string name="nowplaying_ab_set_a">A set</string>
-  <string name="nowplaying_queue_position">%1$d / %2$d</string>
+  <string name="nowplaying_queue_position">%1$s/%2$s</string>
   <string name="nowplaying_speed">Playback speed</string>
   <string name="nowplaying_seek">Seek</string>
   <string name="nowplaying_waveform_zoom_in">Zoom waveform in</string>
@@ -158,4 +158,16 @@
   <string name="nowplaying_jump_error">Enter a time like 1:30.</string>
   <string name="nowplaying_jump_go">Go</string>
   <string name="nowplaying_jump_cancel">Cancel</string>
+  <string name="nowplaying_open_menu">Open menu</string>
+  <string name="nowplaying_lyrics_pill">LYRICS</string>
+  <string name="nowplaying_more">More options</string>
+  <string name="menu_player_file_info">File info…</string>
+  <string name="menu_player_add_favorite">Add to favorites</string>
+  <string name="menu_player_remove_favorite">Remove from favorites</string>
+  <string name="menu_player_go_to_album">Go to album</string>
+  <string name="menu_player_go_to_playlist">Go to playlist</string>
+  <string name="menu_player_share">Share…</string>
+  <string name="menu_player_send_to_playlists">Send to playlists…</string>
+  <string name="menu_player_remove_from_playlist">Remove from playlist</string>
+  <string name="menu_player_remove_from_device">Remove from device</string>
 </resources>

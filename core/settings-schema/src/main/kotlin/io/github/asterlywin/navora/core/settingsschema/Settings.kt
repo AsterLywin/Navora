@@ -121,9 +121,18 @@ data class NavoraSettings(
     val replayGainPreventClipping: Boolean = true,
     /** Folder paths (MediaStore relative paths) excluded from the library. */
     val excludedFolders: Set<String> = emptySet(),
-    val resumeOnStart: Boolean = true,
-    /** Cold-start behaviour for the restored queue; see [StartAction]. */
-    val startAction: StartAction = StartAction.RESUME,
+    val resumeOnStart: Boolean = false,
+    /** Cold-start behaviour for the restored queue; see [StartAction].
+     *  Default PAUSE: opening the app must never start music by itself
+     *  (Aster, 0.5.0 — the old RESUME default only became audible once
+     *  the cold-start settings load made the service honour it). */
+    val startAction: StartAction = StartAction.PAUSE,
+    /** True only after the user picks a start action in settings.
+     *  Maps written before this marker existed carry the old RESUME
+     *  default indistinguishable from an explicit choice, so
+     *  [fromMap] treats an unmarked map as never-chosen and restores
+     *  paused once; the picker sets this and the choice then sticks. */
+    val startActionChosen: Boolean = false,
     val sleepTimerMinutes: Int = 0,
     // Phase 2: library / playlist / queue behaviour.
     val librarySort: TrackSort = TrackSort.TITLE,
@@ -136,8 +145,17 @@ data class NavoraSettings(
     val libraryTabSorts: Map<String, Pair<TrackSort, Boolean>> = emptyMap(),
     /** Persisted library filter (favorites/rating/genre/format/…). */
     val libraryFilter: TrackFilter = TrackFilter.EMPTY,
-    /** W4 library layout + thumbnail grid columns (2..6, audit §3-6). */
+    /** W4 library layout + thumbnail grid columns (2..6, audit §3-6).
+     *  Legacy/global value: seed for tabs with no per-tab entry and the
+     *  value older builds read. */
     val libraryLayout: LibraryLayout = LibraryLayout.ROWS,
+    /**
+     * Per-tab library layout (rows/cards/thumbnails), keyed by library
+     * tab name. Missing tabs fall back to [libraryLayout] (albums to
+     * cards, their historical grid). Choosing cards on Tracks must not
+     * flip every other tab, and must survive restart per tab.
+     */
+    val libraryTabLayouts: Map<String, LibraryLayout> = emptyMap(),
     val libraryGridColumns: Int = 3,
     /** Folder paths pinned to the top of the library folders view. */
     val pinnedFolders: Set<String> = emptySet(),
@@ -422,12 +440,14 @@ data class NavoraSettings(
         put(KEY_RESUME, (effectiveStartAction(resumeOnStart, startAction) !=
             StartAction.PAUSE).toString())
         put(KEY_START_ACTION, startAction.name)
+        put(KEY_START_ACTION_CHOSEN, startActionChosen.toString())
         put(KEY_SLEEP_MINUTES, sleepTimerMinutes.toString())
         put(KEY_LIBRARY_SORT, librarySort.name)
         put(KEY_LIBRARY_SORT_ASC, librarySortAscending.toString())
         put(KEY_LIBRARY_TAB_SORTS, encodeTabSorts(libraryTabSorts))
         put(KEY_LIBRARY_FILTER, encodeTrackFilter(libraryFilter))
         put(KEY_LIBRARY_LAYOUT, libraryLayout.name)
+        put(KEY_LIBRARY_TAB_LAYOUTS, encodeTabLayouts(libraryTabLayouts))
         put(KEY_LIBRARY_GRID_COLUMNS, libraryGridColumns.coerceIn(2, 6).toString())
         put(KEY_PINNED_FOLDERS, pinnedFolders.joinToString("\n"))
         put(KEY_LIBRARY_GROUPING_OFF, libraryGroupingOffTabs.joinToString("\n"))
@@ -543,12 +563,14 @@ data class NavoraSettings(
         const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
         const val KEY_RESUME = "resume_on_start"
         const val KEY_START_ACTION = "start_action"
+        const val KEY_START_ACTION_CHOSEN = "start_action_chosen"
         const val KEY_SLEEP_MINUTES = "sleep_timer_minutes"
         const val KEY_LIBRARY_SORT = "library_sort"
         const val KEY_LIBRARY_SORT_ASC = "library_sort_ascending"
         const val KEY_LIBRARY_TAB_SORTS = "library_tab_sorts"
         const val KEY_LIBRARY_FILTER = "library_filter"
         const val KEY_LIBRARY_LAYOUT = "library_layout"
+        const val KEY_LIBRARY_TAB_LAYOUTS = "library_tab_layouts"
         const val KEY_LIBRARY_GRID_COLUMNS = "library_grid_columns"
         const val KEY_PINNED_FOLDERS = "pinned_folders"
         const val KEY_LIBRARY_GROUPING_OFF = "library_grouping_off_tabs"
@@ -693,10 +715,23 @@ data class NavoraSettings(
                     ?.split("\n")?.asSequence()?.map { it.trim().take(2_048) }
                     ?.filter { it.isNotEmpty() }?.take(1_000)?.toSet()
                     ?: defaults.excludedFolders,
-                resumeOnStart = map[KEY_RESUME]?.toBooleanStrictOrNull() ?: defaults.resumeOnStart,
-                // Migration: a map from before start_action derives it
-                // from the legacy toggle, so behaviour is unchanged.
-                startAction = if (map[KEY_START_ACTION] == null) {
+                // One-time migration (0.5.0 autoplay): a map without
+                // the chosen marker never recorded an explicit pick —
+                // its RESUME/true is the old default, not consent — so
+                // it restores paused. A marked map parses as written.
+                resumeOnStart = if (map[KEY_START_ACTION_CHOSEN]
+                    ?.toBooleanStrictOrNull() == true
+                ) {
+                    map[KEY_RESUME]?.toBooleanStrictOrNull()
+                        ?: defaults.resumeOnStart
+                } else {
+                    false
+                },
+                startAction = if (map[KEY_START_ACTION_CHOSEN]
+                    ?.toBooleanStrictOrNull() != true
+                ) {
+                    StartAction.PAUSE
+                } else if (map[KEY_START_ACTION] == null) {
                     if (map[KEY_RESUME]?.toBooleanStrictOrNull()
                         ?: defaults.resumeOnStart
                     ) {
@@ -707,6 +742,8 @@ data class NavoraSettings(
                 } else {
                     enumOrDefault(map[KEY_START_ACTION], defaults.startAction)
                 },
+                startActionChosen = map[KEY_START_ACTION_CHOSEN]
+                    ?.toBooleanStrictOrNull() ?: false,
                 sleepTimerMinutes = map[KEY_SLEEP_MINUTES]?.toIntOrNull()
                     ?.coerceIn(0, 24 * 60) ?: defaults.sleepTimerMinutes,
                 librarySort = enumOrDefault(map[KEY_LIBRARY_SORT], defaults.librarySort),
@@ -715,6 +752,7 @@ data class NavoraSettings(
                 libraryTabSorts = decodeTabSorts(map[KEY_LIBRARY_TAB_SORTS]),
                 libraryFilter = decodeTrackFilter(map[KEY_LIBRARY_FILTER]),
                 libraryLayout = enumOrDefault(map[KEY_LIBRARY_LAYOUT], defaults.libraryLayout),
+                libraryTabLayouts = decodeTabLayouts(map[KEY_LIBRARY_TAB_LAYOUTS]),
                 libraryGridColumns = (map[KEY_LIBRARY_GRID_COLUMNS]?.toIntOrNull()
                     ?: defaults.libraryGridColumns).coerceIn(2, 6),
                 pinnedFolders = map[KEY_PINNED_FOLDERS]
@@ -970,6 +1008,28 @@ data class NavoraSettings(
             .joinToString(";") { (tab, value) ->
                 "$tab=${value.first.name},${if (value.second) 1 else 0}"
             }
+
+        /** "SONGS=CARDS;ALBUMS=ROWS" — tab name, layout name. */
+        internal fun encodeTabLayouts(
+            layouts: Map<String, LibraryLayout>,
+        ): String = layouts.entries
+            .filter { it.key.matches(Regex("[A-Z_]{1,32}")) }
+            .take(16)
+            .joinToString(";") { (tab, layout) -> "$tab=${layout.name}" }
+
+        internal fun decodeTabLayouts(
+            raw: String?,
+        ): Map<String, LibraryLayout> {
+            if (raw.isNullOrBlank() || raw.length > 4_096) return emptyMap()
+            return raw.split(";").take(16).mapNotNull { entry ->
+                val tab = entry.substringBefore('=', "")
+                if (!tab.matches(Regex("[A-Z_]{1,32}"))) return@mapNotNull null
+                val layout = LibraryLayout.entries.firstOrNull {
+                    it.name == entry.substringAfter('=', "")
+                } ?: return@mapNotNull null
+                tab to layout
+            }.toMap()
+        }
 
         internal fun decodeTabSorts(
             raw: String?,

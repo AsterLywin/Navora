@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,6 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,6 +60,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -85,6 +91,7 @@ import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.NavoraIdentity
 
 // ---------------------------------------------------------------------------
 // Settings tree model (W5): pages hold groups (subsection headers) of leaves.
@@ -855,6 +862,9 @@ fun SettingsScreen(
                             settings.copy(
                                 startAction = it,
                                 resumeOnStart = it == StartAction.RESUME,
+                                // Explicit pick: survives the one-time
+                                // unmarked-map migration to PAUSE.
+                                startActionChosen = true,
                             ),
                         )
                     },
@@ -1879,8 +1889,12 @@ fun SettingsScreen(
                 RowTexts(leaf.titleText, leaf.summaryText, Modifier.weight(1f))
             }
             is CustomLeaf -> Column(rowModifier) {
-                RowTexts(leaf.titleText, leaf.summaryText)
-                Spacer(Modifier.size(12.dp))
+                // About hero carries name + version; the generic leaf
+                // header above it duplicated «درباره» / version.
+                if (leaf.id != "about") {
+                    RowTexts(leaf.titleText, leaf.summaryText)
+                    Spacer(Modifier.size(12.dp))
+                }
                 when (leaf.id) {
                     "accent" -> FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2045,33 +2059,7 @@ fun SettingsScreen(
                         onDownloadUpdate = onDownloadUpdate,
                         onInstallUpdate = onInstallUpdate,
                     )
-                    "about" -> Column {
-                        MaskEmblem(Modifier.size(72.dp))
-                        Spacer(Modifier.size(12.dp))
-                        Text(
-                            text = stringResource(
-                                R.string.settings_about_version, versionName,
-                            ),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_about_license),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_about_credits),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        Text(
-                            text = stringResource(R.string.settings_about_formats),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    "about" -> AboutBlock(versionName)
                 }
             }
         }
@@ -2922,4 +2910,178 @@ private fun GestureAction.labelRes(): Int = when (this) {
     GestureAction.STOP -> R.string.gesture_action_stop
     GestureAction.VOLUME -> R.string.gesture_action_volume
     GestureAction.TEMPO -> R.string.gesture_action_tempo
+}
+
+/**
+ * About page: emblem hero (deep black, silver, one red accent),
+ * version chip, then license / credits / formats sections. Format
+ * honesty is kept verbatim in spirit: playable formats are chips,
+ * native-decoder formats are declared-not-played, ALAC is
+ * device-codec-only. No duplicated «درباره» / version header.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AboutBlock(versionName: String) {
+    Column(Modifier.fillMaxWidth()) {
+        // Hero
+        Column(
+            Modifier.fillMaxWidth()
+                .background(NavoraIdentity.Background)
+                .border(1.dp, NavoraIdentity.Border)
+                .padding(vertical = 28.dp, horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            MaskEmblem(Modifier.size(104.dp))
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Navora",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = NavoraIdentity.TextPrimary,
+            )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                Modifier.border(1.dp, NavoraIdentity.LiveRed)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.settings_about_version, versionName,
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Monospace,
+                    color = NavoraIdentity.Silver,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = stringResource(R.string.settings_about_tagline),
+                style = MaterialTheme.typography.bodyMedium,
+                color = NavoraIdentity.TextSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        AboutSection(
+            icon = Icons.Filled.Info,
+            title = stringResource(R.string.settings_about_license_title),
+            body = stringResource(R.string.settings_about_license),
+        )
+        AboutSection(
+            icon = Icons.Filled.LibraryMusic,
+            title = stringResource(R.string.settings_about_credits_title),
+            body = stringResource(R.string.settings_about_credits),
+        )
+        // Formats
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Filled.MusicNote,
+                contentDescription = null,
+                tint = NavoraIdentity.LiveRed,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(
+                text = stringResource(R.string.settings_about_formats_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.settings_about_formats_playable),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("MP3", "M4A/AAC", "OGG/Opus", "FLAC", "WAV").forEach {
+                AboutFormatChip(it, playable = true)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("APE", "DSD", "WavPack", "TTA", "MPC", "Tracker").forEach {
+                AboutFormatChip(it, playable = false)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.settings_about_formats_declared),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.settings_about_formats_alac),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun AboutSection(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = NavoraIdentity.LiveRed,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = body,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(20.dp))
+}
+
+@Composable
+private fun AboutFormatChip(name: String, playable: Boolean) {
+    Text(
+        text = name,
+        style = MaterialTheme.typography.labelLarge,
+        fontFamily = FontFamily.Monospace,
+        color = if (playable) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier
+            .background(
+                if (playable) {
+                    MaterialTheme.colorScheme.surfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+            )
+            .border(
+                1.dp,
+                if (playable) {
+                    MaterialTheme.colorScheme.outline
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    )
 }

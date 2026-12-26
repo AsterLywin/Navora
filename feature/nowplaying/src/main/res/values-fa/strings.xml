@@ -47,7 +47,7 @@
   <string name="nowplaying_tab_lyrics">متن آهنگ</string>
   <string name="nowplaying_ab_repeat">تکرار A-B</string>
   <string name="nowplaying_ab_set_a">A ثبت شد</string>
-  <string name="nowplaying_queue_position">%1$d / %2$d</string>
+  <string name="nowplaying_queue_position">%1$s/%2$s</string>
   <string name="nowplaying_speed">سرعت پخش</string>
   <string name="nowplaying_seek">جابه‌جایی در آهنگ</string>
   <string name="nowplaying_waveform_zoom_in">بزرگ‌نمایی موج‌نما</string>
@@ -158,4 +158,16 @@
   <string name="nowplaying_jump_error">زمانی مثل ۱:۳۰ وارد کنید.</string>
   <string name="nowplaying_jump_go">برو</string>
   <string name="nowplaying_jump_cancel">لغو</string>
+  <string name="nowplaying_open_menu">باز کردن منو</string>
+  <string name="nowplaying_lyrics_pill">LYRICS</string>
+  <string name="nowplaying_more">گزینه‌های بیشتر</string>
+  <string name="menu_player_file_info">اطلاعات فایل…</string>
+  <string name="menu_player_add_favorite">افزودن به مورد علاقه</string>
+  <string name="menu_player_remove_favorite">حذف از مورد علاقه</string>
+  <string name="menu_player_go_to_album">برو به آلبوم</string>
+  <string name="menu_player_go_to_playlist">برو به لیست پخش</string>
+  <string name="menu_player_share">اشتراک‌گذاری…</string>
+  <string name="menu_player_send_to_playlists">ارسال به چند لیست…</string>
+  <string name="menu_player_remove_from_playlist">حذف از لیست پخش</string>
+  <string name="menu_player_remove_from_device">حذف از دستگاه</string>
 </resources>

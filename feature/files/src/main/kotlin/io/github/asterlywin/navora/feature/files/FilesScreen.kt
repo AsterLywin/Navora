@@ -29,6 +29,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -46,7 +53,16 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material3.AlertDialog
@@ -60,12 +76,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,7 +100,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,6 +131,8 @@ import io.github.asterlywin.navora.core.model.NaturalText
 import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
+import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.ArtworkPlaceholder
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.DiscEmblem
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
@@ -1208,9 +1240,13 @@ internal fun formatSize(bytes: Long): String = when {
 }
 
 /**
- * File information with tag / lyrics / file tabs, AIMP-style. Only fields the
- * user actually changed are written; existing title/artist are never touched
- * unless the user edits them in this form.
+ * Track information page (AIMP layout): cover + stream facts, icon rows
+ * for the tags, file path at the bottom; the pencil switches the rows
+ * to outlined labeled fields and the save icon writes them through
+ * [TagEditor]. Only fields the user actually changed are written;
+ * existing title/artist are never touched unless edited here. The
+ * extra tag fields the old tabbed dialog had (composer, lyricist,
+ * disc, lyrics, cover actions) stay reachable in edit mode.
  */
 @Composable
 fun FileInfoDialog(
@@ -1229,20 +1265,30 @@ fun FileInfoDialog(
     val scope = rememberCoroutineScope()
     var tags by remember(track.uri) { mutableStateOf<AudioTags?>(null) }
     var loadFailed by remember(track.uri) { mutableStateOf(false) }
-    var tab by rememberSaveable { mutableStateOf(0) }
+    var editing by rememberSaveable(track.uri) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
-    var title by remember(track.uri) { mutableStateOf("") }
-    var artist by remember(track.uri) { mutableStateOf("") }
-    var album by remember(track.uri) { mutableStateOf("") }
-    var albumArtist by remember(track.uri) { mutableStateOf("") }
-    var genre by remember(track.uri) { mutableStateOf("") }
+    var title by remember(track.uri) { mutableStateOf(track.title) }
+    var artist by remember(track.uri) { mutableStateOf(track.artist) }
+    var album by remember(track.uri) { mutableStateOf(track.album) }
+    var albumArtist by remember(track.uri) { mutableStateOf(track.albumArtist) }
+    var genre by remember(track.uri) { mutableStateOf(track.genre.orEmpty()) }
     var composer by remember(track.uri) { mutableStateOf("") }
     var lyricist by remember(track.uri) { mutableStateOf("") }
-    var year by remember(track.uri) { mutableStateOf("") }
-    var trackNumber by remember(track.uri) { mutableStateOf("") }
-    var discNumber by remember(track.uri) { mutableStateOf("") }
+    var year by remember(track.uri) {
+        mutableStateOf(if (track.year > 0) track.year.toString() else "")
+    }
+    var trackNumber by remember(track.uri) {
+        mutableStateOf(
+            if (track.trackNumber > 0) track.trackNumber.toString() else "",
+        )
+    }
+    var discNumber by remember(track.uri) {
+        mutableStateOf(
+            if (track.discNumber > 0) track.discNumber.toString() else "",
+        )
+    }
     var lyrics by remember(track.uri) { mutableStateOf("") }
     var newArtwork by remember(track.uri) { mutableStateOf<ByteArray?>(null) }
     var newArtworkMime by remember(track.uri) { mutableStateOf<String?>(null) }
@@ -1359,6 +1405,7 @@ fun FileInfoDialog(
                     newArtwork = null
                     removeArtwork = false
                     message = savedText
+                    editing = false
                     onEdited(outcome.tags, artworkChanged)
                 }
                 is TagEditOutcome.Unsupported -> message = unsupportedText
@@ -1374,61 +1421,338 @@ fun FileInfoDialog(
         }
     }
 
-    AlertDialog(
+    val locale = LocalConfiguration.current.locales[0]
+    val fileName = track.fileName.ifBlank {
+        Uri.decode(track.uri).substringAfterLast('/')
+    }
+    val filePath = when {
+        track.folderPath.isNotBlank() && track.fileName.isNotBlank() ->
+            track.folderPath.trimEnd('/') + "/" + track.fileName
+        else -> Uri.decode(track.uri)
+    }
+    val formatName = track.fileName.substringAfterLast('.', "")
+        .takeIf { it.isNotBlank() }?.uppercase()
+        ?: tags?.format?.name?.substringBefore('_')
+        ?: track.mimeType?.substringAfter('/')?.uppercase().orEmpty()
+    val streamLine = listOfNotNull(
+        (tags?.sampleRateHz ?: 0).takeIf { it > 0 }?.let { hz ->
+            if (hz % 1000 == 0) "${hz / 1000} kHz"
+            else "%.1f kHz".format(java.util.Locale.US, hz / 1000.0)
+        },
+        (tags?.bitrateKbps ?: 0).takeIf { it > 0 }?.let { "$it kbps" },
+        when (tags?.channels ?: 0) {
+            1 -> stringResource(R.string.info_mono)
+            2 -> stringResource(R.string.info_stereo)
+            in 3..Int.MAX_VALUE -> stringResource(
+                R.string.info_channels_value, tags?.channels ?: 0,
+            )
+            else -> null
+        },
+        (tags?.bitDepth ?: 0).takeIf { it > 0 }?.let {
+            stringResource(R.string.file_bit_depth_value, it)
+        },
+    ).joinToString(", ")
+    val lastPlayedText = if (track.lastPlayedAtMs > 0) {
+        stringResource(
+            R.string.info_last_played,
+            java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.MEDIUM,
+                java.text.DateFormat.SHORT,
+                locale,
+            ).format(java.util.Date(track.lastPlayedAtMs)),
+        )
+    } else {
+        stringResource(R.string.info_never_played)
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.info_title)) },
-        text = {
-            Column {
-                TabRow(selectedTabIndex = tab) {
-                    Tab(
-                        selected = tab == 0,
-                        onClick = { tab = 0 },
-                        text = { Text(stringResource(R.string.info_tab_tags)) },
-                    )
-                    Tab(
-                        selected = tab == 1,
-                        onClick = { tab = 1 },
-                        text = { Text(stringResource(R.string.info_tab_lyrics)) },
-                    )
-                    Tab(
-                        selected = tab == 2,
-                        onClick = { tab = 2 },
-                        text = { Text(stringResource(R.string.info_tab_file)) },
-                    )
-                }
-                Spacer(Modifier.size(12.dp))
-                when {
-                    loadFailed -> Text(
-                        text = stringResource(R.string.info_read_failed),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    tags == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp))
-                        Spacer(Modifier.size(12.dp))
-                        Text(stringResource(R.string.info_loading))
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(
+                Modifier.fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                // Top bar, physical order like the reference: back at
+                // the left, title + file name, pencil/save at the right.
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides LayoutDirection.Ltr,
+                ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            Icons.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.files_back),
+                        )
                     }
-                    tab == 0 -> Column(
-                        Modifier
-                            // Fixed 420dp overflowed short landscape
-                            // screens (title+tabs+buttons on top).
-                            .heightIn(
-                                max = minOf(
-                                    420.dp,
-                                    (LocalConfiguration.current.screenHeightDp * 0.5f).dp,
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.info_track_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = fileName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (editing) {
+                        IconButton(
+                            onClick = { save() },
+                            enabled = tags?.editable == true && !saving,
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(Modifier.size(22.dp))
+                            } else {
+                                Icon(
+                                    Icons.Filled.Save,
+                                    contentDescription = stringResource(
+                                        R.string.info_save,
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { editing = true },
+                            enabled = tags?.editable == true,
+                        ) {
+                            Icon(
+                                Icons.Filled.Edit,
+                                contentDescription = stringResource(
+                                    R.string.info_edit,
                                 ),
+                                tint = if (tags?.editable == true) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                        .copy(alpha = 0.4f)
+                                },
                             )
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (track.cueStartMs > 0 || track.cueEndMs > 0) {
+                        }
+                    }
+                }
+                }
+                Column(
+                    Modifier.weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                ) {
+                    // Cover + facts.
+                    Row(Modifier.fillMaxWidth()) {
+                        val coverBytes = newArtwork
+                            ?: if (removeArtwork) null else tags?.artwork
+                        val coverBitmap = remember(coverBytes) {
+                            coverBytes?.let {
+                                runCatching {
+                                    BitmapFactory.decodeByteArray(it, 0, it.size)
+                                }.getOrNull()
+                            }
+                        }
+                        if (coverBitmap != null) {
+                            Image(
+                                bitmap = coverBitmap.asImageBitmap(),
+                                contentDescription = stringResource(R.string.tag_cover),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.38f)
+                                    .aspectRatio(1f)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline,
+                                    ),
+                            )
+                        } else {
+                            Artwork(
+                                artworkUri = if (removeArtwork) {
+                                    null
+                                } else {
+                                    track.artworkUri
+                                },
+                                contentDescription = stringResource(R.string.tag_cover),
+                                modifier = Modifier
+                                    .fillMaxWidth(0.38f)
+                                    .aspectRatio(1f),
+                                placeholder = ArtworkPlaceholder.MaskDisc,
+                                requestSizePx = 512,
+                            )
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.tag_cue_note),
-                                style = MaterialTheme.typography.bodySmall,
+                                text = formatPreciseDuration(
+                                    track.durationMs.takeIf { it > 0 }
+                                        ?: tags?.durationMs ?: 0L,
+                                ),
+                                fontSize = 24.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (streamLine.isNotBlank()) {
+                                Text(
+                                    text = streamLine,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                            if (track.sizeBytes > 0) {
+                                Text(
+                                    text = formatSize(track.sizeBytes),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                            if (formatName.isNotBlank()) {
+                                Text(
+                                    text = formatName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.info_play_count,
+                                    java.text.NumberFormat
+                                        .getInstance(locale)
+                                        .format(track.playCount),
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = lastPlayedText,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    if (loadFailed) {
+                        Text(
+                            text = stringResource(R.string.info_read_failed),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    } else if (tags == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(stringResource(R.string.info_loading))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    if (track.cueStartMs > 0 || track.cueEndMs > 0) {
+                        Text(
+                            text = stringResource(R.string.tag_cue_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    // Icon rows (view) / outlined labeled fields (edit),
+                    // physical LTR like the reference: icon at the left.
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides LayoutDirection.Ltr,
+                    ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(
+                            if (editing) 14.dp else 4.dp,
+                        ),
+                    ) {
+                        TrackInfoField(
+                            icon = Icons.Filled.TextFields,
+                            labelRes = R.string.tag_title,
+                            value = title,
+                            editing = editing,
+                        ) { title = it }
+                        TrackInfoField(
+                            icon = Icons.Filled.Person,
+                            labelRes = R.string.tag_artist,
+                            value = artist,
+                            editing = editing,
+                        ) { artist = it }
+                        TrackInfoField(
+                            icon = Icons.Filled.Album,
+                            labelRes = R.string.tag_album,
+                            value = album,
+                            editing = editing,
+                        ) { album = it }
+                        TrackInfoField(
+                            icon = Icons.Filled.People,
+                            labelRes = R.string.tag_album_artist,
+                            value = albumArtist,
+                            editing = editing,
+                        ) { albumArtist = it }
+                        TrackInfoField(
+                            icon = Icons.Filled.MusicNote,
+                            labelRes = R.string.tag_genre,
+                            value = genre,
+                            editing = editing,
+                        ) { genre = it }
+                        TrackInfoField(
+                            icon = Icons.Filled.CalendarMonth,
+                            labelRes = R.string.tag_year,
+                            value = year,
+                            editing = editing,
+                            numeric = true,
+                        ) { year = it }
+                        TrackInfoField(
+                            icon = Icons.Filled.Tag,
+                            labelRes = R.string.tag_track,
+                            value = trackNumber,
+                            editing = editing,
+                            numeric = true,
+                        ) { trackNumber = it }
+                        // Extra fields from the old tabbed dialog stay
+                        // reachable: shown in edit mode, and in view
+                        // mode whenever they carry a value.
+                        if (editing || composer.isNotBlank()) {
+                            TrackInfoField(
+                                icon = Icons.Filled.Person,
+                                labelRes = R.string.tag_composer,
+                                value = composer,
+                                editing = editing,
+                            ) { composer = it }
+                        }
+                        if (editing || lyricist.isNotBlank()) {
+                            TrackInfoField(
+                                icon = Icons.Filled.TextFields,
+                                labelRes = R.string.tag_lyricist,
+                                value = lyricist,
+                                editing = editing,
+                            ) { lyricist = it }
+                        }
+                        if (editing || discNumber.isNotBlank()) {
+                            TrackInfoField(
+                                icon = Icons.Filled.Album,
+                                labelRes = R.string.tag_disc,
+                                value = discNumber,
+                                editing = editing,
+                                numeric = true,
+                            ) { discNumber = it }
+                        }
+                    }
+                    }
+                    if (editing) {
+                        Spacer(Modifier.height(16.dp))
                         CoverEditor(
-                            artwork = newArtwork ?: if (removeArtwork) null else tags?.artwork,
+                            artwork = newArtwork
+                                ?: if (removeArtwork) null else tags?.artwork,
                             artworkMimeType = newArtworkMime
                                 ?: tags?.artworkMimeType,
                             onChange = { coverLauncher.launch("image/*") },
@@ -1439,148 +1763,156 @@ fun FileInfoDialog(
                             onMessage = { message = it },
                             onSetGroupArtwork = onSetGroupArtwork,
                         )
-                        TagField(R.string.tag_title, title) { title = it }
-                        TagField(R.string.tag_artist, artist) { artist = it }
-                        TagField(R.string.tag_album, album) { album = it }
-                        TagField(R.string.tag_album_artist, albumArtist) { albumArtist = it }
-                        TagField(R.string.tag_genre, genre) { genre = it }
-                        TagField(R.string.tag_composer, composer) { composer = it }
-                        TagField(R.string.tag_lyricist, lyricist) { lyricist = it }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.weight(1f)) {
-                                TagField(R.string.tag_year, year) { year = it }
-                            }
-                            Box(Modifier.weight(1f)) {
-                                TagField(R.string.tag_track, trackNumber) { trackNumber = it }
-                            }
-                            Box(Modifier.weight(1f)) {
-                                TagField(R.string.tag_disc, discNumber) { discNumber = it }
-                            }
-                        }
-                    }
-                    tab == 1 -> OutlinedTextField(
-                        value = lyrics,
-                        onValueChange = { lyrics = it },
-                        label = { Text(stringResource(R.string.tag_lyrics_hint)) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(
-                                min = minOf(
-                                    240.dp,
-                                    (LocalConfiguration.current.screenHeightDp * 0.35f).dp,
-                                ),
-                                max = minOf(
-                                    420.dp,
-                                    (LocalConfiguration.current.screenHeightDp * 0.5f).dp,
-                                ),
-                            ),
-                    )
-                    else -> Column(
-                        Modifier
-                            .heightIn(
-                                max = minOf(
-                                    420.dp,
-                                    (LocalConfiguration.current.screenHeightDp * 0.5f).dp,
-                                ),
-                            )
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        InfoRow(R.string.file_name, track.title)
-                        InfoRow(R.string.file_path, Uri.decode(track.uri))
-                        if (track.sizeBytes > 0) {
-                            InfoRow(R.string.file_size, formatSize(track.sizeBytes))
-                        }
-                        InfoRow(
-                            R.string.file_format,
-                            tags?.format?.name ?: track.mimeType ?: "",
-                        )
-                        if (track.durationMs > 0) {
-                            InfoRow(R.string.file_duration, formatDuration(track.durationMs))
-                        }
-                        if ((tags?.bitrateKbps ?: 0) > 0) {
-                            InfoRow(
-                                R.string.file_bitrate,
-                                stringResource(
-                                    R.string.file_bitrate_value,
-                                    tags?.bitrateKbps ?: 0,
-                                ),
-                            )
-                        }
-                        if ((tags?.sampleRateHz ?: 0) > 0) {
-                            InfoRow(
-                                R.string.file_sample_rate,
-                                stringResource(
-                                    R.string.file_sample_rate_value,
-                                    tags?.sampleRateHz ?: 0,
-                                ),
-                            )
-                        }
-                        if ((tags?.bitDepth ?: 0) > 0) {
-                            InfoRow(
-                                R.string.file_bit_depth,
-                                stringResource(
-                                    R.string.file_bit_depth_value,
-                                    tags?.bitDepth ?: 0,
-                                ),
-                            )
-                        }
-                        if ((tags?.channels ?: 0) > 0) {
-                            InfoRow(
-                                R.string.file_channels,
-                                (tags?.channels ?: 0).toString(),
-                            )
-                        }
-                        InfoRow(
-                            R.string.file_editable,
-                            stringResource(
-                                if (tags?.editable == true) {
-                                    R.string.file_editable_yes
-                                } else {
-                                    R.string.file_editable_no
-                                },
-                            ),
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = lyrics,
+                            onValueChange = { lyrics = it },
+                            label = {
+                                Text(stringResource(R.string.tag_lyrics_hint))
+                            },
+                            shape = RectangleShape,
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(min = 160.dp, max = 320.dp),
                         )
                     }
+                    if (tags != null && tags?.editable != true) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = stringResource(R.string.info_not_editable),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    message?.let {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.height(24.dp))
                 }
-                if (tags != null && tags?.editable != true) {
-                    Spacer(Modifier.size(12.dp))
-                    Text(
-                        text = stringResource(R.string.info_not_editable),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                message?.let {
-                    Spacer(Modifier.size(12.dp))
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
+                // File path pinned at the bottom, like the reference.
+                Text(
+                    text = filePath,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
-        },
-        confirmButton = {
-            // Disabled upfront for formats whose tags cannot be written
-            // safely (audit 11), not only after a failed attempt.
-            Button(
-                onClick = { save() },
-                enabled = tags?.editable == true && !saving,
-            ) {
-                if (saving) {
-                    CircularProgressIndicator(Modifier.size(16.dp))
-                    Spacer(Modifier.size(8.dp))
-                }
-                Text(stringResource(R.string.info_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.info_close))
-            }
-        },
-    )
+        }
+    }
+}
+
+/** `3:20.515` — the reference's precise duration on the info page. */
+internal fun formatPreciseDuration(durationMs: Long): String {
+    val safe = durationMs.coerceAtLeast(0L)
+    val millis = safe % 1000L
+    val totalSeconds = safe / 1000L
+    val seconds = totalSeconds % 60L
+    val minutes = (totalSeconds / 60L) % 60L
+    val hours = totalSeconds / 3600L
+    return if (hours > 0L) {
+        "%d:%02d:%02d.%03d".format(hours, minutes, seconds, millis)
+    } else {
+        "%d:%02d.%03d".format(minutes, seconds, millis)
+    }
+}
+
+/**
+ * One tag row on the info page: icon + value in view mode; an outlined
+ * field with the label cut into its top edge (label side follows the
+ * app direction, icon stays at the physical left) in edit mode.
+ */
+@Composable
+private fun TrackInfoField(
+    icon: ImageVector,
+    labelRes: Int,
+    value: String,
+    editing: Boolean,
+    numeric: Boolean = false,
+    onChange: (String) -> Unit,
+) {
+    val label = stringResource(labelRes)
+    if (!editing) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(26.dp),
+            )
+            Spacer(Modifier.width(16.dp))
+            Text(
+                text = value.ifBlank { stringResource(R.string.info_empty) },
+                fontSize = 17.sp,
+                color = if (value.isBlank()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
+    // The rows are composed LTR (icon left); the label side is the
+    // app locale's: end (right) for fa, start (left) otherwise.
+    val labelAtEnd = LocalConfiguration.current.locales[0]?.language == "fa"
+    Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline)
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(26.dp),
+            )
+            Spacer(Modifier.width(14.dp))
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 17.sp,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (numeric) {
+                        KeyboardType.Number
+                    } else {
+                        KeyboardType.Text
+                    },
+                ),
+                modifier = Modifier.weight(1f).semantics {
+                    contentDescription = label
+                },
+            )
+        }
+        Text(
+            text = "$label:",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .align(
+                    if (labelAtEnd) Alignment.TopEnd else Alignment.TopStart,
+                )
+                .padding(horizontal = 12.dp)
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 4.dp),
+        )
+    }
 }
 
 @Composable
@@ -1754,32 +2086,6 @@ private fun CoverEditor(
                 Text(stringResource(R.string.tag_reset_group_covers))
             }
         }
-    }
-}
-
-@Composable
-private fun TagField(labelRes: Int, value: String, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(stringResource(labelRes)) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-@Composable
-private fun InfoRow(labelRes: Int, value: String) {
-    Column {
-        Text(
-            text = stringResource(labelRes),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-        )
     }
 }
 

@@ -151,4 +151,13 @@
   <string name="network_discover_hosts">Find SMB servers</string>
   <string name="network_discover_none">No SMB servers found on this network.</string>
   <string name="radio_hls_detected">HLS stream detected.</string>
+  <string name="info_track_title">Track information</string>
+  <string name="info_edit">Edit tags</string>
+  <string name="info_empty">(empty)</string>
+  <string name="info_play_count">%1$s plays</string>
+  <string name="info_never_played">Never played</string>
+  <string name="info_last_played">Last played %1$s</string>
+  <string name="info_stereo">Stereo</string>
+  <string name="info_mono">Mono</string>
+  <string name="info_channels_value">%1$d channels</string>
 </resources>

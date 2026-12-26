@@ -29,13 +29,13 @@
   <string name="info_permission_lost">دسترسی به این فایل از دست رفته. چیزی تغییر نکرد.</string>
   <string name="info_save_failed">ذخیره ناموفق بود؛ فایل اصلی برگردانده شد.</string>
   <string name="tag_title">عنوان</string>
-  <string name="tag_artist">خواننده</string>
+  <string name="tag_artist">آهنگساز</string>
   <string name="tag_album">آلبوم</string>
-  <string name="tag_album_artist">خواننده آلبوم</string>
+  <string name="tag_album_artist">آهنگساز آلبوم</string>
   <string name="tag_genre">ژانر</string>
-  <string name="tag_composer">آهنگساز</string>
-  <string name="tag_year">سال</string>
-  <string name="tag_track">شماره ترک</string>
+  <string name="tag_composer">سازندهٔ قطعه</string>
+  <string name="tag_year">سال ساخت</string>
+  <string name="tag_track">شماره آهنگ</string>
   <string name="tag_disc">شماره دیسک</string>
   <string name="tag_lyrics_hint">متن آهنگ (ساده یا LRC با زمان)</string>
   <string name="tag_cover">کاور</string>
@@ -151,4 +151,13 @@
   <string name="network_discover_hosts">پیدا کردن سرورهای SMB</string>
   <string name="network_discover_none">سرور SMBای در این شبکه پیدا نشد.</string>
   <string name="radio_hls_detected">استریم HLS تشخیص داده شد.</string>
+  <string name="info_track_title">اطلاعات درباره آهنگ</string>
+  <string name="info_edit">ویرایش تگ‌ها</string>
+  <string name="info_empty">(خالی)</string>
+  <string name="info_play_count">%1$s بار پخش</string>
+  <string name="info_never_played">هرگز پخش نشده</string>
+  <string name="info_last_played">آخرین پخش %1$s</string>
+  <string name="info_stereo">استریو</string>
+  <string name="info_mono">مونو</string>
+  <string name="info_channels_value">%1$d کانال</string>
 </resources>

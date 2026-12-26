@@ -14,8 +14,10 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -25,6 +27,7 @@ import io.github.asterlywin.navora.core.lyrics.LyricLine
 import io.github.asterlywin.navora.core.lyrics.LyricsDocument
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsResult
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.ui.TrackActionCallbacks
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.feature.nowplaying.NowPlayingScreen
@@ -46,7 +49,7 @@ import org.robolectric.annotation.GraphicsMode
 private val fixTracks = listOf(
     Track(
         id = 1, title = "Daramet", artist = "Themoons", album = "Single",
-        durationMs = 212_000, uri = "content://media/1", rating = 0,
+        durationMs = 212_000, uri = "content://media/1", rating = 4, isFavorite = true,
     ),
     Track(
         id = 2, title = "Second", artist = "Artist", album = "Album",
@@ -122,6 +125,7 @@ private fun FixNowPlaying(
     controller: FixFakeController,
     lyrics: LyricsDocument,
     rtl: Boolean = false,
+    recorded: MutableList<String> = mutableListOf(),
 ) {
     NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
         Surface(color = MaterialTheme.colorScheme.background) {
@@ -131,8 +135,29 @@ private fun FixNowPlaying(
             ) {
                 NowPlayingScreen(
                     controller = controller,
-                    onToggleFavorite = {},
-                    onOpenEqualizer = {},
+                    onToggleFavorite = { recorded += "favorite:${it.id}" },
+                    onOpenEqualizer = { recorded += "eq" },
+                    onOpenDrawer = { recorded += "drawer" },
+                    onGoToAlbum = { recorded += "album:${it.album}" },
+                    onGoToPlaylist = { recorded += "playlist" },
+                    trackActions = TrackActionCallbacks(
+                        onFileInfo = { recorded += "info:${it.id}" },
+                        onAddBookmark = { recorded += "bookmark" },
+                        onShare = { recorded += "share:${it.size}" },
+                        onCopyTo = { recorded += "copy" },
+                        onMoveTo = { recorded += "move" },
+                        onSetRingtone = { recorded += "ringtone" },
+                        onRemoveFromDevice = {
+                            recorded += "delete:${it.size}"
+                        },
+                        onSendToPlaylists = {
+                            recorded += "send:${it.size}"
+                        },
+                        onOpenQueue = { recorded += "queue" },
+                        onSetRating = { _, stars ->
+                            recorded += "rating:$stars"
+                        },
+                    ),
                     lyricsLoader = { lyrics },
                     onlineLyricsFetcher = {
                         OnlineLyricsResult.Failed(
@@ -140,7 +165,7 @@ private fun FixNowPlaying(
                                 .OnlineLyricsError.NOT_FOUND,
                         )
                     },
-                    onOpenFileInfo = {},
+                    onOpenFileInfo = { recorded += "info:${it.id}" },
                 )
             }
         }
@@ -244,6 +269,101 @@ class NowPlayingFixTest {
     }
 
     @Test
+    fun `aimp layout top bar pill title block and no rating stars`() {
+        val controller = FixFakeController()
+        val recorded = mutableListOf<String>()
+        compose.setContent {
+            FixNowPlaying(controller, syncedLyrics, recorded = recorded)
+        }
+        compose.waitForIdle()
+        // Top bar: hamburger / favorite / EQ / sleep timer.
+        compose.onNodeWithContentDescription("Open menu").performClick()
+        compose.onNodeWithContentDescription("Favorite").assertExists()
+        compose.onNodeWithContentDescription("Equalizer").performClick()
+        compose.onNodeWithContentDescription("Sleep timer").assertExists()
+        assertTrue(recorded.containsAll(listOf("drawer", "eq")))
+        // LYRICS pill + centered title/artist/album + bookmark/overflow.
+        compose.onNodeWithText("LYRICS").assertExists()
+        compose.onNodeWithText("Daramet").assertExists()
+        compose.onNodeWithText("Themoons").assertExists()
+        compose.onNodeWithText("Single").assertExists()
+        compose.onNodeWithContentDescription("Add bookmark here")
+            .assertExists()
+        compose.onNodeWithContentDescription("More options").assertExists()
+        // Waveform + transport + second row.
+        compose.onNodeWithContentDescription("Seek").assertExists()
+        compose.onNodeWithContentDescription("Shuffle").assertExists()
+        compose.onNodeWithContentDescription("Previous").assertExists()
+        compose.onNodeWithContentDescription("Pause").assertExists()
+        compose.onNodeWithContentDescription("Next").assertExists()
+        compose.onNodeWithContentDescription("Repeat").assertExists()
+        compose.onNodeWithText("1/2").assertExists()
+        compose.onNodeWithText("A-B").assertExists()
+        // Rating stars are gone from the player even for a rated
+        // track (rating lives in the long-press menu / media session).
+        assertEquals(
+            0,
+            compose.onAllNodes(hasStateDescription("4 of 5 stars"))
+                .fetchSemanticsNodes().size,
+        )
+        assertEquals(
+            0,
+            compose.onAllNodes(hasStateDescription("Not rated"))
+                .fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun `overflow menu items are all wired`() {
+        val controller = FixFakeController()
+        val recorded = mutableListOf<String>()
+        compose.setContent {
+            FixNowPlaying(controller, syncedLyrics, recorded = recorded)
+        }
+        compose.waitForIdle()
+        fun openMenu() {
+            compose.onNodeWithContentDescription("More options")
+                .performClick()
+            compose.waitForIdle()
+        }
+        openMenu()
+        listOf(
+            "File info…", "Remove from favorites", "Go to album",
+            "Go to playlist", "Share…", "Send to playlists…",
+            "Remove from playlist", "Remove from device",
+        ).forEach { compose.onNodeWithText(it).assertExists() }
+        compose.onNodeWithText("File info…").performClick()
+        compose.waitForIdle()
+        openMenu()
+        compose.onNodeWithText("Go to album").performClick()
+        compose.waitForIdle()
+        openMenu()
+        compose.onNodeWithText("Go to playlist").performClick()
+        compose.waitForIdle()
+        openMenu()
+        compose.onNodeWithText("Share…").performClick()
+        compose.waitForIdle()
+        openMenu()
+        compose.onNodeWithText("Send to playlists…").performClick()
+        compose.waitForIdle()
+        openMenu()
+        compose.onNodeWithText("Remove from device").performClick()
+        compose.waitForIdle()
+        openMenu()
+        compose.onNodeWithText("Remove from playlist").performClick()
+        compose.waitForIdle()
+        assertTrue(
+            "recorded=$recorded controller=${controller.recorded}",
+            recorded.containsAll(
+                listOf(
+                    "info:1", "album:Single", "playlist", "share:1",
+                    "send:1", "delete:1",
+                ),
+            ) && controller.recorded.contains("remove:0"),
+        )
+    }
+
+    @Test
     fun `render now playing fix preview`() {
         compose.setContent {
             NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
@@ -267,7 +387,7 @@ class NowPlayingFixTest {
         tabs[tabs.fetchSemanticsNodes().size - 1].performClick()
         compose.waitForIdle()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
-        val out = previewFile("navora-nowplaying-fix-preview.png")
+        val out = previewFile("navora-player-preview.png")
         out.parentFile?.mkdirs()
         FileOutputStream(out).use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)

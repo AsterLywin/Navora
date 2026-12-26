@@ -117,6 +117,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -2040,8 +2041,47 @@ private fun NavoraApp(
                                     it.copy(libraryFilter = filter)
                                 }
                             },
+                            initialTabLayouts = settings.libraryTabLayouts,
+                            onTabLayoutChanged = { tabName, layout, columns ->
+                                container.settingsStore.update {
+                                    it.copy(
+                                        libraryTabLayouts =
+                                            it.libraryTabLayouts +
+                                                (tabName to layout),
+                                        libraryLayout = layout,
+                                        libraryGridColumns = columns,
+                                    )
+                                }
+                            },
                         ),
                     )
+                    // Cold start: viewModel() cached the instance seeded
+                    // from default settings (DataStore had not loaded on
+                    // first composition), so persisted sort/filter/
+                    // layout/grouping never reached the library — the
+                    // «تنظیمات حفظ نمیشن» / dead card-view root cause.
+                    // Reconcile once loading lands; in-session choices
+                    // made meanwhile win (VM dirty flags).
+                    val settingsLoaded by container.settingsStore.loaded
+                        .collectAsStateWithLifecycle()
+                    val latestSettings by rememberUpdatedState(settings)
+                    LaunchedEffect(settingsLoaded) {
+                        if (settingsLoaded) {
+                            val loaded = latestSettings
+                            viewModel.applyPersistedLibrarySettings(
+                                sort = loaded.librarySort,
+                                ascending = loaded.librarySortAscending,
+                                tabSortsValue = loaded.libraryTabSorts,
+                                filterValue = loaded.libraryFilter,
+                                layoutValue = loaded.libraryLayout,
+                                tabLayoutsValue = loaded.libraryTabLayouts,
+                                gridColumnsValue = loaded.libraryGridColumns,
+                                pinnedFoldersValue = loaded.pinnedFolders,
+                                groupingOffTabsValue =
+                                    loaded.libraryGroupingOffTabs,
+                            )
+                        }
+                    }
                     LibraryScreen(
                         viewModel = viewModel,
                         controller = container.controller,
@@ -2394,24 +2434,7 @@ private fun NavoraApp(
             }
             if (nowPlayingOpen) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Column(Modifier.fillMaxSize()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = { nowPlayingOpen = false }) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = stringResource(R.string.nav_now_playing),
-                                )
-                            }
-                            Text(
-                                text = stringResource(R.string.nav_now_playing),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                            )
-                        }
-                        Box(Modifier.weight(1f).fillMaxSize()) {
+                    Box(Modifier.fillMaxSize()) {
                     NowPlayingScreen(
                     controller = container.controller,
                     onToggleFavorite = { track ->
@@ -2461,8 +2484,10 @@ private fun NavoraApp(
                     onDspSettingsChange = { dsp ->
                         container.settingsStore.update { it.withDsp(dsp) }
                     },
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onGoToAlbum = { track -> goToCallbacks.onGoToAlbum(track) },
+                    onGoToPlaylist = { openManager("QUEUE") },
                     )
-                        }
                     }
                 }
             }

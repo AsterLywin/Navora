@@ -15,6 +15,7 @@ class SettingsBatchATest {
     fun `new fields round trip through the flat map`() {
         val settings = NavoraSettings(
             startAction = StartAction.SHUFFLE,
+            startActionChosen = true,
             manualCrossfadeEnabled = true,
             manualCrossfadeMs = 4_500L,
             pauseBetweenTracksMs = 2_500,
@@ -29,31 +30,56 @@ class SettingsBatchATest {
     }
 
     @Test
-    fun `start action migrates from the legacy resume toggle`() {
+    fun `unmarked start action migrates to paused, explicit pick sticks`() {
+        // 0.5.0 autoplay regression: maps written before the chosen
+        // marker carry the old RESUME default, which is not consent.
+        // Every unmarked shape restores paused.
         assertEquals(
-            StartAction.RESUME,
+            StartAction.PAUSE,
             NavoraSettings.fromMap(mapOf("resume_on_start" to "true")).startAction,
         )
         assertEquals(
             StartAction.PAUSE,
-            NavoraSettings.fromMap(mapOf("resume_on_start" to "false")).startAction,
+            NavoraSettings.fromMap(mapOf("start_action" to "RESUME")).startAction,
         )
-        // No keys at all: defaults keep the old resume behaviour.
         assertEquals(
-            StartAction.RESUME,
+            StartAction.PAUSE,
             NavoraSettings.fromMap(emptyMap()).startAction,
         )
-        // An explicit start action wins over the legacy key.
+        assertFalse(NavoraSettings.fromMap(emptyMap()).resumeOnStart)
+        assertFalse(NavoraSettings().resumeOnStart)
+        assertEquals(StartAction.PAUSE, NavoraSettings().startAction)
+        // An explicit pick (marker set by the settings picker) sticks,
+        // including a deliberate RESUME/PLAY.
+        assertEquals(
+            StartAction.RESUME,
+            NavoraSettings.fromMap(
+                mapOf(
+                    "resume_on_start" to "true",
+                    "start_action" to "RESUME",
+                    "start_action_chosen" to "true",
+                ),
+            ).startAction,
+        )
         assertEquals(
             StartAction.PLAY,
             NavoraSettings.fromMap(
-                mapOf("resume_on_start" to "false", "start_action" to "PLAY"),
+                mapOf(
+                    "resume_on_start" to "false",
+                    "start_action" to "PLAY",
+                    "start_action_chosen" to "true",
+                ),
             ).startAction,
         )
-        // Broken values fall back, never crash.
+        // Broken values fall back to paused, never crash, never play.
         assertEquals(
-            StartAction.RESUME,
-            NavoraSettings.fromMap(mapOf("start_action" to "bogus")).startAction,
+            StartAction.PAUSE,
+            NavoraSettings.fromMap(
+                mapOf(
+                    "start_action" to "bogus",
+                    "start_action_chosen" to "true",
+                ),
+            ).startAction,
         )
     }
 

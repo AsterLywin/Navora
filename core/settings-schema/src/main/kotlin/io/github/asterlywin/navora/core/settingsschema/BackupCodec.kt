@@ -246,6 +246,8 @@ object BackupCodec {
                     append(",\"textColorArgb\":").append(config.textColorArgb)
                     append(",\"accentColorArgb\":")
                         .append(config.accentColorArgb)
+                    append(",\"emptyCover\":").append(config.emptyCover)
+                    append(",\"autoColor\":").append(config.autoColor)
                     append('}')
                 }
                 append(']')
@@ -444,6 +446,8 @@ object BackupCodec {
                             textColorArgb = obj.optionalArgb("textColorArgb"),
                             accentColorArgb =
                                 obj.optionalArgb("accentColorArgb"),
+                            emptyCover = obj.optionalBool("emptyCover"),
+                            autoColor = obj.optionalBool("autoColor"),
                         )
                     },
                 ),

@@ -93,7 +93,15 @@ class LibraryViewModel(
     private val onFilterChanged: (TrackFilter) -> Unit = {},
     initialGroupingTabs: Set<String> = emptySet(),
     private val onGroupingChanged: (Set<String>) -> Unit = {},
+    initialTabLayouts: Map<String, LibraryLayout> = emptyMap(),
+    private val onTabLayoutChanged: (String, LibraryLayout, Int) -> Unit =
+        { _, _, _ -> },
 ) : ViewModel() {
+
+    /** Legacy global layout: fallback for tabs with no per-tab entry.
+     *  A flow, not a val: the cold-start reconcile replaces the
+     *  default seed with the persisted value and the UI must repaint. */
+    private val fallbackLayout = MutableStateFlow(initialLayout)
 
     private val tab = MutableStateFlow(LibraryTab.SONGS)
     private val query = MutableStateFlow("")
@@ -115,7 +123,82 @@ class LibraryViewModel(
         tabSorts.value[tabValue.name]
             ?: DEFAULT_TAB_SORTS.getValue(tabValue.name)
     private val subView = MutableStateFlow(TrackSubView.ALL)
-    private val layout = MutableStateFlow(initialLayout)
+    // Per-tab layout: cards on Tracks must not flip Albums/Artists,
+    // and each tab's choice persists on its own.
+    private val tabLayouts = MutableStateFlow(
+        initialTabLayouts.filterKeys { name ->
+            LibraryTab.entries.any { it.name == name }
+        },
+    )
+
+    private fun layoutOf(tabValue: LibraryTab): LibraryLayout =
+        tabLayouts.value[tabValue.name] ?: defaultLayout(tabValue)
+
+    private fun defaultLayout(tabValue: LibraryTab): LibraryLayout =
+        // Albums were a cover grid even under the old global ROWS
+        // (forceGrid); keep that look until the user picks rows there.
+        if (tabValue == LibraryTab.ALBUMS &&
+            fallbackLayout.value == LibraryLayout.ROWS
+        ) {
+            LibraryLayout.CARDS
+        } else {
+            fallbackLayout.value
+        }
+
+    // Aspects the user already changed in this session. The cold-start
+    // reconcile ([applyPersistedLibrarySettings]) must never overwrite
+    // a choice made while DataStore was still loading.
+    private var sortDirty = false
+    private var filterDirty = false
+    private var layoutDirty = false
+    private var groupingDirty = false
+    private var pinnedDirty = false
+
+    /**
+     * Cold-start reconcile: the host creates this VM on first
+     * composition, before SettingsStore's DataStore load lands, so the
+     * initial* seeds are defaults on every cold start and viewModel()
+     * caches that instance — persisted sort/filter/layout/grouping
+     * never reached the UI («تنظیمات حفظ نمیشن», card view dead after
+     * restart). The host calls this once when settings finish loading;
+     * aspects the user already touched this session keep their value.
+     * No persistence callbacks fire here (that would write the loaded
+     * values straight back).
+     */
+    fun applyPersistedLibrarySettings(
+        sort: TrackSort,
+        ascending: Boolean,
+        tabSortsValue: Map<String, Pair<TrackSort, Boolean>>,
+        filterValue: TrackFilter,
+        layoutValue: LibraryLayout,
+        tabLayoutsValue: Map<String, LibraryLayout>,
+        gridColumnsValue: Int,
+        pinnedFoldersValue: Set<String>,
+        groupingOffTabsValue: Set<String>,
+    ) {
+        if (!sortDirty) {
+            tabSorts.value = DEFAULT_TAB_SORTS + mapOf(
+                LibraryTab.SONGS.name to (sort to ascending),
+                LibraryTab.FAVORITES.name to (sort to ascending),
+            ) + tabSortsValue.filterKeys { name ->
+                LibraryTab.entries.any { it.name == name }
+            }
+        }
+        if (!filterDirty) filter.value = filterValue.sanitized()
+        if (!layoutDirty) {
+            fallbackLayout.value = layoutValue
+            tabLayouts.value = tabLayoutsValue.filterKeys { name ->
+                LibraryTab.entries.any { it.name == name }
+            }
+            gridColumns.value = gridColumnsValue.coerceIn(2, 6)
+        }
+        if (!pinnedDirty) pinnedFolders.value = pinnedFoldersValue
+        if (!groupingDirty) {
+            groupingOffTabs.value = groupingOffTabsValue.filter { name ->
+                LibraryTab.entries.any { it.name == name }
+            }.toSet()
+        }
+    }
     private val gridColumns = MutableStateFlow(initialGridColumns.coerceIn(2, 6))
     private val pinnedFolders = MutableStateFlow(initialPinnedFolders)
     // Tabs where grouping headers are OFF (view sheet checkbox). Empty =
@@ -232,10 +315,15 @@ class LibraryViewModel(
         combine(tab, query, tabSorts, filter) { t, q, sorts, f ->
             listOf(t, q, sorts, f)
         },
-        combine(subView, layout, gridColumns, pinnedFolders, groupingOffTabs) {
-                sv, l, c, pf, go ->
-            listOf(sv, l, c, pf, go)
-        },
+        combine(
+            combine(
+                subView, tabLayouts, gridColumns, pinnedFolders,
+                groupingOffTabs,
+            ) { sv, l, c, pf, go ->
+                listOf<Any>(sv, l, c, pf, go)
+            },
+            fallbackLayout,
+        ) { tail, fb -> tail + fb },
         derived,
     ) { head, tail, d ->
         @Suppress("UNCHECKED_CAST")
@@ -264,7 +352,8 @@ class LibraryViewModel(
             subViewCounts = d.subViewCounts,
             allTracks = d.allTracks,
             stats = d.stats,
-            layout = tail[1] as LibraryLayout,
+            layout = (tail[1] as Map<String, LibraryLayout>)[tabValue.name]
+                ?: defaultLayout(tabValue),
             gridColumns = tail[2] as Int,
             pinnedFolders = tail[3] as Set<String>,
             groupingEnabled = tabValue.name !in (tail[4] as Set<String>),
@@ -276,7 +365,19 @@ class LibraryViewModel(
         if (e is kotlinx.coroutines.CancellationException) throw e
         Log.e(TAG, "Library state failed", e)
         emit(LibraryUiState(isLoading = false))
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        // Seed the first frame with the real tab layout/sort so a
+        // persisted card view does not flash rows on cold start.
+        LibraryUiState(
+            sort = sortOf(LibraryTab.SONGS).first,
+            sortAscending = sortOf(LibraryTab.SONGS).second,
+            layout = layoutOf(LibraryTab.SONGS),
+            gridColumns = gridColumns.value,
+            filter = filter.value,
+        ),
+    )
 
     fun setTab(value: LibraryTab) {
         tab.value = value
@@ -288,6 +389,7 @@ class LibraryViewModel(
 
     /** Sets the sort of the CURRENT tab (per-view sort, audit §4-1). */
     fun setSort(value: TrackSort) {
+        sortDirty = true
         val current = tab.value
         val ascending = sortOf(current).second
         tabSorts.value = tabSorts.value + (current.name to (value to ascending))
@@ -296,6 +398,7 @@ class LibraryViewModel(
     }
 
     fun setSortAscending(value: Boolean) {
+        sortDirty = true
         val current = tab.value
         val sortValue = sortOf(current).first
         tabSorts.value = tabSorts.value + (current.name to (sortValue to value))
@@ -304,6 +407,7 @@ class LibraryViewModel(
     }
 
     fun setFilter(value: TrackFilter) {
+        filterDirty = true
         val safe = value.sanitized()
         filter.value = safe
         onFilterChanged(safe)
@@ -313,6 +417,7 @@ class LibraryViewModel(
 
     /** Grouping headers on/off for one tab (view sheet). */
     fun setGroupingEnabled(tabValue: LibraryTab, enabled: Boolean) {
+        groupingDirty = true
         groupingOffTabs.value =
             if (enabled) groupingOffTabs.value - tabValue.name
             else groupingOffTabs.value + tabValue.name
@@ -323,17 +428,23 @@ class LibraryViewModel(
         subView.value = value
     }
 
+    /** Sets the layout of the CURRENT tab only (per-tab persistence). */
     fun setLayout(value: LibraryLayout) {
-        layout.value = value
+        layoutDirty = true
+        val current = tab.value
+        tabLayouts.value = tabLayouts.value + (current.name to value)
+        onTabLayoutChanged(current.name, value, gridColumns.value)
         onLayoutChanged(value, gridColumns.value)
     }
 
     fun setGridColumns(value: Int) {
+        layoutDirty = true
         gridColumns.value = value.coerceIn(2, 6)
-        onLayoutChanged(layout.value, gridColumns.value)
+        onLayoutChanged(layoutOf(tab.value), gridColumns.value)
     }
 
     fun togglePinnedFolder(path: String) {
+        pinnedDirty = true
         pinnedFolders.value =
             if (path in pinnedFolders.value) pinnedFolders.value - path
             else pinnedFolders.value + path
@@ -387,6 +498,9 @@ class LibraryViewModel(
             onFilterChanged: (TrackFilter) -> Unit = {},
             initialGroupingTabs: Set<String> = emptySet(),
             onGroupingChanged: (Set<String>) -> Unit = {},
+            initialTabLayouts: Map<String, LibraryLayout> = emptyMap(),
+            onTabLayoutChanged: (String, LibraryLayout, Int) -> Unit =
+                { _, _, _ -> },
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -407,6 +521,8 @@ class LibraryViewModel(
                     onFilterChanged,
                     initialGroupingTabs,
                     onGroupingChanged,
+                    initialTabLayouts,
+                    onTabLayoutChanged,
                 ) as T
         }
     }

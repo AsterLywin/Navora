@@ -27,6 +27,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -408,6 +409,21 @@ class MediaNotificationTest {
         assertEquals("duration_ms", PlaybackService.EXTRA_DURATION_MS)
         assertEquals("queue_index", PlaybackService.EXTRA_QUEUE_INDEX)
         assertEquals("queue_count", PlaybackService.EXTRA_QUEUE_COUNT)
+    }
+
+    @Test
+    fun `service registers its session so Media3 can post the notification`() {
+        // 0.5.0 regression: the session was built but never added via
+        // addSession(), so MediaNotificationManager never saw it and
+        // playback ran with no notification / no foreground promotion.
+        val controller = Robolectric.buildService(PlaybackService::class.java)
+        val service = controller.create().get()
+        try {
+            assertEquals(1, service.sessions.size)
+            assertTrue(service.isSessionAdded(service.sessions.single()))
+        } finally {
+            controller.destroy()
+        }
     }
 
     @Test

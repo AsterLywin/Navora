@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -54,6 +57,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -63,7 +67,8 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,7 +78,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
@@ -99,6 +103,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -125,7 +130,6 @@ import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
-import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
@@ -458,11 +462,10 @@ fun LibraryScreen(
                 .getValue(state.tab.name).first,
             lastChoiceId = sortSheetChoice,
             onDismiss = { sortSheetOpen = false },
-            onConfirm = { choiceId, sort, ascending ->
+            onApply = { choiceId, sort, ascending ->
                 sortSheetChoice = choiceId
                 viewModel.setSort(sort)
                 viewModel.setSortAscending(ascending)
-                sortSheetOpen = false
             },
             onOpenAdvanced = {
                 sortSheetOpen = false
@@ -499,18 +502,11 @@ fun LibraryScreen(
         ViewSheet(
             layout = state.layout,
             groupingEnabled = state.groupingEnabled,
+            gridColumns = state.gridColumns,
             onDismiss = { viewSheetOpen = false },
-            onConfirm = { layout, grouping ->
-                // Thumbnails is the grid family too: confirming the card
-                // radio must not silently downgrade it to cards.
-                if (!(layout == LibraryLayout.CARDS &&
-                        state.layout == LibraryLayout.THUMBNAILS)
-                ) {
-                    viewModel.setLayout(layout)
-                }
-                viewModel.setGroupingEnabled(state.tab, grouping)
-                viewSheetOpen = false
-            },
+            onLayout = { viewModel.setLayout(it) },
+            onGrouping = { viewModel.setGroupingEnabled(state.tab, it) },
+            onColumns = { viewModel.setGridColumns(it) },
         )
     }
 
@@ -780,6 +776,8 @@ fun LibraryScreen(
                     onHome = { goHome() },
                     selectionToolbar = selectionToolbar,
                     onSelectionActiveChanged = { trackSelecting = it },
+                    layout = state.layout,
+                    gridColumns = state.gridColumns,
                 )
             }
             }
@@ -979,14 +977,15 @@ fun LibraryScreen(
                             view,
                             System.currentTimeMillis(),
                         )
-                    LazyColumn(Modifier.fillMaxSize()) {
-                        listItems(
-                            SUB_VIEW_ORDER,
-                            key = { it.name },
-                        ) { view ->
+                    // Card/thumbnail layout applies here too: this
+                    // landing used to ignore the layout entirely, so
+                    // «دید کارتی» on Tracks changed nothing on screen.
+                    val subViewContent: @Composable (TrackSubView, Boolean) -> Unit =
+                        { view, card ->
                             SubViewRow(
                                 title = stringResource(subViewLabel(view)),
                                 count = state.subViewCounts[view] ?: 0,
+                                card = card,
                                 onOpen = {
                                     viewModel.setSubView(view)
                                     songsListOpen = true
@@ -1007,6 +1006,32 @@ fun LibraryScreen(
                                     )
                                 },
                             )
+                        }
+                    if (state.layout == LibraryLayout.ROWS) {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            listItems(
+                                SUB_VIEW_ORDER,
+                                key = { it.name },
+                            ) { view -> subViewContent(view, false) }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(
+                                if (state.layout == LibraryLayout.CARDS) {
+                                    state.gridColumns.coerceIn(2, 3)
+                                } else {
+                                    state.gridColumns.coerceIn(2, 6)
+                                },
+                            ),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(
+                                SUB_VIEW_ORDER,
+                                key = { it.name },
+                            ) { view -> subViewContent(view, true) }
                         }
                     }
                 } else {
@@ -1108,6 +1133,8 @@ fun LibraryScreen(
                                     onSelectionActiveChanged = {
                                         trackSelecting = it
                                     },
+                                    layout = state.layout,
+                                    gridColumns = state.gridColumns,
                                 )
                             }
                         }
@@ -1136,6 +1163,8 @@ fun LibraryScreen(
                         onHome = { goHome() },
                         selectionToolbar = selectionToolbar,
                         onSelectionActiveChanged = { trackSelecting = it },
+                        layout = state.layout,
+                        gridColumns = state.gridColumns,
                     )
                 }
             }
@@ -1153,13 +1182,10 @@ fun LibraryScreen(
                         trackIds = album.trackIds,
                     )
                 },
-                // Albums are a cover grid out of the box (AIMP screenshot):
-                // the rows layout is ignored on this tab, gridColumns
-                // (default 3) decides the column count. Cards/thumbnails
-                // still shape the other group tabs.
+                // Albums default to cards (VM per-tab default, AIMP
+                // screenshot) but rows/thumbnails now really switch.
                 layout = state.layout,
                 columns = state.gridColumns,
-                forceGrid = true,
                 actions = groupActions,
                 emptyTextRes = if (state.query.isNotEmpty()) {
                     R.string.library_empty_search
@@ -1324,6 +1350,7 @@ private val SUB_VIEW_ORDER = listOf(
 private fun SubViewRow(
     title: String,
     count: Int,
+    card: Boolean = false,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onPlayShuffled: () -> Unit,
@@ -1333,7 +1360,67 @@ private fun SubViewRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
-        Row(
+        if (card) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    .combinedClickable(
+                        onClick = onOpen,
+                        onLongClick = { menuOpen = true },
+                    )
+                    .padding(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.LibraryMusic,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = stringResource(
+                                R.string.library_group_menu,
+                            ),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.library_songs_count, count),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        } else Row(
             Modifier.fillMaxWidth().height(64.dp)
                 .combinedClickable(
                     onClick = onOpen,
@@ -1571,25 +1658,9 @@ private fun GroupList(
     columns: Int,
     actions: GroupActions,
     emptyTextRes: Int,
-    /** Albums: cover grid even when the shared layout is rows. */
-    forceGrid: Boolean = false,
 ) {
     if (groups.isEmpty()) {
         EmptyLibrary(searching = false, textRes = emptyTextRes)
-        return
-    }
-    if (forceGrid) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns.coerceIn(2, 6)),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(groups, key = { it.key }) { group ->
-                GroupCard(group = group, compact = columns >= 4, actions = actions)
-            }
-        }
         return
     }
     when (layout) {
@@ -1993,6 +2064,8 @@ internal fun trackSortLabelRes(sort: TrackSort): Int = when (sort) {
 private fun LibrarySheet(
     title: String,
     onDismiss: () -> Unit,
+    headerExtra: (@Composable () -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     ModalBottomSheet(
@@ -2003,20 +2076,41 @@ private fun LibrarySheet(
     ) {
         Column(
             Modifier.fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = NavoraIdentity.LiveRed,
-                modifier = Modifier.padding(bottom = 12.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = NavoraIdentity.LiveRed,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = stringResource(
+                            R.string.library_sheet_close,
+                        ),
+                    )
+                }
+            }
+            headerExtra?.invoke()
             content()
+            if (footer != null) {
+                HorizontalDivider(Modifier.padding(top = 10.dp, bottom = 10.dp))
+                footer()
+            }
         }
     }
 }
 
+/** Full-width pinned footer: cancel outlined, confirm filled. The old
+ *  end-aligned text buttons landed bottom-left in RTL and read as
+ *  lost; two equal buttons cannot be missed. */
 @Composable
 private fun SheetButtons(
     confirmText: String,
@@ -2025,16 +2119,92 @@ private fun SheetButtons(
     onCancel: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 16.dp),
-        horizontalArrangement = Arrangement.End,
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onCancel) {
+        OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
             Text(stringResource(R.string.library_cancel))
         }
-        TextButton(onClick = onConfirm, enabled = confirmEnabled) {
-            Text(confirmText, color = NavoraIdentity.LiveRed)
+        Button(
+            onClick = onConfirm,
+            enabled = confirmEnabled,
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(confirmText)
         }
+    }
+}
+
+@Composable
+private fun SheetCloseButton(onDismiss: () -> Unit) {
+    Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.library_sheet_close))
+    }
+}
+
+/** Dense section label inside the sheets. */
+@Composable
+private fun SheetSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+    )
+}
+
+/** Dense checkbox row (44dp): custom box, no 48dp touch-target bloat. */
+@Composable
+private fun DenseCheckRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .height(44.dp)
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(22.dp)
+                .border(
+                    1.5.dp,
+                    if (checked) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        MaterialTheme.colorScheme.outline
+                    },
+                )
+                .background(
+                    if (checked) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -2043,6 +2213,8 @@ private data class SortSheetOption(
     val labelRes: Int,
     /** Null = the tab's default sort. */
     val sort: TrackSort?,
+    /** Section label resource; shown when it changes down the list. */
+    val sectionRes: Int,
 )
 
 /**
@@ -2053,62 +2225,84 @@ private data class SortSheetOption(
  * those chains already end in disc/track number.
  */
 private val SORT_SHEET_OPTIONS = listOf(
-    SortSheetOption("default", R.string.library_sort_default, null),
-    SortSheetOption("album", R.string.library_sort_album, TrackSort.ALBUM),
-    SortSheetOption("album_track", R.string.library_sort_album_track, TrackSort.ALBUM),
-    SortSheetOption("title", R.string.library_sort_title_option, TrackSort.TITLE),
     SortSheetOption(
-        "date_added",
-        R.string.library_sort_date_added_option,
-        TrackSort.DATE_ADDED,
-    ),
-    SortSheetOption("play_date", R.string.library_sort_play_date, TrackSort.LAST_PLAYED),
-    SortSheetOption(
-        "play_count",
-        R.string.library_sort_play_count_option,
-        TrackSort.PLAY_COUNT,
-    ),
-    SortSheetOption("file_name", R.string.sort_file_name, TrackSort.FILE_NAME),
-    SortSheetOption(
-        "date_modified",
-        R.string.sort_date_modified,
-        TrackSort.DATE_MODIFIED,
+        "default", R.string.library_sort_default, null,
+        R.string.library_sort_section_main,
     ),
     SortSheetOption(
-        "folder_displayed",
-        R.string.library_sort_folder_displayed,
-        TrackSort.FOLDER,
-    ),
-    SortSheetOption("year_album", R.string.library_sort_year_album, TrackSort.YEAR),
-    SortSheetOption(
-        "year_album_track",
-        R.string.library_sort_year_album_track,
-        TrackSort.YEAR,
+        "title", R.string.library_sort_title_option, TrackSort.TITLE,
+        R.string.library_sort_section_main,
     ),
     SortSheetOption(
-        "artist_year_album",
-        R.string.library_sort_artist_year_album,
-        TrackSort.ALBUM_ARTIST,
+        "album", R.string.library_sort_album, TrackSort.ALBUM,
+        R.string.library_sort_section_main,
+    ),
+    SortSheetOption(
+        "album_track", R.string.library_sort_album_track, TrackSort.ALBUM,
+        R.string.library_sort_section_main,
+    ),
+    SortSheetOption(
+        "year_album", R.string.library_sort_year_album, TrackSort.YEAR,
+        R.string.library_sort_section_main,
+    ),
+    SortSheetOption(
+        "year_album_track", R.string.library_sort_year_album_track,
+        TrackSort.YEAR, R.string.library_sort_section_main,
+    ),
+    SortSheetOption(
+        "artist_year_album", R.string.library_sort_artist_year_album,
+        TrackSort.ALBUM_ARTIST, R.string.library_sort_section_main,
     ),
     SortSheetOption(
         "artist_year_album_track",
         R.string.library_sort_artist_year_album_track,
-        TrackSort.ALBUM_ARTIST,
+        TrackSort.ALBUM_ARTIST, R.string.library_sort_section_main,
+    ),
+    SortSheetOption(
+        "date_added", R.string.library_sort_date_added_option,
+        TrackSort.DATE_ADDED, R.string.library_sort_section_dates,
+    ),
+    SortSheetOption(
+        "play_date", R.string.library_sort_play_date, TrackSort.LAST_PLAYED,
+        R.string.library_sort_section_dates,
+    ),
+    SortSheetOption(
+        "play_count", R.string.library_sort_play_count_option,
+        TrackSort.PLAY_COUNT, R.string.library_sort_section_dates,
+    ),
+    SortSheetOption(
+        "date_modified", R.string.sort_date_modified,
+        TrackSort.DATE_MODIFIED, R.string.library_sort_section_dates,
+    ),
+    SortSheetOption(
+        "file_name", R.string.sort_file_name, TrackSort.FILE_NAME,
+        R.string.library_sort_section_file,
+    ),
+    SortSheetOption(
+        "folder_displayed", R.string.library_sort_folder_displayed,
+        TrackSort.FOLDER, R.string.library_sort_section_file,
     ),
 )
 
+/**
+ * Dense AIMP-like sort sheet: compact highlighted rows grouped in
+ * sections, reverse toggle pinned above the scroll (always visible),
+ * apply-on-tap — no sparse radio list, no confirm hunt. The sheet
+ * stays open so reverse can be flipped against the live order;
+ * Close (or swipe) dismisses.
+ */
 @Composable
-private fun SortSheet(
+fun SortSheet(
     currentSort: TrackSort,
     ascending: Boolean,
     defaultSort: TrackSort,
     lastChoiceId: String?,
     onDismiss: () -> Unit,
-    onConfirm: (String, TrackSort, Boolean) -> Unit,
+    onApply: (String, TrackSort, Boolean) -> Unit,
     onOpenAdvanced: () -> Unit,
 ) {
     fun resolved(option: SortSheetOption): TrackSort = option.sort ?: defaultSort
-    var draftId by remember {
+    var selectedId by remember {
         mutableStateOf(
             SORT_SHEET_OPTIONS.firstOrNull {
                 it.id == lastChoiceId && resolved(it) == currentSort
@@ -2118,58 +2312,64 @@ private fun SortSheet(
         )
     }
     var reverse by remember { mutableStateOf(!ascending) }
+    fun apply(option: SortSheetOption, reversed: Boolean) {
+        selectedId = option.id
+        reverse = reversed
+        onApply(option.id, resolved(option), !reversed)
+    }
     LibrarySheet(
         title = stringResource(R.string.library_sort_by),
         onDismiss = onDismiss,
-    ) {
-        Column(
-            Modifier.heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            SORT_SHEET_OPTIONS.forEach { option ->
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable { draftId = option.id }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        headerExtra = {
+            // Pinned: reverse is never below the fold again.
+            DenseCheckRow(
+                label = stringResource(R.string.library_sort_reverse),
+                checked = reverse,
+                onCheckedChange = { checked ->
+                    val option = SORT_SHEET_OPTIONS
+                        .first { it.id == selectedId }
+                    apply(option, checked)
+                },
+            )
+            HorizontalDivider()
+        },
+        footer = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onOpenAdvanced,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Text(
-                        text = stringResource(option.labelRes),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RadioButton(
-                        selected = draftId == option.id,
-                        onClick = { draftId = option.id },
-                    )
+                    Text(stringResource(R.string.library_sort_filter))
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.library_sheet_close))
                 }
             }
-            Row(
-                Modifier.fillMaxWidth()
-                    .clickable { reverse = !reverse }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.library_sort_reverse),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f),
+        },
+    ) {
+        Column(
+            Modifier.heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            var lastSection = 0
+            SORT_SHEET_OPTIONS.forEach { option ->
+                if (option.sectionRes != lastSection) {
+                    lastSection = option.sectionRes
+                    SheetSectionLabel(stringResource(option.sectionRes))
+                }
+                NavoraChoiceRow(
+                    label = stringResource(option.labelRes),
+                    selected = selectedId == option.id,
+                    onClick = { apply(option, reverse) },
                 )
-                Checkbox(checked = reverse, onCheckedChange = { reverse = it })
-            }
-            // The full sort/filter capabilities stay reachable from here.
-            TextButton(onClick = onOpenAdvanced) {
-                Text(stringResource(R.string.library_sort_filter))
             }
         }
-        SheetButtons(
-            confirmText = stringResource(R.string.library_confirm),
-            onConfirm = {
-                val option = SORT_SHEET_OPTIONS.first { it.id == draftId }
-                onConfirm(option.id, resolved(option), !reverse)
-            },
-            onCancel = onDismiss,
-        )
     }
 }
 
@@ -2209,11 +2409,8 @@ private fun MyMusicStatsSheet(tracks: List<Track>, onDismiss: () -> Unit) {
             )
         }
         // No "modified" row: Track stores no file mtime to report.
-        SheetButtons(
-            confirmText = stringResource(R.string.library_close),
-            onConfirm = onDismiss,
-            onCancel = onDismiss,
-        )
+        Spacer(Modifier.height(12.dp))
+        SheetCloseButton(onDismiss)
     }
 }
 
@@ -2281,6 +2478,7 @@ private fun RefreshSheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp),
         )
+        Spacer(Modifier.height(14.dp))
         SheetButtons(
             confirmText = stringResource(R.string.library_run),
             confirmEnabled = enabled && (findNew || reloadTags || reloadArtwork),
@@ -2309,81 +2507,87 @@ private fun RefreshToggleRow(
     }
 }
 
-/** AIMP "View settings": rows / card view + grouping checkbox. */
+/**
+ * AIMP "View settings", dense and apply-on-tap: rows / card view /
+ * thumbnails for the CURRENT tab, grouping checkbox, grid columns
+ * stepper when a grid is active. Every tap applies and persists
+ * immediately (per tab), so the sheet never hides a confirm step.
+ */
 @Composable
-private fun ViewSheet(
+fun ViewSheet(
     layout: LibraryLayout,
     groupingEnabled: Boolean,
+    gridColumns: Int,
     onDismiss: () -> Unit,
-    onConfirm: (LibraryLayout, Boolean) -> Unit,
+    onLayout: (LibraryLayout) -> Unit,
+    onGrouping: (Boolean) -> Unit,
+    onColumns: (Int) -> Unit,
 ) {
-    var draftLayout by remember {
-        mutableStateOf(
-            if (layout == LibraryLayout.ROWS) {
-                LibraryLayout.ROWS
-            } else {
-                LibraryLayout.CARDS
-            },
-        )
-    }
-    var draftGrouping by remember { mutableStateOf(groupingEnabled) }
     LibrarySheet(
         title = stringResource(R.string.library_view_settings),
         onDismiss = onDismiss,
+        footer = { SheetCloseButton(onDismiss) },
     ) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable { draftLayout = LibraryLayout.ROWS }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            Modifier.heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
         ) {
-            Text(
-                text = stringResource(R.string.library_view_rows),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f),
+            SheetSectionLabel(stringResource(R.string.library_layout))
+            NavoraChoiceRow(
+                label = stringResource(R.string.library_view_rows),
+                selected = layout == LibraryLayout.ROWS,
+                onClick = { onLayout(LibraryLayout.ROWS) },
             )
-            RadioButton(
-                selected = draftLayout == LibraryLayout.ROWS,
-                onClick = { draftLayout = LibraryLayout.ROWS },
+            NavoraChoiceRow(
+                label = stringResource(R.string.library_view_cards),
+                selected = layout == LibraryLayout.CARDS,
+                onClick = { onLayout(LibraryLayout.CARDS) },
+            )
+            NavoraChoiceRow(
+                label = stringResource(R.string.library_layout_thumbnails),
+                selected = layout == LibraryLayout.THUMBNAILS,
+                onClick = { onLayout(LibraryLayout.THUMBNAILS) },
+            )
+            if (layout != LibraryLayout.ROWS) {
+                Row(
+                    Modifier.fillMaxWidth().height(48.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.library_view_columns),
+                        fontSize = 15.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = { onColumns(gridColumns - 1) },
+                        enabled = gridColumns > 2,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.Filled.Remove, contentDescription = null)
+                    }
+                    Text(
+                        text = gridColumns.toString(),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.width(28.dp),
+                    )
+                    IconButton(
+                        onClick = { onColumns(gridColumns + 1) },
+                        enabled = gridColumns < 6,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                    }
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
+            DenseCheckRow(
+                label = stringResource(R.string.library_view_grouping),
+                checked = groupingEnabled,
+                onCheckedChange = onGrouping,
             )
         }
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable { draftLayout = LibraryLayout.CARDS }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.library_view_cards),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f),
-            )
-            RadioButton(
-                selected = draftLayout == LibraryLayout.CARDS,
-                onClick = { draftLayout = LibraryLayout.CARDS },
-            )
-        }
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable { draftGrouping = !draftGrouping }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.library_view_grouping),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f),
-            )
-            Checkbox(
-                checked = draftGrouping,
-                onCheckedChange = { draftGrouping = it },
-            )
-        }
-        SheetButtons(
-            confirmText = stringResource(R.string.library_confirm),
-            onConfirm = { onConfirm(draftLayout, draftGrouping) },
-            onCancel = onDismiss,
-        )
     }
 }
 
@@ -2438,26 +2642,49 @@ private fun SortFilterDialog(
         yearTo = yearTo.toIntOrNull() ?: 0,
     ).sanitized()
 
-    NavoraDialog(
-        onDismiss = onDismiss,
+    LibrarySheet(
         title = stringResource(R.string.library_sort_filter),
-        subtitle = stringResource(
-            R.string.library_filter_active,
-            state.filteredCount,
-            state.totalCount,
-        ),
-        confirmText = stringResource(R.string.library_filter_apply),
-        onConfirm = { onApply(draftSort, draftAscending, draftFilter()) },
-        extraActions = {
-            TextButton(onClick = {
-                draft = TrackFilter.EMPTY
-                minMinutes = ""
-                maxMinutes = ""
-                yearFrom = ""
-                yearTo = ""
-                onClearFilter()
-            }) {
-                Text(stringResource(R.string.library_filter_clear))
+        onDismiss = onDismiss,
+        headerExtra = {
+            Text(
+                text = stringResource(
+                    R.string.library_filter_active,
+                    state.filteredCount,
+                    state.totalCount,
+                ),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        },
+        footer = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        draft = TrackFilter.EMPTY
+                        minMinutes = ""
+                        maxMinutes = ""
+                        yearFrom = ""
+                        yearTo = ""
+                        onClearFilter()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.library_filter_clear))
+                }
+                Button(
+                    onClick = {
+                        onApply(draftSort, draftAscending, draftFilter())
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.library_filter_apply))
+                }
             }
         },
     ) {
@@ -2763,6 +2990,9 @@ private fun TrackList(
     /** Shell bridge; null = this list renders its own header/bar. */
     selectionToolbar: SelectionToolbarState? = null,
     onSelectionActiveChanged: (Boolean) -> Unit = {},
+    /** Per-tab layout: cards/thumbnails render a cover grid here. */
+    layout: LibraryLayout = LibraryLayout.ROWS,
+    gridColumns: Int = 3,
 ) {
     fun playAt(index: Int) {
         val track = tracks.getOrNull(index) ?: return
@@ -3066,6 +3296,8 @@ private fun TrackList(
                         goToArtist = goToArtistTarget(track)?.let { target -> { onGoTo(target) } },
                     )
                 },
+                layout = layout,
+                gridColumns = gridColumns,
                 modifier = Modifier.weight(1f),
             )
         }

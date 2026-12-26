@@ -163,4 +163,9 @@
     <string name="library_view_rows">سطرها</string>
     <string name="library_view_cards">دید کارتی</string>
     <string name="library_view_grouping">گروه‌بندی آیتم‌ها</string>
+    <string name="library_sort_section_main">اصلی</string>
+    <string name="library_sort_section_dates">تاریخ و پخش</string>
+    <string name="library_sort_section_file">فایل</string>
+    <string name="library_view_columns">ستون‌های شبکه</string>
+    <string name="library_sheet_close">بستن</string>
 </resources>

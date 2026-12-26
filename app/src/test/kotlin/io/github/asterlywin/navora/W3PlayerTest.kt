@@ -196,7 +196,7 @@ class W3FlowTest {
     }
 
     @Test
-    fun `now playing tabs transport speed ab and queue`() {
+    fun `now playing lyrics pill transport speed ab and queue`() {
         val controller = W3FakeController()
         val recorded = mutableListOf<String>()
         var speed by mutableStateOf(1f)
@@ -204,14 +204,15 @@ class W3FlowTest {
             W3NowPlaying(controller, recorded, speed) { speed = it }
         }
         compose.waitForIdle()
-        // INFO is the default tab (audit §4.1).
+        // Cover/info is the default; the LYRICS pill toggles lyrics.
         compose.onNodeWithText("Beta Song").assertExists()
-        compose.onNodeWithText("INFO").assertExists()
+        compose.onNodeWithText("INFO").assertDoesNotExist()
         compose.onNodeWithText("LYRICS").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Second lyric line").assertExists()
-        compose.onNodeWithText("INFO").performClick()
+        compose.onNodeWithText("LYRICS").performClick()
         compose.waitForIdle()
+        compose.onNodeWithText("Beta Song").assertExists()
 
         // Waveform seek via setProgress semantics.
         compose.onNodeWithContentDescription("Seek")
@@ -244,7 +245,7 @@ class W3FlowTest {
         assertEquals(45_000L, controller.state.value.abRepeatEndMs)
 
         // Queue info opens the queue sheet.
-        compose.onNodeWithText("2 / 3").performClick()
+        compose.onNodeWithText("2/3").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Alpha Song").assertExists()
     }
@@ -283,7 +284,7 @@ class W3FlowTest {
             }
         }
         compose.waitForIdle()
-        // Third panel shows the LYRICS tab.
+        // Third panel shows lyrics via the LYRICS pill.
         compose.onAllNodesWithTextForPreview()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val out = previewFile("navora-w3-preview.png")

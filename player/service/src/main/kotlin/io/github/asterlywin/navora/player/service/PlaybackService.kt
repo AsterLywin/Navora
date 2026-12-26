@@ -490,6 +490,13 @@ class PlaybackService : MediaLibraryService() {
         // An explicit STOP switches this to NEVER until the next play
         // (see stopPlayback), so the stop button actually dismisses it.
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS)
+        // Register the session with MediaSessionService: without
+        // addSession its MediaNotificationManager never sees the
+        // session, so playback ran with no notification and no
+        // foreground promotion at all (Aster, 0.5.0: music playing,
+        // shade empty). triggerNotificationUpdate() iterates the
+        // registered sessions, so it was a no-op too.
+        mediaSession?.let { addSession(it) }
 
         // Crossfade's silent second player: same DSP, no audio focus.
         crossfader = Crossfader(
@@ -1235,6 +1242,7 @@ class PlaybackService : MediaLibraryService() {
         PlaybackBus.state.value = PlaybackState()
         instance.value = null
         mediaSession?.run {
+            removeSession(this)
             player.release()
             release()
         }
@@ -2461,6 +2469,12 @@ class PlaybackService : MediaLibraryService() {
         ensureArtworkCached(
             queueManager.queue.getOrNull(startIndex) ?: queueManager.current,
         )
+        // A loaded queue always has its notification, playing or
+        // paused: opening the app restores paused and the shade
+        // shows the media notification (AIMP behaviour), it does
+        // not wait for the first play press.
+        runCatching { triggerNotificationUpdate() }
+            .onFailure { Log.e(TAG, "Notification update failed", it) }
         if (playWhenReady) maybeArmSleepTimerFromSettings()
     }
 
