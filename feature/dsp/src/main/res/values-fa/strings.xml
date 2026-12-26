@@ -69,4 +69,19 @@
     <string name="dsp_meter">سطح صدا</string>
     <string name="dsp_eq_curve">منحنی پاسخ</string>
     <string name="dsp_eq_curve_hint">نقطه را بکش تا باندش تنظیم شود؛ اسلایدرها و پریست‌ها هم‌گام می‌مانند.</string>
+    <string name="dsp_preset_metal">متال</string>
+    <string name="dsp_preset_hip_hop">هیپ‌هاپ</string>
+    <string name="dsp_preset_dance">دنس</string>
+    <string name="dsp_preset_blues">بلوز</string>
+    <string name="dsp_preset_folk">فولک</string>
+    <string name="dsp_preset_country">کانتری</string>
+    <string name="dsp_preset_rnb">آر‌اند‌بی</string>
+    <string name="dsp_preset_reggae">رگی</string>
+    <string name="dsp_preset_piano">پیانو</string>
+    <string name="dsp_preset_speech">گفتار</string>
+    <string name="dsp_preset_soft">ملایم</string>
+    <string name="dsp_preset_powerful">قدرتمند</string>
+    <string name="dsp_preset_rename">تغییر نام پریست</string>
+    <string name="dsp_preset_rename_title">تغییر نام پریست اکولایزر</string>
+    <string name="dsp_preset_rename_error">این نام خالی است یا پریست دیگری همین نام را دارد.</string>
 </resources>

@@ -46,6 +46,16 @@ data class BackupPlaylist(
     val tracks: List<BackupTrackRef>,
     /** Last name/content change (manager modified sort); 0 in v1 files. */
     val modifiedAtMs: Long = 0L,
+    /** Playlist group (folder) name; null = ungrouped / older backup. */
+    val groupName: String? = null,
+    /**
+     * Per-playlist resume point. The track rides as a [BackupTrackRef]
+     * (ids do not transfer between installs); [resumeIndex] is its index
+     * in [tracks] order. Null ref / negative index = no resume point.
+     */
+    val resumeTrack: BackupTrackRef? = null,
+    val resumePositionMs: Long = 0L,
+    val resumeIndex: Int = -1,
 )
 
 data class BackupBookmark(

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cloud backup + device-to-device transfer rules (Android 12+), same
+  policy as backup_rules.xml: settings, library database, widget
+  config, network source definitions and installed themes travel;
+  the Keystore-encrypted credential store and all caches never do.
+  Passwords must be re-entered on the new device — by design.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="datastore/navora_settings.preferences_pb" />
+        <include domain="file" path="themes/" />
+        <include domain="database" path="navora.db" />
+        <include domain="sharedpref" path="navora_bootstrap.xml" />
+        <include domain="sharedpref" path="navora_widget.xml" />
+        <include domain="sharedpref" path="navora_network.xml" />
+        <include domain="sharedpref" path="navora_backup_migration.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="datastore/navora_settings.preferences_pb" />
+        <include domain="file" path="themes/" />
+        <include domain="database" path="navora.db" />
+        <include domain="sharedpref" path="navora_bootstrap.xml" />
+        <include domain="sharedpref" path="navora_widget.xml" />
+        <include domain="sharedpref" path="navora_network.xml" />
+        <include domain="sharedpref" path="navora_backup_migration.xml" />
+    </device-transfer>
+</data-extraction-rules>

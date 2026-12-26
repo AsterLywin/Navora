@@ -138,4 +138,21 @@
   <string name="eq_preset_electronic">الکترونیک</string>
   <string name="eq_preset_acoustic">آکوستیک</string>
   <string name="eq_preset_loudness">بلندی</string>
+  <string name="eq_preset_metal">متال</string>
+  <string name="eq_preset_hip_hop">هیپ‌هاپ</string>
+  <string name="eq_preset_dance">دنس</string>
+  <string name="eq_preset_blues">بلوز</string>
+  <string name="eq_preset_folk">فولک</string>
+  <string name="eq_preset_country">کانتری</string>
+  <string name="eq_preset_rnb">آر‌اند‌بی</string>
+  <string name="eq_preset_reggae">رگی</string>
+  <string name="eq_preset_piano">پیانو</string>
+  <string name="eq_preset_speech">گفتار</string>
+  <string name="eq_preset_soft">ملایم</string>
+  <string name="eq_preset_powerful">قدرتمند</string>
+  <string name="nowplaying_jump_to_time">پرش به زمان</string>
+  <string name="nowplaying_jump_hint">دقیقه:ثانیه، مثلاً ۱:۳۰</string>
+  <string name="nowplaying_jump_error">زمانی مثل ۱:۳۰ وارد کنید.</string>
+  <string name="nowplaying_jump_go">برو</string>
+  <string name="nowplaying_jump_cancel">لغو</string>
 </resources>

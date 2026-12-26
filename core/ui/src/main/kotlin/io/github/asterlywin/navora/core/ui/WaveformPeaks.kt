@@ -1,0 +1,502 @@
+package io.github.asterlywin.navora.core.ui
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackSource
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+/**
+ * Real waveform peaks for the seek bar (gap item 8). A local file is
+ * decoded off the main thread with MediaExtractor/MediaCodec, reduced to
+ * [BUCKET_COUNT] peak buckets, and cached in memory and on disk keyed by
+ * uri + size + mtime, so reopening now-playing is instant. Streams,
+ * network files, unknown durations and any decode failure return null and
+ * the bar keeps its seeded shape — the placeholder is shown first and
+ * swapped when real peaks land, so opening the screen never waits.
+ *
+ * Work is capped three ways: tracks longer than [FULL_DECODE_MAX_MS] are
+ * sampled in short windows at each bucket instead of decoded whole, the
+ * processed-frame budget strides over samples on long tracks, and a
+ * wall-clock budget aborts a pathological decode. Cancellation (track
+ * change) is checked between codec buffers.
+ */
+object WaveformPeaks {
+    const val BUCKET_COUNT = 160
+
+    /** Above this, decode one short window per bucket, not the whole file. */
+    const val FULL_DECODE_MAX_MS = 15 * 60_000L
+
+    /** Frames actually inspected; longer tracks stride over the rest. */
+    const val MAX_PROCESSED_FRAMES = 12_000_000L
+
+    /** Hard wall-clock cap for one decode attempt. */
+    const val DECODE_BUDGET_MS = 30_000L
+
+    const val MEMORY_CACHE_MAX = 24
+    const val DISK_CACHE_MAX_FILES = 96
+
+    private const val CACHE_VERSION: Byte = 1
+
+    /**
+     * Stable cache key for one file version: same uri with a different
+     * size or mtime (replaced file) is a different key, never stale peaks.
+     */
+    fun cacheKey(uri: String, sizeBytes: Long, lastModifiedMs: Long): String {
+        val raw = "$uri|$sizeBytes|$lastModifiedMs"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Deterministic placeholder shape (the pre-existing seeded bars). */
+    fun seededPeaks(seed: Long, count: Int): FloatArray {
+        if (count <= 0) return FloatArray(0)
+        return FloatArray(count) { i ->
+            val h1 = frac(sin((seed % 997L).toFloat() * 12.9898f + i * 78.233f) * 43758.5453f)
+            val h2 = frac(sin(i * 0.35f + (seed % 89L).toFloat()) * 0.5f + 0.5f)
+            (0.18f + 0.82f * (h1 * 0.65f + h2 * 0.35f)).coerceIn(0.08f, 1f)
+        }
+    }
+
+    /**
+     * Peak per bucket from interleaved float PCM in -1..1. Buckets split
+     * the frame range evenly; a bucket with no frames stays 0. Result is
+     * normalized so the loudest bucket is 1 (a quiet master still shows
+     * its shape); silence returns all zeros.
+     */
+    fun peaksFromPcm(
+        samples: FloatArray,
+        channels: Int,
+        bucketCount: Int = BUCKET_COUNT,
+    ): FloatArray {
+        val acc = PeakAccumulator(bucketCount)
+        val safeChannels = channels.coerceAtLeast(1)
+        val frames = samples.size / safeChannels
+        if (frames == 0 || bucketCount <= 0) return FloatArray(bucketCount.coerceAtLeast(0))
+        for (frame in 0 until frames) {
+            var peak = 0f
+            val base = frame * safeChannels
+            for (ch in 0 until safeChannels) {
+                val v = abs(samples[base + ch])
+                if (v.isFinite() && v > peak) peak = v
+            }
+            acc.add(peak, frame.toDouble() / frames)
+        }
+        return acc.normalized()
+    }
+
+    /** Max-pool [peaks] down (or repeat up) to exactly [count] bars. */
+    fun downsample(peaks: FloatArray, count: Int): FloatArray {
+        if (count <= 0) return FloatArray(0)
+        if (peaks.isEmpty()) return FloatArray(count)
+        if (peaks.size == count) return peaks.copyOf()
+        return FloatArray(count) { i ->
+            val start = i * peaks.size / count
+            val end = maxOf(start + 1, (i + 1) * peaks.size / count)
+            var peak = 0f
+            for (j in start until minOf(end, peaks.size)) {
+                if (peaks[j] > peak) peak = peaks[j]
+            }
+            peak.coerceIn(0f, 1f)
+        }
+    }
+
+    /** Disk-cache encoding: version byte + one 0..255 byte per bucket. */
+    fun encode(peaks: FloatArray): ByteArray {
+        val out = ByteArray(1 + peaks.size)
+        out[0] = CACHE_VERSION
+        peaks.forEachIndexed { i, peak ->
+            out[i + 1] = (peak.coerceIn(0f, 1f) * 255f).toInt().toByte()
+        }
+        return out
+    }
+
+    /** Inverse of [encode]; null on any malformed/short/foreign content. */
+    fun decode(bytes: ByteArray, expectedBuckets: Int = BUCKET_COUNT): FloatArray? {
+        if (bytes.size != 1 + expectedBuckets || bytes[0] != CACHE_VERSION) return null
+        return FloatArray(expectedBuckets) { i ->
+            (bytes[i + 1].toInt() and 0xFF) / 255f
+        }
+    }
+
+    private fun frac(value: Float): Float = value - kotlin.math.floor(value)
+}
+
+/** Accumulates per-frame peaks into time buckets by track fraction. */
+class PeakAccumulator(private val bucketCount: Int = WaveformPeaks.BUCKET_COUNT) {
+    private val buckets = FloatArray(bucketCount.coerceAtLeast(0))
+    var framesSeen: Long = 0
+        private set
+
+    fun add(peak: Float, fraction: Double) {
+        if (buckets.isEmpty() || !peak.isFinite()) return
+        val index = (fraction.coerceIn(0.0, 0.999999) * buckets.size).toInt()
+        val value = peak.coerceIn(0f, 1f)
+        if (value > buckets[index]) buckets[index] = value
+        framesSeen++
+    }
+
+    /** Buckets scaled so the loudest is 1; all-zero stays all-zero. */
+    fun normalized(): FloatArray {
+        val max = buckets.maxOrNull() ?: 0f
+        if (max <= 0f) return buckets.copyOf()
+        return FloatArray(buckets.size) { buckets[it] / max }
+    }
+
+    val hasSignal: Boolean get() = buckets.any { it > 0f }
+}
+
+private val memoryCache = object : LinkedHashMap<String, FloatArray>(
+    16, 0.75f, true,
+) {
+    override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<String, FloatArray>,
+    ): Boolean = size > WaveformPeaks.MEMORY_CACHE_MAX
+}
+
+/**
+ * Real peaks for [track], or null while loading / when unavailable
+ * (stream, network source, decode failure). Re-keyed on track identity,
+ * so a track change cancels the in-flight decode and resets to the
+ * seeded placeholder instead of showing the previous track's shape.
+ */
+@Composable
+fun rememberWaveformPeaks(track: Track): FloatArray? {
+    val context = LocalContext.current
+    var peaks by remember(track.id, track.uri) { mutableStateOf<FloatArray?>(null) }
+    LaunchedEffect(track.id, track.uri) {
+        peaks = loadWaveformPeaks(context.applicationContext, track)
+    }
+    return peaks
+}
+
+/** Loads (cache-first) or decodes peaks; null = keep the seeded shape. */
+suspend fun loadWaveformPeaks(context: Context, track: Track): FloatArray? {
+    if (track.source == TrackSource.RADIO || track.source == TrackSource.NETWORK) {
+        return null
+    }
+    val uri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return null
+    if (uri.scheme != "content" && uri.scheme != "file") return null
+    return withContext(Dispatchers.IO) {
+        try {
+            val (sizeBytes, modifiedMs) = fileVersion(context, uri, track.sizeBytes)
+            val key = WaveformPeaks.cacheKey(track.uri, sizeBytes, modifiedMs)
+            synchronized(memoryCache) { memoryCache[key] }?.let { return@withContext it }
+            val cacheFile = File(File(context.cacheDir, "waveform-peaks"), "$key.bin")
+            readDiskCache(cacheFile)?.let { cached ->
+                synchronized(memoryCache) { memoryCache[key] = cached }
+                return@withContext cached
+            }
+            val decoded = decodePeaks(context, uri, track) ?: return@withContext null
+            synchronized(memoryCache) { memoryCache[key] = decoded }
+            writeDiskCache(cacheFile, decoded)
+            decoded
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Waveform peaks unavailable for ${track.title}", error)
+            null
+        }
+    }
+}
+
+private fun fileVersion(context: Context, uri: Uri, fallbackSize: Long): Pair<Long, Long> {
+    if (uri.scheme == "file") {
+        val file = File(uri.path ?: return fallbackSize to 0L)
+        return (if (file.length() > 0) file.length() else fallbackSize) to
+            file.lastModified()
+    }
+    var size = fallbackSize
+    var modified = 0L
+    runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+            null, null, null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    val value = cursor.getLong(sizeIdx)
+                    if (value > 0) size = value
+                }
+                val modIdx = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                )
+                if (modIdx >= 0 && !cursor.isNull(modIdx)) {
+                    modified = cursor.getLong(modIdx)
+                }
+            }
+        }
+    }
+    return size to modified
+}
+
+private fun readDiskCache(file: File): FloatArray? = runCatching {
+    if (!file.isFile || file.length() > 4096) return null
+    WaveformPeaks.decode(file.readBytes())
+}.getOrNull()
+
+private fun writeDiskCache(file: File, peaks: FloatArray) {
+    runCatching {
+        val dir = file.parentFile ?: return
+        dir.mkdirs()
+        val tmp = File(dir, file.name + ".tmp")
+        tmp.writeBytes(WaveformPeaks.encode(peaks))
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            return
+        }
+        // Bounded cache: drop oldest beyond the cap.
+        val files = dir.listFiles { f -> f.name.endsWith(".bin") }
+            ?.sortedBy { it.lastModified() } ?: return
+        files.dropLast(WaveformPeaks.DISK_CACHE_MAX_FILES).forEach { it.delete() }
+    }
+}
+
+private suspend fun decodePeaks(context: Context, uri: Uri, track: Track): FloatArray? {
+    val extractor = MediaExtractor()
+    var codec: MediaCodec? = null
+    try {
+        if (uri.scheme == "file") {
+            extractor.setDataSource(uri.path ?: return null)
+        } else {
+            extractor.setDataSource(context, uri, null)
+        }
+        var trackIndex = -1
+        var format: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val candidate = extractor.getTrackFormat(i)
+            val mime = candidate.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) {
+                trackIndex = i
+                format = candidate
+                break
+            }
+        }
+        val audioFormat = format ?: return null
+        extractor.selectTrack(trackIndex)
+        val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return null
+        val fileDurationUs = if (audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
+            audioFormat.getLong(MediaFormat.KEY_DURATION)
+        } else {
+            0L
+        }
+        // CUE segment: peaks cover the segment, not the whole file.
+        val segmentStartUs = track.cueStartMs.coerceAtLeast(0L) * 1_000L
+        val segmentEndUs = when {
+            track.cueEndMs > track.cueStartMs -> track.cueEndMs * 1_000L
+            fileDurationUs > segmentStartUs -> fileDurationUs
+            track.durationMs > 0 -> segmentStartUs + track.durationMs * 1_000L
+            else -> return null
+        }
+        if (segmentEndUs <= segmentStartUs) return null
+        val sampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+            audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        } else {
+            44_100
+        }.coerceAtLeast(1)
+        val totalFrames = (segmentEndUs - segmentStartUs) / 1_000_000.0 * sampleRate
+        val stride = maxOf(
+            1L,
+            (totalFrames / WaveformPeaks.MAX_PROCESSED_FRAMES).toLong(),
+        )
+
+        codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(audioFormat, null, null, 0)
+        codec.start()
+
+        val accumulator = PeakAccumulator()
+        val deadlineMs = System.currentTimeMillis() + WaveformPeaks.DECODE_BUDGET_MS
+        val segmentMs = (segmentEndUs - segmentStartUs) / 1_000L
+        if (segmentMs <= WaveformPeaks.FULL_DECODE_MAX_MS) {
+            if (segmentStartUs > 0) {
+                extractor.seekTo(segmentStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            }
+            decodeRange(
+                extractor, codec, accumulator,
+                segmentStartUs, segmentEndUs, stride, deadlineMs,
+            ) ?: return null
+        } else {
+            // Long file (audiobook/DJ set): one short window per bucket.
+            val bucketUs = (segmentEndUs - segmentStartUs) / WaveformPeaks.BUCKET_COUNT
+            val windowUs = minOf(bucketUs, WINDOW_MAX_US)
+            for (bucket in 0 until WaveformPeaks.BUCKET_COUNT) {
+                currentCoroutineContext().ensureActive()
+                if (System.currentTimeMillis() > deadlineMs) return null
+                val startUs = segmentStartUs + bucket * bucketUs
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                codec.flush()
+                decodeRange(
+                    extractor, codec, accumulator,
+                    segmentStartUs, segmentEndUs, stride = 1L, deadlineMs,
+                    stopAfterUs = startUs + windowUs,
+                ) ?: return null
+            }
+        }
+        if (!accumulator.hasSignal) return null
+        return accumulator.normalized()
+    } finally {
+        runCatching { codec?.stop() }
+        runCatching { codec?.release() }
+        runCatching { extractor.release() }
+    }
+}
+
+/**
+ * Feeds the extractor into the codec until EOS, [segmentEndUs], or
+ * [stopAfterUs] (window mode). Returns Unit on a completed range, null
+ * when the wall-clock budget ran out. Cancellation propagates.
+ */
+private suspend fun decodeRange(
+    extractor: MediaExtractor,
+    codec: MediaCodec,
+    accumulator: PeakAccumulator,
+    segmentStartUs: Long,
+    segmentEndUs: Long,
+    stride: Long,
+    deadlineMs: Long,
+    stopAfterUs: Long = Long.MAX_VALUE,
+): Unit? {
+    val info = MediaCodec.BufferInfo()
+    var inputDone = false
+    var outputDone = false
+    var buffers = 0
+    var channels = 2
+    var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+    while (!outputDone) {
+        if (++buffers % 32 == 0) {
+            currentCoroutineContext().ensureActive()
+            if (System.currentTimeMillis() > deadlineMs) return null
+        }
+        if (!inputDone) {
+            val inputIndex = codec.dequeueInputBuffer(TIMEOUT_US)
+            if (inputIndex >= 0) {
+                val input = codec.getInputBuffer(inputIndex)
+                val sampleTimeUs = extractor.sampleTime
+                val size = if (input == null || sampleTimeUs < 0 ||
+                    sampleTimeUs > minOf(segmentEndUs, stopAfterUs)
+                ) {
+                    -1
+                } else {
+                    extractor.readSampleData(input, 0)
+                }
+                if (size < 0) {
+                    codec.queueInputBuffer(
+                        inputIndex, 0, 0, 0,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                    )
+                    inputDone = true
+                } else {
+                    codec.queueInputBuffer(inputIndex, 0, size, sampleTimeUs, 0)
+                    extractor.advance()
+                }
+            }
+        }
+        when (val outputIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)) {
+            MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                val outFormat = codec.outputFormat
+                if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        .coerceAtLeast(1)
+                }
+                if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                }
+            }
+            MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+            else -> if (outputIndex >= 0) {
+                val output = codec.getOutputBuffer(outputIndex)
+                if (output != null && info.size > 0 &&
+                    info.presentationTimeUs in segmentStartUs..segmentEndUs
+                ) {
+                    accumulateBuffer(
+                        output, info, channels, pcmEncoding, stride,
+                        segmentStartUs, segmentEndUs, accumulator,
+                    )
+                }
+                codec.releaseOutputBuffer(outputIndex, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                    outputDone = true
+                }
+            }
+        }
+    }
+    return Unit
+}
+
+private fun accumulateBuffer(
+    buffer: ByteBuffer,
+    info: MediaCodec.BufferInfo,
+    channels: Int,
+    pcmEncoding: Int,
+    stride: Long,
+    segmentStartUs: Long,
+    segmentEndUs: Long,
+    accumulator: PeakAccumulator,
+) {
+    val bytesPerSample = when (pcmEncoding) {
+        AudioFormat.ENCODING_PCM_FLOAT -> 4
+        AudioFormat.ENCODING_PCM_8BIT -> 1
+        else -> 2
+    }
+    val frameBytes = bytesPerSample * channels
+    if (frameBytes <= 0) return
+    val frames = info.size / frameBytes
+    if (frames <= 0) return
+    // Absolute gets below index from the buffer start, so frame offsets
+    // must include info.offset (position/limit do not affect them).
+    val view = buffer.duplicate().apply { order(ByteOrder.nativeOrder()) }
+    val spanUs = (segmentEndUs - segmentStartUs).toDouble().coerceAtLeast(1.0)
+    // Every frame in the buffer shares its pts fraction; a codec buffer
+    // is far shorter than a bucket, so this never shifts a peak across
+    // a bucket boundary in practice.
+    val fraction = (info.presentationTimeUs - segmentStartUs) / spanUs
+    var frame = 0L
+    while (frame < frames) {
+        val base = info.offset + (frame * frameBytes).toInt()
+        var peak = 0f
+        for (ch in 0 until channels) {
+            val offset = base + ch * bytesPerSample
+            val value = when (pcmEncoding) {
+                AudioFormat.ENCODING_PCM_FLOAT ->
+                    abs(view.getFloat(offset))
+                AudioFormat.ENCODING_PCM_8BIT ->
+                    abs((view.get(offset).toInt() and 0xFF) - 128) / 128f
+                else -> abs(view.getShort(offset).toInt()) / 32768f
+            }
+            if (value.isFinite() && value > peak) peak = value
+        }
+        accumulator.add(peak, fraction)
+        frame += stride
+    }
+}
+
+private const val TIMEOUT_US = 10_000L
+private const val WINDOW_MAX_US = 250_000L
+private const val TAG = "WaveformPeaks"

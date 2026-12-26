@@ -24,6 +24,7 @@ import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -33,8 +34,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.metadata.icy.IcyInfo
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -54,16 +56,20 @@ import io.github.asterlywin.navora.core.database.NavoraDatabase
 import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMath
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.settingsschema.ButtonAction
 import io.github.asterlywin.navora.player.api.BitPerfectState
 import io.github.asterlywin.navora.player.api.ControlBus
 import io.github.asterlywin.navora.player.api.ControlCommand
 import io.github.asterlywin.navora.player.api.DspBus
+import io.github.asterlywin.navora.player.api.HeadsetPressLogic
+import io.github.asterlywin.navora.player.api.PlayPauseFade
 import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.api.PlaybackErrorPolicy
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
 import io.github.asterlywin.navora.player.api.StreamBus
 import io.github.asterlywin.navora.sources.network.CredentialStore
+import io.github.asterlywin.navora.sources.network.HlsStream
 import io.github.asterlywin.navora.sources.network.NetworkDataSource
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
 import io.github.asterlywin.navora.sources.network.ProxyStore
@@ -138,6 +144,22 @@ class PlaybackService : MediaLibraryService() {
     )
     private val helperChain = DspChain(onLevel = { /* meter follows main */ })
     private var crossfader: Crossfader? = null
+
+    // Play/pause fade: one multiplier composed with the crossfade gain
+    // (player volume = fadeGain x crossfadeGain; the DSP gain stage is
+    // separate and untouched). A fade-out keeps playing until the ramp
+    // reaches silence, then [pendingFadeEndAction] actually pauses or
+    // stops; a fade-in starts silent and ramps once audio is playing.
+    private var fadeGain: Float = 1f
+    private var fadeJob: Job? = null
+    private var fadeTargetGain: Float = 1f
+    private var pendingFadeEndAction: FadeEndAction? = null
+    private var pendingFadeIn: Boolean = false
+    /** True while the fade completion itself pauses/stops the player,
+     *  so the playWhenReady listener does not treat it as external. */
+    private var applyingFadeEndAction: Boolean = false
+
+    private enum class FadeEndAction { PAUSE, STOP }
     private lateinit var outputMonitor: OutputMonitor
     private var bitPerfectState: BitPerfectState = BitPerfectState.OFF
     val queueManager = QueueManager()
@@ -227,9 +249,11 @@ class PlaybackService : MediaLibraryService() {
      * resolved (with Keystore credentials) by the network module, and
      * local/content via Media3 defaults. UA/proxy/timeout are read at
      * every stream open, so setting changes apply to the next stream or
-     * reconnect without restarting the service.
+     * reconnect without restarting the service. HLS items (.m3u8 /
+     * HLS MIME type) route to HlsMediaSource over the same data-source
+     * factory, so playlists and segments get the same UA/proxy.
      */
-    private fun mediaSourceFactory(): DefaultMediaSourceFactory {
+    private fun mediaSourceFactory(): MediaSource.Factory {
         val credentials = CredentialStore(this)
         val store = NetworkSourceStore(this, credentials)
         val proxyStore = ProxyStore(this, credentials)
@@ -239,10 +263,10 @@ class PlaybackService : MediaLibraryService() {
         val userAgent = { StreamBus.settings.value.sanitized().userAgent }
         val proxy = { proxyStore.current() to proxyStore.password() }
         val networkFactory = NetworkDataSource.Factory(store, timeoutMs, userAgent, proxy)
-        return DefaultMediaSourceFactory(this)
-            .setDataSourceFactory(
-                StreamDataSourceFactory(this, networkFactory, userAgent, proxy, timeoutMs),
-            )
+        return NavoraMediaSourceFactory(
+            this,
+            StreamDataSourceFactory(this, networkFactory, userAgent, proxy, timeoutMs),
+        )
     }
 
     private fun loadControl(helper: Boolean = false): DefaultLoadControl {
@@ -310,7 +334,49 @@ class PlaybackService : MediaLibraryService() {
 
         player.addListener(playerListener)
 
-        mediaSession = MediaLibrarySession.Builder(this, player, libraryCallback)
+        // The session gets a forwarding player so external surfaces
+        // (notification, Bluetooth, Android Auto, lock screen) go
+        // through the same play/pause/stop paths as the UI instead of
+        // calling the raw player: that is what makes the play/pause
+        // fade, restore-if-empty and stop-notification behaviour apply
+        // there too. Everything else delegates untouched.
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun play() {
+                this@PlaybackService.play()
+            }
+
+            override fun pause() {
+                this@PlaybackService.pause()
+            }
+
+            override fun stop() {
+                stopPlayback()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady) {
+                    this@PlaybackService.play()
+                } else {
+                    this@PlaybackService.pause()
+                }
+            }
+
+            override fun seekTo(positionMs: Long) {
+                interruptFadeForSeek()
+                super.seekTo(positionMs)
+            }
+
+            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                // A same-item seek fires no transition to cancel a fade;
+                // a different item is handled by the transition listener.
+                if (mediaItemIndex == player.currentMediaItemIndex) {
+                    interruptFadeForSeek()
+                }
+                super.seekTo(mediaItemIndex, positionMs)
+            }
+        }
+
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
             .apply { nowPlayingContentIntent()?.let { setSessionActivity(it) } }
             .build()
 
@@ -369,6 +435,8 @@ class PlaybackService : MediaLibraryService() {
                 )
                 applyReplayGain()
             },
+            // Play/pause fade composes with the crossfade gains.
+            externalGain = { fadeGain },
         )
 
         // Live DSP settings from the UI, coalesced: a slider drag emits per
@@ -792,6 +860,10 @@ class PlaybackService : MediaLibraryService() {
         runCatching { unregisterReceiver(deviceReceiver) }
         runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
         headsetPressJob?.cancel()
+        fadeJob?.cancel()
+        fadeJob = null
+        pendingFadeEndAction = null
+        pendingFadeIn = false
         idleCloseJob?.cancel()
         restoreJob?.cancel()
         artworkExtractionJob?.cancel()
@@ -913,6 +985,8 @@ class PlaybackService : MediaLibraryService() {
         val wasPlaying = player.playWhenReady
         queueManager.removeAt(index)
         if (queueManager.isEmpty) {
+            cancelFadeRamp(restoreGain = 1f)
+            pendingFadeIn = false
             player.stop()
             player.clearMediaItems()
             playerTrimmed = false
@@ -960,6 +1034,8 @@ class PlaybackService : MediaLibraryService() {
             sleepState = null
         }
         playerTrimmed = false
+        cancelFadeRamp(restoreGain = 1f)
+        pendingFadeIn = false
         player.stop()
         player.clearMediaItems()
         // Empty timeline: Media3 removes the notification on update.
@@ -993,12 +1069,48 @@ class PlaybackService : MediaLibraryService() {
             restoreQueue()
         } else {
             applyJumpBackIfNeeded()
-            if (player.playbackState == Player.STATE_ENDED) {
+            val wasEnded = player.playbackState == Player.STATE_ENDED
+            if (wasEnded) {
                 // Replay the finished item from its start.
                 player.seekTo(queueManager.currentIndex.coerceAtLeast(0), 0L)
             }
             if (needsPrepare()) player.prepare()
-            player.play()
+            val fadeMs = playPauseFadeMs()
+            when {
+                fadeMs <= 0 -> {
+                    // Instant: never leave a faded gain behind.
+                    cancelFadeRamp(restoreGain = 1f)
+                    pendingFadeIn = false
+                    player.play()
+                }
+                // Already fading in (or waiting to): keep that ramp.
+                pendingFadeIn ||
+                    (fadeJob?.isActive == true && fadeTargetGain == 1f) ->
+                    player.play()
+                // Fading out to pause/stop: cancel that intent and ramp
+                // back up from the current gain instead of cutting in.
+                pendingFadeEndAction != null -> {
+                    startFadeRamp(targetGain = 1f, fullDurationMs = fadeMs, endAction = null)
+                    player.play()
+                }
+                // Fresh start from paused/stopped/ended: begin silent,
+                // ramp up once audio is actually playing (not while
+                // buffering, or a slow stream would spend the fade in
+                // silence). ENDED keeps playWhenReady true, hence wasEnded.
+                !player.playWhenReady || wasEnded -> {
+                    fadeGain = 0f
+                    applyFadeGain()
+                    pendingFadeIn = true
+                    player.play()
+                    if (player.isPlaying) startPendingFadeIn()
+                }
+                fadeGain < 1f -> {
+                    pendingFadeIn = true
+                    player.play()
+                    if (player.isPlaying) startPendingFadeIn()
+                }
+                else -> player.play()
+            }
             maybeArmSleepTimerFromSettings()
         }
         if (!muteActionInProgress) wasPlayingBeforeMute = false
@@ -1010,7 +1122,29 @@ class PlaybackService : MediaLibraryService() {
         // A pause during restore cancels the recorded play intent.
         pendingPlayIntent = false
         pendingRestoreAction = null
-        player.pause()
+        val fadeMs = playPauseFadeMs()
+        when {
+            // Already fading out to pause: let that ramp finish.
+            pendingFadeEndAction == FadeEndAction.PAUSE &&
+                fadeJob?.isActive == true -> Unit
+            // Audible right now: ramp to silence first, then pause.
+            // Buffering/paused/ended has nothing to fade, so it stays
+            // instant (a disconnect pause must never blast the speaker
+            // while a ramp runs; becoming-noisy also bypasses this).
+            fadeMs > 0 && player.isPlaying -> {
+                pendingFadeIn = false
+                startFadeRamp(
+                    targetGain = 0f,
+                    fullDurationMs = fadeMs,
+                    endAction = FadeEndAction.PAUSE,
+                )
+            }
+            else -> {
+                cancelFadeRamp(restoreGain = 1f)
+                pendingFadeIn = false
+                player.pause()
+            }
+        }
         persistQueueMeta()
         // A manual pause while muted cancels a pending unmute-resume.
         if (!muteActionInProgress) wasPlayingBeforeMute = false
@@ -1018,13 +1152,151 @@ class PlaybackService : MediaLibraryService() {
 
     fun togglePlayPause() {
         // playWhenReady, not isPlaying: toggling while buffering must pause,
-        // not "play" again.
+        // not "play" again. Mid fade-out the player still reports
+        // playWhenReady, but the user's intent is already "pausing", so
+        // a toggle there means play (cancel the ramp back up).
         when {
             queueManager.isEmpty && restoreJob?.isActive == true ->
                 pendingPlayIntent = !pendingPlayIntent
             queueManager.isEmpty -> play()
+            pendingFadeEndAction != null -> play()
             player.playWhenReady -> pause()
             else -> play()
+        }
+    }
+
+    // Play/pause fade internals -------------------------------------------
+
+    private fun playPauseFadeMs(): Int =
+        ControlBus.settings.value.sanitized().playPauseFadeMs
+
+    /** Write fadeGain x crossfadeGain to the player(s), exactly. */
+    private fun applyFadeGain() {
+        if (!::player.isInitialized) return
+        val cf = crossfader
+        if (cf != null) {
+            cf.refreshVolumes()
+        } else {
+            player.volume = PlayPauseFade.composeGain(fadeGain, 1f)
+        }
+    }
+
+    /**
+     * Ramp [fadeGain] to [targetGain]; [fullDurationMs] is the setting
+     * for a full 0..1 ramp and the actual duration scales with the
+     * distance (reversing a half fade takes half the time). On
+     * completion [endAction] (pause/stop) is applied. A zero duration
+     * completes synchronously: 0 ms in settings means instant.
+     */
+    private fun startFadeRamp(
+        targetGain: Float,
+        fullDurationMs: Int,
+        endAction: FadeEndAction?,
+    ) {
+        fadeJob?.cancel()
+        fadeJob = null
+        pendingFadeEndAction = endAction
+        fadeTargetGain = targetGain.coerceIn(0f, 1f)
+        val startGain = fadeGain
+        val durationMs = PlayPauseFade.rampDurationMs(
+            startGain, fadeTargetGain, fullDurationMs,
+        )
+        if (durationMs <= 0L) {
+            fadeGain = fadeTargetGain
+            applyFadeGain()
+            completeFadeEndAction()
+            return
+        }
+        fadeJob = scope.launch {
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            while (isActive) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                fadeGain = PlayPauseFade.gainAt(
+                    startGain, fadeTargetGain, elapsed, durationMs,
+                )
+                applyFadeGain()
+                if (elapsed >= durationMs) break
+                delay(minOf(FADE_TICK_MS, durationMs - elapsed))
+            }
+            if (isActive) {
+                // Exact endpoint, never a 0.999f leftover.
+                fadeGain = fadeTargetGain
+                applyFadeGain()
+                fadeJob = null
+                completeFadeEndAction()
+            }
+        }
+    }
+
+    /** Apply the pause/stop a finished fade-out was heading for. */
+    private fun completeFadeEndAction() {
+        val action = pendingFadeEndAction ?: return
+        pendingFadeEndAction = null
+        applyingFadeEndAction = true
+        try {
+            when (action) {
+                FadeEndAction.PAUSE -> player.pause()
+                FadeEndAction.STOP -> {
+                    player.stop()
+                    setIdleNotificationSuppressed(true)
+                    publishState()
+                }
+            }
+        } finally {
+            applyingFadeEndAction = false
+        }
+        if (action == FadeEndAction.STOP) {
+            // Stopped is silent anyway; restore full gain so a later
+            // external (session) play can never start stuck silent.
+            // A faded pause keeps gain 0 so the next play fades in.
+            fadeGain = 1f
+            applyFadeGain()
+        }
+    }
+
+    /** Cancel any ramp; optionally restore an exact gain. */
+    private fun cancelFadeRamp(restoreGain: Float?) {
+        fadeJob?.cancel()
+        fadeJob = null
+        pendingFadeEndAction = null
+        if (restoreGain != null) {
+            fadeGain = restoreGain.coerceIn(0f, 1f)
+            applyFadeGain()
+        }
+    }
+
+    /** Start the fade-in once audio is actually playing. */
+    private fun startPendingFadeIn() {
+        if (!pendingFadeIn) return
+        pendingFadeIn = false
+        val fadeMs = playPauseFadeMs()
+        if (fadeMs <= 0) {
+            fadeGain = 1f
+            applyFadeGain()
+        } else {
+            startFadeRamp(targetGain = 1f, fullDurationMs = fadeMs, endAction = null)
+        }
+    }
+
+    /**
+     * A seek/restart command interrupts a fade: fading out means the
+     * user wants to hear the new position (cancel the pause/stop and
+     * ramp back up); fading in jumps straight to full gain.
+     */
+    private fun interruptFadeForSeek() {
+        when {
+            pendingFadeEndAction != null -> startFadeRamp(
+                targetGain = 1f,
+                fullDurationMs = playPauseFadeMs(),
+                endAction = null,
+            )
+            pendingFadeIn -> {
+                pendingFadeIn = false
+                fadeGain = 1f
+                applyFadeGain()
+            }
+            fadeJob?.isActive == true && fadeTargetGain == 1f ->
+                cancelFadeRamp(restoreGain = 1f)
         }
     }
 
@@ -1058,8 +1330,11 @@ class PlaybackService : MediaLibraryService() {
                 player.seekTo(0, 0L)
                 player.play()
             }
-            recover && queueManager.queue.isNotEmpty() ->
+            recover && queueManager.queue.isNotEmpty() -> {
+                // Same-item seek: no transition fires to cancel a fade.
+                interruptFadeForSeek()
                 player.seekTo(queueManager.currentIndex.coerceAtLeast(0), 0L)
+            }
             else -> return
         }
         if (recover) player.prepare()
@@ -1081,21 +1356,69 @@ class PlaybackService : MediaLibraryService() {
             player.playbackState == Player.STATE_ENDED
         // Classic behaviour: restart the track unless we are near its start.
         when {
-            player.currentPosition > 3_000 && !recover -> player.seekTo(0L)
+            player.currentPosition > 3_000 && !recover -> {
+                interruptFadeForSeek()
+                player.seekTo(0L)
+            }
             playerTrimmed -> {
                 // Explicit pick of the previous track; suspension stays on.
                 val target = queueManager.currentIndex - 1
-                if (target >= 0) seekToIndex(target) else player.seekTo(0L)
+                if (target >= 0) {
+                    seekToIndex(target)
+                } else {
+                    interruptFadeForSeek()
+                    player.seekTo(0L)
+                }
             }
             player.hasPreviousMediaItem() -> player.seekToPreviousMediaItem()
-            else -> player.seekTo(
-                queueManager.currentIndex.coerceAtLeast(0), 0L,
-            )
+            else -> {
+                interruptFadeForSeek()
+                player.seekTo(queueManager.currentIndex.coerceAtLeast(0), 0L)
+            }
+        }
+        if (recover) player.prepare()
+    }
+
+    /**
+     * The previous track itself (button PREVIOUS), never a restart.
+     * While paused it stays paused, like [next]; the trimmed explicit
+     * pick plays, matching [previousInternal]'s trimmed branch.
+     */
+    fun previousTrack() {
+        if (queueManager.isEmpty) {
+            restoreQueue {
+                previousTrackInternal()
+                play()
+            }
+            return
+        }
+        previousTrackInternal()
+    }
+
+    private fun previousTrackInternal() {
+        val recover = needsPrepare() ||
+            player.playbackState == Player.STATE_ENDED
+        when {
+            playerTrimmed -> {
+                val target = queueManager.currentIndex - 1
+                if (target >= 0) {
+                    seekToIndex(target)
+                } else {
+                    interruptFadeForSeek()
+                    player.seekTo(0L)
+                }
+            }
+            player.hasPreviousMediaItem() -> player.seekToPreviousMediaItem()
+            else -> {
+                interruptFadeForSeek()
+                player.seekTo(queueManager.currentIndex.coerceAtLeast(0), 0L)
+            }
         }
         if (recover) player.prepare()
     }
 
     fun seekTo(positionMs: Long) {
+        interruptFadeForSeek()
         val recover = needsPrepare()
         player.seekTo(positionMs.coerceAtLeast(0L))
         if (recover) player.prepare()
@@ -1116,7 +1439,9 @@ class PlaybackService : MediaLibraryService() {
             val recover = needsPrepare()
             player.seekTo(index, 0L)
             if (recover) player.prepare()
-            player.play()
+            // Through play() so picking a track from a faded pause
+            // fades in instead of starting stuck silent at gain 0.
+            play()
             maybeArmSleepTimerFromSettings()
         }
     }
@@ -1247,14 +1572,32 @@ class PlaybackService : MediaLibraryService() {
         // A stop during restore cancels the recorded play intent, like pause.
         pendingPlayIntent = false
         pendingRestoreAction = null
-        player.stop()
-        // STOP must dismiss the notification: with the idle mode at ALWAYS
-        // Media3 would repost it for the stopped (STATE_IDLE, queue kept)
-        // player. NEVER only affects the idle state — a later pause still
-        // shows — and play()/loadQueueIntoPlayer restore ALWAYS.
-        setIdleNotificationSuppressed(true)
+        val fadeMs = playPauseFadeMs()
+        if (fadeMs > 0 && player.isPlaying &&
+            !(pendingFadeEndAction == FadeEndAction.STOP &&
+                fadeJob?.isActive == true)
+        ) {
+            // Ramp to silence first; completeFadeEndAction stops and
+            // suppresses the idle notification when the ramp lands.
+            pendingFadeIn = false
+            startFadeRamp(
+                targetGain = 0f,
+                fullDurationMs = fadeMs,
+                endAction = FadeEndAction.STOP,
+            )
+        } else if (pendingFadeEndAction != FadeEndAction.STOP) {
+            cancelFadeRamp(restoreGain = 1f)
+            pendingFadeIn = false
+            player.stop()
+            // STOP must dismiss the notification: with the idle mode at
+            // ALWAYS Media3 would repost it for the stopped (STATE_IDLE,
+            // queue kept) player. NEVER only affects the idle state — a
+            // later pause still shows — and play()/loadQueueIntoPlayer
+            // restore ALWAYS.
+            setIdleNotificationSuppressed(true)
+            publishState()
+        }
         persistQueueMeta()
-        publishState()
     }
 
     // Phase 5 extended control commands --------------------------------------
@@ -1418,6 +1761,28 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
+     * Execute a selectable button action (headset presses; the volume
+     * double-press in the activity mirrors this through the controller).
+     * Every action goes through the same paths as the UI/remote
+     * commands, so fade, seek step and favorite persistence all apply.
+     * PREVIOUS is the previous track itself, not restart-if-deep.
+     */
+    fun executeButtonAction(action: ButtonAction) {
+        runCatching {
+            when (action) {
+                ButtonAction.NONE -> Unit
+                ButtonAction.PLAY_PAUSE -> togglePlayPause()
+                ButtonAction.NEXT -> next()
+                ButtonAction.PREVIOUS -> previousTrack()
+                ButtonAction.SEEK_FORWARD -> seekForward()
+                ButtonAction.SEEK_BACK -> seekBackward()
+                ButtonAction.STOP -> stopPlayback()
+                ButtonAction.FAVORITE -> toggleFavoriteCurrent()
+            }
+        }.onFailure { Log.e(TAG, "Button action $action failed", it) }
+    }
+
+    /**
      * Single entry point for every remote surface's command. [onSettled]
      * runs once the command has actually been applied — after the restore
      * when the queue had to be restored first (widget FGS handover).
@@ -1508,6 +1873,13 @@ class PlaybackService : MediaLibraryService() {
         // A freshly loaded queue gets its notification back even if a
         // previous STOP suppressed the idle one.
         setIdleNotificationSuppressed(false)
+        // Fade decision for the new queue, captured before the load:
+        // a load is a new command, so any ramp in flight is cancelled.
+        val wasPlayWhenReady = ::player.isInitialized && player.playWhenReady
+        val wasFadingOut = pendingFadeEndAction != null
+        val fadeMs = playPauseFadeMs()
+        cancelFadeRamp(restoreGain = null)
+        pendingFadeIn = false
         playerTrimmed = wantsTrim()
         if (playerTrimmed) {
             val current = queueManager.queue.getOrNull(startIndex)
@@ -1529,6 +1901,33 @@ class PlaybackService : MediaLibraryService() {
         player.repeatMode = playerRepeatMode()
         player.prepare()
         player.playWhenReady = playWhenReady
+        when {
+            // Paused load or fade off: full gain, the next play()
+            // decides about fading in. Never leave gain 0 behind.
+            !playWhenReady || fadeMs <= 0 -> {
+                fadeGain = 1f
+                applyFadeGain()
+            }
+            // Explicit new queue mid fade-out: the pause/stop intent
+            // is cancelled, ramp back up from the current gain.
+            wasFadingOut -> startFadeRamp(
+                targetGain = 1f, fullDurationMs = fadeMs, endAction = null,
+            )
+            // Starting from paused/stopped (tap a track, resume on
+            // start): fade in once audio is playing.
+            !wasPlayWhenReady -> {
+                fadeGain = 0f
+                applyFadeGain()
+                pendingFadeIn = true
+                if (player.isPlaying) startPendingFadeIn()
+            }
+            // Track switch while already playing (shuffle reload,
+            // trim refresh): full gain at once, no fade.
+            else -> {
+                fadeGain = 1f
+                applyFadeGain()
+            }
+        }
         updateWakeMode()
         applyReplayGain()
         publishState()
@@ -2022,6 +2421,10 @@ class PlaybackService : MediaLibraryService() {
         }
         consecutiveErrorSkips++
         val wantPlay = player.playWhenReady
+        // An automatic skip is not a user track pick: a fade-out to
+        // pause/stop in flight keeps its intent on the skipped-to track
+        // (the transition handler would otherwise ramp back up).
+        val fadeEndAction = pendingFadeEndAction
         Log.w(
             TAG,
             "Skipping unplayable track at $current " +
@@ -2030,11 +2433,50 @@ class PlaybackService : MediaLibraryService() {
         player.seekTo(nextIndex, 0L)
         player.prepare()
         player.playWhenReady = wantPlay
+        if (fadeEndAction != null && wantPlay) {
+            startFadeRamp(
+                targetGain = 0f,
+                fullDurationMs = playPauseFadeMs(),
+                endAction = fadeEndAction,
+            )
+        }
         publishState(error = null)
         return true
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Our own fade completion pausing/stopping is not external.
+            if (applyingFadeEndAction) return
+            if (playWhenReady) {
+                // External resume (notification/session/Bluetooth) after
+                // a faded pause: gain is still 0 and no ramp is running,
+                // so arm the fade-in here or it would play stuck silent.
+                // Our own play() arms pendingFadeIn/the ramp itself.
+                if (fadeGain < 1f && fadeJob?.isActive != true &&
+                    !pendingFadeIn && pendingFadeEndAction == null
+                ) {
+                    if (playPauseFadeMs() > 0) {
+                        pendingFadeIn = true
+                        if (player.isPlaying) startPendingFadeIn()
+                    } else {
+                        fadeGain = 1f
+                        applyFadeGain()
+                    }
+                }
+            } else if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                // External pause/stop/becoming-noisy: audio already cut,
+                // so cancel any ramp and restore exact full gain for
+                // the next start. Audio-focus loss is transient and
+                // ExoPlayer resumes by itself, so it must not cancel a
+                // user's fade-out-to-pause intent.
+                if (fadeJob?.isActive == true || pendingFadeIn) {
+                    cancelFadeRamp(restoreGain = 1f)
+                    pendingFadeIn = false
+                }
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 // The idle ticker polls slowly; do not count the gap.
@@ -2042,6 +2484,8 @@ class PlaybackService : MediaLibraryService() {
                 // Covers session/headset play that bypasses play() above;
                 // play() already cleared pausedAtMs when it applied the jump.
                 applyJumpBackIfNeeded()
+                // Fade-in starts when audio is audible, not buffering.
+                startPendingFadeIn()
             } else if (!player.playWhenReady &&
                 player.playbackState != Player.STATE_ENDED
             ) {
@@ -2058,6 +2502,44 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // A track change cancels a play/pause fade ramp. Exceptions:
+            // a crossfade's own seek (the fade composes with it, both
+            // songs keep fading) and playlist changes (loadQueueIntoPlayer
+            // already made the fade decision for the new queue).
+            if (crossfader?.isFading != true &&
+                reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+            ) {
+                when {
+                    pendingFadeEndAction != null &&
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> {
+                        // User picked another track mid fade-out: they
+                        // want to hear it, so cancel pause/stop, ramp up.
+                        startFadeRamp(
+                            targetGain = 1f,
+                            fullDurationMs = playPauseFadeMs(),
+                            endAction = null,
+                        )
+                    }
+                    pendingFadeEndAction != null -> {
+                        // Natural advance/repeat mid fade-out: the
+                        // pause/stop intent stands, apply it now instead
+                        // of ramping on the new track.
+                        fadeJob?.cancel()
+                        fadeJob = null
+                        fadeGain = 0f
+                        applyFadeGain()
+                        completeFadeEndAction()
+                    }
+                    pendingFadeIn ||
+                        (fadeJob?.isActive == true && fadeTargetGain == 1f) -> {
+                        cancelFadeRamp(restoreGain = 1f)
+                        pendingFadeIn = false
+                    }
+                    // Faded pause (gain 0, no ramp) then a seek to
+                    // another track while paused: stay silent-paused;
+                    // play() will fade in. Nothing to cancel.
+                }
+            }
             pausedAtMs = 0L
             abRepeatStartMs = null
             abRepeatEndMs = null
@@ -2129,17 +2611,46 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMetadata(metadata: androidx.media3.common.Metadata) {
+            var icyTitle: String? = null
+            var id3Title: String? = null
+            var id3Artist: String? = null
             for (i in 0 until metadata.length()) {
-                val entry = metadata.get(i)
-                if (entry is IcyInfo) {
-                    // Stream-controlled text: cap it before it reaches
-                    // state, the widget broadcast and the notification.
-                    val title = entry.title?.trim()?.take(512)?.takeIf { it.isNotEmpty() }
-                    if (title != streamTitle) {
-                        streamTitle = title
-                        publishState()
+                when (val entry = metadata.get(i)) {
+                    is IcyInfo -> icyTitle = entry.title
+                    is TextInformationFrame -> when (entry.id) {
+                        "TIT2" -> id3Title = entry.value
+                        "TPE1" -> id3Artist = entry.value
                     }
                 }
+            }
+            // ICY is the live title for progressive radio. HLS has no
+            // ICY; its segments may carry ID3 (TIT2/TPE1), which is the
+            // honest equivalent — used only for HLS tracks, so a local
+            // file's tags never masquerade as a live stream title, and
+            // a segment without ID3 keeps the previous title instead of
+            // clearing it. No title is ever invented: with neither, the
+            // station/track name stays.
+            val current = queueManager.current
+            val title = when {
+                !icyTitle.isNullOrBlank() -> icyTitle.orEmpty()
+                id3Title != null && current != null &&
+                    HlsStream.isHls(current.uri, current.mimeType) -> {
+                    val artist = id3Artist?.trim()?.takeIf { it.isNotEmpty() }
+                    val song = id3Title.trim()
+                    if (artist != null && !song.contains(artist, ignoreCase = true)) {
+                        "$artist - $song"
+                    } else {
+                        song
+                    }
+                }
+                else -> return
+            }
+            // Stream-controlled text: cap it before it reaches state,
+            // the widget broadcast and the notification.
+            val capped = title.trim().take(512).takeIf { it.isNotEmpty() }
+            if (capped != streamTitle) {
+                streamTitle = capped
+                publishState()
             }
         }
 
@@ -2254,7 +2765,14 @@ class PlaybackService : MediaLibraryService() {
         MediaItem.Builder()
             .setMediaId(id.toString())
             .setUri(Uri.parse(uri))
-            .apply { mimeType?.let { setMimeType(it) } }
+            .apply {
+                // Tag HLS even when the stored track has no MIME type
+                // (persisted queues, URL imports), so the media-source
+                // factory routes it to HlsMediaSource.
+                val mime = mimeType
+                    ?: HlsStream.MIME_TYPE.takeIf { HlsStream.isHls(uri) }
+                mime?.let { setMimeType(it) }
+            }
             .apply {
                 // CUE track: play only its segment of the album file.
                 if (cueStartMs > 0 || cueEndMs > cueStartMs) {
@@ -2494,14 +3012,15 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             intent: Intent,
         ): Boolean {
-            // Headset presses (phase 5 + W5): single = play/pause after a
-            // short wait, double = next, triple = previous track. With
-            // triple off, double still fires immediately as before; with
-            // triple on, the gesture resolves when the window expires.
+            // Headset presses: selectable single/double/triple actions
+            // (defaults reproduce the old fixed play/pause, next,
+            // previous-track behaviour; the legacy booleans no longer
+            // drive this). A press fires immediately only when no
+            // higher count is configured, otherwise the gesture
+            // resolves when the window expires. Intercepted even when
+            // every action is NONE, so NONE really means "do nothing"
+            // instead of the session default toggling playback.
             val control = ControlBus.settings.value.sanitized()
-            if (!control.headsetDoublePressNext && !control.headsetTriplePressPrev) {
-                return super.onMediaButtonEvent(session, controller, intent)
-            }
             val event = if (android.os.Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             } else {
@@ -2517,31 +3036,34 @@ class PlaybackService : MediaLibraryService() {
             }
             headsetPressJob?.cancel()
             headsetPressCount++
-            when {
-                control.headsetTriplePressPrev && headsetPressCount >= 3 -> {
+            val single = control.headsetSinglePress
+            val double = control.headsetDoublePress
+            val triple = control.headsetTriplePress
+            if (HeadsetPressLogic.shouldFireImmediately(
+                    headsetPressCount, single, double, triple,
+                )
+            ) {
+                val count = headsetPressCount
+                headsetPressCount = 0
+                executeButtonAction(
+                    HeadsetPressLogic.actionForCount(count, single, double, triple),
+                )
+            } else {
+                headsetPressJob = scope.launch {
+                    delay(HEADSET_PRESS_WINDOW_MS)
+                    val count = headsetPressCount
                     headsetPressCount = 0
-                    // Previous track itself, not previous()'s restart-if-deep.
-                    if (player.hasPreviousMediaItem()) {
-                        player.seekToPreviousMediaItem()
-                    } else {
-                        player.seekTo(0L)
-                    }
-                }
-                !control.headsetTriplePressPrev && headsetPressCount >= 2 -> {
-                    headsetPressCount = 0
-                    next()
-                }
-                else -> {
-                    headsetPressJob = scope.launch {
-                        delay(420)
-                        val count = headsetPressCount
-                        headsetPressCount = 0
-                        if (count >= 2 && control.headsetDoublePressNext) {
-                            next()
-                        } else {
-                            togglePlayPause()
-                        }
-                    }
+                    // Re-read settings at resolve time: the user may
+                    // have changed the actions inside the window.
+                    val latest = ControlBus.settings.value.sanitized()
+                    executeButtonAction(
+                        HeadsetPressLogic.actionForCount(
+                            count,
+                            latest.headsetSinglePress,
+                            latest.headsetDoublePress,
+                            latest.headsetTriplePress,
+                        ),
+                    )
                 }
             }
             return true
@@ -2773,6 +3295,10 @@ class PlaybackService : MediaLibraryService() {
         private const val TAG = "PlaybackService"
         private const val LONG_PAUSE_MS = 5 * 60_000L
         private const val JUMP_BACK_MS = 10_000L
+        /** Play/pause fade ramp tick; ~60 fps keeps steps inaudible. */
+        private const val FADE_TICK_MS = 16L
+        /** Window to tell headset single/double/triple presses apart. */
+        private const val HEADSET_PRESS_WINDOW_MS = 420L
 
         /** Broadcast the app widget/Tile receiver listens to. */
         const val ACTION_SURFACE_UPDATE =

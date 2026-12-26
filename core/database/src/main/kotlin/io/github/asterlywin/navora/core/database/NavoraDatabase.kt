@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QueueMetaEntity::class,
         BookmarkEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class NavoraDatabase : RoomDatabase() {
@@ -124,6 +124,24 @@ abstract class NavoraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 4 -> 5: playlist groups (AIMP folders) and the per-playlist
+         * resume point. Pure additions with defaults — existing playlists
+         * read back ungrouped with no resume point; nothing is rewritten.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN groupName TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN resumeTrackId INTEGER")
+                db.execSQL(
+                    "ALTER TABLE playlists ADD COLUMN resumePositionMs INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE playlists ADD COLUMN resumeIndex INTEGER NOT NULL DEFAULT -1",
+                )
+            }
+        }
+
         @Volatile
         private var instance: NavoraDatabase? = null
 
@@ -133,7 +151,7 @@ abstract class NavoraDatabase : RoomDatabase() {
                     context.applicationContext,
                     NavoraDatabase::class.java,
                     "navora.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build().also { instance = it }
             }
     }

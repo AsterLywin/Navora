@@ -35,6 +35,16 @@ data class PersistedQueue(
     val suspended: Boolean = false,
 )
 
+/**
+ * A deleted playlist exactly as it was — the raw row (name, kind, rules,
+ * group, resume, timestamps) plus its ordered track ids — so undo
+ * restores it bit for bit instead of approximating it from the UI model.
+ */
+data class DeletedPlaylistSnapshot(
+    val entity: PlaylistEntity,
+    val trackIds: List<Long>,
+)
+
 /** Everything a backup carries from the database side, one snapshot. */
 data class BackupDbData(
     val playlists: List<BackupPlaylist>,
@@ -87,9 +97,41 @@ class LibraryRepository(private val db: NavoraDatabase) {
         db.withTransaction {
             ids.chunked(CHUNK).forEach { trackDao.deleteByIds(it) }
             playlistDao.pruneOrphanTracks()
+            ids.chunked(CHUNK).forEach { playlistDao.clearResumeForTracks(it) }
             bookmarkDao.pruneOrphans()
         }
         refreshSmartPlaylists()
+    }
+
+    /**
+     * Find-missing-files relink: the same library row now points at the
+     * file's new location. Rating, statistics, favorite, bookmarks and
+     * playlist membership are keyed by track id and survive untouched.
+     * [folderPath]/[sourceRoot] null keeps the stored value (a MediaStore
+     * relink knows the new folder; a SAF relink knows both). False when
+     * the track row no longer exists.
+     */
+    suspend fun relinkTrack(
+        trackId: Long,
+        newUri: String,
+        folderPath: String? = null,
+        sourceRoot: String? = null,
+        source: io.github.asterlywin.navora.core.model.TrackSource? = null,
+    ): Boolean {
+        if (newUri.isBlank()) return false
+        return db.withTransaction {
+            val old = trackDao.byId(trackId) ?: return@withTransaction false
+            trackDao.relink(
+                id = trackId,
+                uri = newUri.take(8_192),
+                folderPath = (folderPath ?: old.folderPath).take(2_048),
+                sourceRoot = (sourceRoot ?: old.sourceRoot).take(8_192),
+                // Adopting the candidate's source keeps the row consistent
+                // with the scan that owns that location, so the next
+                // rescan keeps (and uri-adopts) it instead of pruning it.
+                source = source?.name ?: old.source,
+            ) > 0
+        }
     }
 
     suspend fun setFavorite(id: Long, favorite: Boolean) {
@@ -125,23 +167,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
             // let a favorite/rating/play landing between the read and the
             // REPLACE upsert be silently overwritten by the stale copy.
             val existing = trackDao.allOnce().associateBy { it.id }
-            val merged = unique.map { track ->
-                val old = existing[track.id]
-                if (old == null) {
-                    track
-                } else {
-                    track.copy(
-                        isFavorite = old.isFavorite,
-                        rating = old.rating,
-                        playCount = old.playCount,
-                        lastPlayedAtMs = old.lastPlayedAtMs,
-                        totalListenedMs = old.totalListenedMs,
-                        replayGainTrackDb = track.replayGainTrackDb ?: old.replayGainTrackDb,
-                        replayGainAlbumDb = track.replayGainAlbumDb ?: old.replayGainAlbumDb,
-                        replayGainTrackPeak = track.replayGainTrackPeak ?: old.replayGainTrackPeak,
-                        replayGainAlbumPeak = track.replayGainAlbumPeak ?: old.replayGainAlbumPeak,
-                    )
-                }
+            val merged = mergeScan(unique, existing, withReplayGain = true) {
+                it.source == "MEDIASTORE"
             }
             // Diff-only upsert: a rescan that changed nothing must not rewrite
             // every row (REPLACE also churns the FTS index and re-emits the
@@ -178,15 +205,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
         db.withTransaction {
             // Snapshot inside the transaction (see applyScan).
             val existing = trackDao.allOnce().associateBy { it.id }
-            val merged = unique.map { track ->
-                val old = existing[track.id]
-                if (old == null) track else track.copy(
-                    isFavorite = old.isFavorite,
-                    rating = old.rating,
-                    playCount = old.playCount,
-                    lastPlayedAtMs = old.lastPlayedAtMs,
-                    totalListenedMs = old.totalListenedMs,
-                )
+            val merged = mergeScan(unique, existing, withReplayGain = false) {
+                it.source == "SAF" && it.sourceRoot == rootUri
             }
             val keep = merged.mapTo(HashSet()) { it.id }
             val missing = existing.values
@@ -306,6 +326,9 @@ class LibraryRepository(private val db: NavoraDatabase) {
             val newId = playlistDao.insertPlaylist(
                 entity.copy(
                     id = 0, name = copyName, createdAtMs = now, modifiedAtMs = now,
+                    // The copy keeps the group but starts with no resume
+                    // point: it has never been played from.
+                    resumeTrackId = null, resumePositionMs = 0L, resumeIndex = -1,
                 ),
             )
             playlistDao.replaceTracks(newId, playlistDao.playlistTrackIds(id))
@@ -323,6 +346,64 @@ class LibraryRepository(private val db: NavoraDatabase) {
     suspend fun deletePlaylists(ids: List<Long>) {
         ids.forEach { deletePlaylist(it) }
     }
+
+    /** Move a playlist into group [groupName] (blank/null ungroups it). */
+    suspend fun setPlaylistGroup(id: Long, groupName: String?) {
+        playlistDao.setGroup(
+            id,
+            groupName?.trim()?.take(120)?.takeIf { it.isNotEmpty() },
+            System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * Save where playback from this playlist currently is (AIMP
+     * Resume/Restart). Called by the playlists UI while its queue plays;
+     * the playback service can call the same method once it tracks queue
+     * origin. Cheap single-row update, no modified-time stamp.
+     */
+    suspend fun savePlaylistResume(
+        playlistId: Long,
+        trackId: Long,
+        positionMs: Long,
+        index: Int,
+    ) {
+        if (index < 0) return
+        playlistDao.saveResume(
+            playlistId, trackId, positionMs.coerceAtLeast(0L), index,
+        )
+    }
+
+    /** Restart-from-beginning: drop the resume point. */
+    suspend fun clearPlaylistResume(playlistId: Long) =
+        playlistDao.clearResume(playlistId)
+
+    /**
+     * Exact snapshot of a playlist (row + ordered track ids) taken before
+     * a delete, for the undo snackbar. Null when it does not exist.
+     */
+    suspend fun snapshotPlaylist(id: Long): DeletedPlaylistSnapshot? =
+        db.withTransaction {
+            val entity = playlistDao.playlistById(id)
+                ?: return@withTransaction null
+            DeletedPlaylistSnapshot(entity, playlistDao.playlistTrackIds(id))
+        }
+
+    /**
+     * Undo a playlist delete: re-insert the snapshot under its original
+     * id (AUTOINCREMENT never reissues it, so nothing can collide) with
+     * tracks, order, group and resume exactly as they were. If the id is
+     * somehow taken again, the playlist comes back under a fresh id
+     * instead of failing. Returns the restored playlist id.
+     */
+    suspend fun restorePlaylist(snapshot: DeletedPlaylistSnapshot): Long =
+        db.withTransaction {
+            val taken = playlistDao.playlistById(snapshot.entity.id) != null
+            val entity = if (taken) snapshot.entity.copy(id = 0) else snapshot.entity
+            val id = playlistDao.insertPlaylist(entity)
+            playlistDao.replaceTracks(id, snapshot.trackIds)
+            id
+        }
 
     /**
      * W7 "Update content" (audit §3-7): smart playlists re-evaluate; manual
@@ -355,21 +436,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
         val counts = playlistDao.allPlaylistTracksOnce().groupingBy { it.playlistId }
             .eachCount()
         return playlistDao.allPlaylistsOnce().map { entity ->
-            Playlist(
-                id = entity.id,
-                name = entity.name,
-                createdAtMs = entity.createdAtMs,
-                modifiedAtMs = entity.modifiedAtMs,
-                trackCount = counts[entity.id] ?: 0,
-                kind = runCatching { PlaylistKind.valueOf(entity.kind) }
-                    .getOrDefault(PlaylistKind.MANUAL),
-                autoUpdate = entity.autoUpdate,
-                rules = if (entity.kind == PlaylistKind.SMART.name) {
-                    SmartPlaylistEngine.decode(entity.rules)
-                } else {
-                    null
-                },
-            )
+            entity.toPlaylist(counts[entity.id] ?: 0)
         }
     }
 
@@ -396,21 +463,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
         val grouped = playlistDao.allPlaylistTracksOnce()
             .groupBy({ it.playlistId }, { it.trackId })
         val playlists = playlistDao.allPlaylistsOnce().map { entity ->
-            Playlist(
-                id = entity.id,
-                name = entity.name,
-                createdAtMs = entity.createdAtMs,
-                modifiedAtMs = entity.modifiedAtMs,
-                trackCount = grouped[entity.id]?.size ?: 0,
-                kind = runCatching { PlaylistKind.valueOf(entity.kind) }
-                    .getOrDefault(PlaylistKind.MANUAL),
-                autoUpdate = entity.autoUpdate,
-                rules = if (entity.kind == PlaylistKind.SMART.name) {
-                    SmartPlaylistEngine.decode(entity.rules)
-                } else {
-                    null
-                },
-            )
+            entity.toPlaylist(grouped[entity.id]?.size ?: 0)
         }
         val playlistTracks = grouped.mapValues { (_, ids) ->
             ids.mapNotNull { byId[it] }
@@ -668,6 +721,26 @@ class LibraryRepository(private val db: NavoraDatabase) {
                 tracks = playlistTracks[entity.id].orEmpty()
                     .mapNotNull { byId[it] }
                     .map { BackupTrackRef.of(it) },
+                groupName = entity.groupName,
+                // Resume rides as a track ref; a resume track that left
+                // the library exports as no resume point, not a dangling one.
+                resumeTrack = entity.resumeTrackId
+                    ?.let { byId[it] }
+                    ?.let { BackupTrackRef.of(it) },
+                resumePositionMs = if (entity.resumeTrackId != null &&
+                    byId[entity.resumeTrackId] != null
+                ) {
+                    entity.resumePositionMs.coerceAtLeast(0L)
+                } else {
+                    0L
+                },
+                resumeIndex = if (entity.resumeTrackId != null &&
+                    byId[entity.resumeTrackId] != null
+                ) {
+                    entity.resumeIndex
+                } else {
+                    -1
+                },
             )
         }
         val trackData = tracks
@@ -761,14 +834,42 @@ class LibraryRepository(private val db: NavoraDatabase) {
                         } else {
                             null
                         },
+                        groupName = playlist.groupName?.trim()?.take(120)
+                            ?.takeIf { it.isNotEmpty() },
                     ),
                 )
-                val ids = playlist.tracks.mapNotNull { ref ->
+                // Keep each restored track's original index so the resume
+                // index can shift onto the survivors like the queue's does.
+                val matched = playlist.tracks.mapIndexedNotNull { index, ref ->
                     val track = matcher.match(ref)
-                    if (track == null) playlistTracksSkipped++ else playlistTracksRestored++
-                    track?.id
+                    if (track == null) {
+                        playlistTracksSkipped++
+                        null
+                    } else {
+                        playlistTracksRestored++
+                        index to track.id
+                    }
                 }
-                playlistDao.replaceTracks(newId, ids)
+                playlistDao.replaceTracks(newId, matched.map { it.second })
+                // Resume: only when its track matched on this install.
+                // The index is recomputed from the matched occurrence at
+                // (or nearest before) the saved index; position survives.
+                val resumeTrack = playlist.resumeTrack?.let { matcher.match(it) }
+                if (resumeTrack != null && playlist.resumeIndex >= 0) {
+                    val occurrence = matched.indexOfLast { (originalIndex, trackId) ->
+                        trackId == resumeTrack.id &&
+                            originalIndex <= playlist.resumeIndex
+                    }.takeIf { it >= 0 }
+                        ?: matched.indexOfFirst { it.second == resumeTrack.id }
+                    if (occurrence >= 0) {
+                        playlistDao.saveResume(
+                            newId,
+                            resumeTrack.id,
+                            playlist.resumePositionMs.coerceAtLeast(0L),
+                            occurrence,
+                        )
+                    }
+                }
             }
             for (data in backup.trackData) {
                 val track = matcher.match(data.ref)
@@ -935,6 +1036,67 @@ class LibraryRepository(private val db: NavoraDatabase) {
     }
 }
 
+/**
+ * Merge a fresh scan with stored rows. User data (favorite/rating/stats)
+ * follows the track id as before — and, since find-missing-files relink,
+ * also the URI: a relinked row keeps its old id but points at the file's
+ * new location, so the next scan sees that URI under a NEW id. Without
+ * adoption the scan would insert a duplicate row and prune the relinked
+ * one (rating and playlist membership with it). Adoption only fires when
+ * exactly one adoptable stored row carries the URI and that row's id is
+ * not itself in the scan; ambiguity keeps the old behavior.
+ */
+private fun mergeScan(
+    scanned: List<Track>,
+    existing: Map<Long, TrackEntity>,
+    withReplayGain: Boolean,
+    adoptable: (TrackEntity) -> Boolean,
+): List<Track> {
+    val scannedIds = scanned.mapTo(HashSet()) { it.id }
+    val adoptByUri = existing.values
+        .filter { adoptable(it) && it.id !in scannedIds }
+        .groupBy { it.uri }
+        .filterValues { it.size == 1 }
+        .mapValues { it.value.single() }
+        .toMutableMap()
+    return scanned.map { track ->
+        val byId = existing[track.id]
+        val old = byId ?: adoptByUri.remove(track.uri)
+        if (old == null) {
+            track
+        } else {
+            track.copy(
+                id = old.id,
+                isFavorite = old.isFavorite,
+                rating = old.rating,
+                playCount = old.playCount,
+                lastPlayedAtMs = old.lastPlayedAtMs,
+                totalListenedMs = old.totalListenedMs,
+                replayGainTrackDb = if (withReplayGain) {
+                    track.replayGainTrackDb ?: old.replayGainTrackDb
+                } else {
+                    track.replayGainTrackDb
+                },
+                replayGainAlbumDb = if (withReplayGain) {
+                    track.replayGainAlbumDb ?: old.replayGainAlbumDb
+                } else {
+                    track.replayGainAlbumDb
+                },
+                replayGainTrackPeak = if (withReplayGain) {
+                    track.replayGainTrackPeak ?: old.replayGainTrackPeak
+                } else {
+                    track.replayGainTrackPeak
+                },
+                replayGainAlbumPeak = if (withReplayGain) {
+                    track.replayGainAlbumPeak ?: old.replayGainAlbumPeak
+                } else {
+                    track.replayGainAlbumPeak
+                },
+            )
+        }
+    }
+}
+
 /** 30 days: beyond any real track, below every overflow in position math. */
 private const val MAX_DURATION_MS: Long = 30L * 24 * 60 * 60 * 1000
 
@@ -987,5 +1149,32 @@ private fun PlaylistWithCount.toPlaylist(): Playlist {
         } else {
             null
         },
+        groupName = groupName,
+        resumeTrackId = resumeTrackId,
+        resumePositionMs = resumePositionMs.coerceAtLeast(0L),
+        resumeIndex = resumeIndex,
+    )
+}
+
+private fun PlaylistEntity.toPlaylist(trackCount: Int): Playlist {
+    val playlistKind = runCatching { PlaylistKind.valueOf(kind) }
+        .getOrDefault(PlaylistKind.MANUAL)
+    return Playlist(
+        id = id,
+        name = name,
+        createdAtMs = createdAtMs,
+        modifiedAtMs = modifiedAtMs,
+        trackCount = trackCount,
+        kind = playlistKind,
+        autoUpdate = autoUpdate,
+        rules = if (playlistKind == PlaylistKind.SMART) {
+            SmartPlaylistEngine.decode(rules)
+        } else {
+            null
+        },
+        groupName = groupName,
+        resumeTrackId = resumeTrackId,
+        resumePositionMs = resumePositionMs.coerceAtLeast(0L),
+        resumeIndex = resumeIndex,
     )
 }

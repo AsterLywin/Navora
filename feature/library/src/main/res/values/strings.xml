@@ -107,4 +107,23 @@
     <string name="library_filter_year_to">Year to</string>
     <string name="library_filter_folder">Folder contains</string>
     <string name="library_empty_filter">No tracks match the active filter.</string>
+    <string name="goto_album">Go to album</string>
+    <string name="goto_artist">Go to artist</string>
+    <string name="missing_title">Find missing files</string>
+    <string name="missing_checking">Checking files… %1$d / %2$d</string>
+    <string name="missing_searching">Searching for the moved files…</string>
+    <string name="missing_cancel">Cancel</string>
+    <string name="missing_none">No missing files. Every local track was found.</string>
+    <string name="missing_found_count">%1$d track(s) could not be found.</string>
+    <string name="missing_network_skipped">%1$d network/radio track(s) skipped — nothing local to find.</string>
+    <string name="missing_relinkable">Found: %1$s</string>
+    <string name="missing_ambiguous">%1$d possible matches — not relinked automatically</string>
+    <string name="missing_no_match">No match found</string>
+    <string name="missing_relink">Relink %1$d</string>
+    <string name="missing_remove">Remove missing</string>
+    <string name="missing_remove_title">Remove missing tracks?</string>
+    <string name="missing_remove_body">%1$d track(s) will be removed from the library and from playlists. Files on the device are not touched.</string>
+    <string name="missing_relinked">Relinked %1$d track(s).</string>
+    <string name="missing_removed">Removed %1$d track(s).</string>
+    <string name="missing_failed">The missing-files check failed.</string>
 </resources>

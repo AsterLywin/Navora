@@ -20,6 +20,9 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class AppLanguage { SYSTEM, PERSIAN, ENGLISH }
 
+/** Selectable action for volume-button double-press and headset presses. */
+enum class ButtonAction { NONE, PLAY_PAUSE, NEXT, PREVIOUS, SEEK_FORWARD, SEEK_BACK, STOP, FAVORITE }
+
 /** W5: requested screen orientation; SYSTEM follows the device. */
 enum class ScreenOrientation { SYSTEM, PORTRAIT, LANDSCAPE }
 
@@ -238,6 +241,18 @@ data class NavoraSettings(
     /** Last AIMP sorting template + Reverse used on a playlist (audit §4-1). */
     val playlistSortTemplate: SortTemplate = SortTemplate.DISPLAYED_TEXT,
     val playlistSortReverse: Boolean = false,
+    /** Play/pause fade duration ms, 0..3000; 0 = instant (AIMP fade). */
+    val playPauseFadeMs: Int = 300,
+    /** Volume-up double-press action inside the app; NONE = volume only. */
+    val volumeUpDoublePress: ButtonAction = ButtonAction.NONE,
+    /** Volume-down double-press action inside the app; NONE = volume only. */
+    val volumeDownDoublePress: ButtonAction = ButtonAction.NONE,
+    /** Headset single/double/triple press actions (defaults = old behaviour). */
+    val headsetSinglePress: ButtonAction = ButtonAction.PLAY_PAUSE,
+    val headsetDoublePress: ButtonAction = ButtonAction.NEXT,
+    val headsetTriplePress: ButtonAction = ButtonAction.PREVIOUS,
+    /** Recent SAF copy/move destination tree URIs, newest first, max 5. */
+    val recentDestinations: List<String> = emptyList(),
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -390,6 +405,13 @@ data class NavoraSettings(
         put(KEY_FILE_BROWSER_SORT_ASC, fileBrowserSortAscending.toString())
         put(KEY_PLAYLIST_SORT_TEMPLATE, playlistSortTemplate.name)
         put(KEY_PLAYLIST_SORT_REVERSE, playlistSortReverse.toString())
+        put(KEY_PLAY_PAUSE_FADE_MS, playPauseFadeMs.coerceIn(0, 3000).toString())
+        put(KEY_VOLUME_UP_DOUBLE, volumeUpDoublePress.name)
+        put(KEY_VOLUME_DOWN_DOUBLE, volumeDownDoublePress.name)
+        put(KEY_HEADSET_SINGLE, headsetSinglePress.name)
+        put(KEY_HEADSET_DOUBLE, headsetDoublePress.name)
+        put(KEY_HEADSET_TRIPLE, headsetTriplePress.name)
+        put(KEY_RECENT_DESTINATIONS, recentDestinations.take(5).joinToString("\n"))
     }
 
     companion object {
@@ -482,6 +504,13 @@ data class NavoraSettings(
         const val KEY_FILE_BROWSER_SORT_ASC = "file_browser_sort_ascending"
         const val KEY_PLAYLIST_SORT_TEMPLATE = "playlist_sort_template"
         const val KEY_PLAYLIST_SORT_REVERSE = "playlist_sort_reverse"
+        const val KEY_PLAY_PAUSE_FADE_MS = "play_pause_fade_ms"
+        const val KEY_VOLUME_UP_DOUBLE = "volume_up_double_press"
+        const val KEY_VOLUME_DOWN_DOUBLE = "volume_down_double_press"
+        const val KEY_HEADSET_SINGLE = "headset_single_press"
+        const val KEY_HEADSET_DOUBLE = "headset_double_press"
+        const val KEY_HEADSET_TRIPLE = "headset_triple_press"
+        const val KEY_RECENT_DESTINATIONS = "recent_destinations"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -686,14 +715,35 @@ data class NavoraSettings(
                 ),
                 playlistSortReverse = map[KEY_PLAYLIST_SORT_REVERSE]
                     ?.toBooleanStrictOrNull() ?: defaults.playlistSortReverse,
+                playPauseFadeMs = (map[KEY_PLAY_PAUSE_FADE_MS]?.toIntOrNull()
+                    ?: defaults.playPauseFadeMs).coerceIn(0, 3000),
+                volumeUpDoublePress = enumOrDefault(map[KEY_VOLUME_UP_DOUBLE], defaults.volumeUpDoublePress),
+                volumeDownDoublePress = enumOrDefault(map[KEY_VOLUME_DOWN_DOUBLE], defaults.volumeDownDoublePress),
+                headsetSinglePress = enumOrDefault(map[KEY_HEADSET_SINGLE], defaults.headsetSinglePress),
+                headsetDoublePress = enumOrDefault(map[KEY_HEADSET_DOUBLE], defaults.headsetDoublePress),
+                headsetTriplePress = enumOrDefault(map[KEY_HEADSET_TRIPLE], defaults.headsetTriplePress),
+                recentDestinations = map[KEY_RECENT_DESTINATIONS]
+                    ?.split("\n")?.asSequence()?.map { it.trim().take(8_192) }
+                    ?.filter { it.startsWith("content://") }
+                    ?.distinct()?.take(5)?.toList()
+                    ?: defaults.recentDestinations,
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.
-            return parsed.copy(
-                equalizer = parsed.equalizer.copy(
-                    preampDb = parsed.eqPreampDb,
-                    quality = parsed.eqQuality,
-                    userPresetName = parsed.eqUserPresetName,
+            // Legacy headset toggles: off meant "no action" before selectable actions.
+            val migrated = parsed.copy(
+                headsetDoublePress = if (map[KEY_HEADSET_DOUBLE] == null && !parsed.headsetDoublePressNext) {
+                    ButtonAction.NONE
+                } else parsed.headsetDoublePress,
+                headsetTriplePress = if (map[KEY_HEADSET_TRIPLE] == null && !parsed.headsetTriplePressPrev) {
+                    ButtonAction.NONE
+                } else parsed.headsetTriplePress,
+            )
+            return migrated.copy(
+                equalizer = migrated.equalizer.copy(
+                    preampDb = migrated.eqPreampDb,
+                    quality = migrated.eqQuality,
+                    userPresetName = migrated.eqUserPresetName,
                 ),
             )
         }

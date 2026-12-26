@@ -138,4 +138,21 @@
   <string name="eq_preset_electronic">Electronic</string>
   <string name="eq_preset_acoustic">Acoustic</string>
   <string name="eq_preset_loudness">Loudness</string>
+  <string name="eq_preset_metal">Metal</string>
+  <string name="eq_preset_hip_hop">Hip-hop</string>
+  <string name="eq_preset_dance">Dance</string>
+  <string name="eq_preset_blues">Blues</string>
+  <string name="eq_preset_folk">Folk</string>
+  <string name="eq_preset_country">Country</string>
+  <string name="eq_preset_rnb">R&amp;B</string>
+  <string name="eq_preset_reggae">Reggae</string>
+  <string name="eq_preset_piano">Piano</string>
+  <string name="eq_preset_speech">Speech</string>
+  <string name="eq_preset_soft">Soft</string>
+  <string name="eq_preset_powerful">Powerful</string>
+  <string name="nowplaying_jump_to_time">Jump to time</string>
+  <string name="nowplaying_jump_hint">Minutes:seconds, for example 1:30</string>
+  <string name="nowplaying_jump_error">Enter a time like 1:30.</string>
+  <string name="nowplaying_jump_go">Go</string>
+  <string name="nowplaying_jump_cancel">Cancel</string>
 </resources>

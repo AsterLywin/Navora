@@ -178,6 +178,9 @@ class TrackMenuActions(
     val rating: Int = 0,
     /** Opens the rating page inside this menu; null hides the item. */
     val onSetRating: ((Int) -> Unit)? = null,
+    /** AIMP "Go to album/artist" (§3-5); null hides when tag is blank. */
+    val goToAlbum: (() -> Unit)? = null,
+    val goToArtist: (() -> Unit)? = null,
 )
 
 private enum class MenuPage { MAIN, QUEUE, SEND_TO, RATING }
@@ -252,6 +255,8 @@ fun TrackContextMenu(
                         onClick = { page = MenuPage.RATING },
                     )
                 }
+                MenuItem(R.string.menu_go_to_album, actions.goToAlbum, onDismiss)
+                MenuItem(R.string.menu_go_to_artist, actions.goToArtist, onDismiss)
                 MenuItem(R.string.menu_set_ringtone, actions.setRingtone, onDismiss)
                 MenuItem(R.string.menu_remove_from_queue, actions.queueRemove, onDismiss)
                 MenuItem(R.string.menu_remove_from_playlist, actions.removeFromPlaylist, onDismiss)

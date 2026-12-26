@@ -127,6 +127,7 @@ class ServicePlaybackController(context: Context) : PlaybackController {
     override fun togglePlayPause() = command { it.togglePlayPause() }
     override fun next() = command { it.next() }
     override fun previous() = command { it.previous() }
+    override fun previousTrack() = command { it.previousTrack() }
     override fun seekTo(positionMs: Long) = command { it.seekTo(positionMs) }
     override fun seekToIndex(index: Int) = command { it.seekToIndex(index) }
     override fun setShuffle(enabled: Boolean) = command { it.setShuffle(enabled) }

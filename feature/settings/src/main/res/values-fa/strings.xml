@@ -62,8 +62,10 @@
   <string name="controls_resume_bluetooth_desc">با وصل شدن دستگاه صوتی بلوتوثی پخش شروع شود</string>
   <string name="controls_pause_bluetooth">مکث با قطع بلوتوث</string>
   <string name="controls_pause_bluetooth_desc">با قطع دستگاه صوتی بلوتوثی پخش مکث شود</string>
-  <string name="controls_headset_double">دوبار زدن هدست = بعدی</string>
-  <string name="controls_headset_double_desc">دکمه هدست را دوبار بزن تا آهنگ بعدی بیاید</string>
+  <string name="controls_headset_single">یک‌بار زدن دکمه هدست</string>
+  <string name="controls_headset_double">دوبار زدن دکمه هدست</string>
+  <string name="controls_volume_up_double">دوبار زدن دکمه افزایش صدا</string>
+  <string name="controls_volume_down_double">دوبار زدن دکمه کاهش صدا</string>
   <string name="controls_seek_step">گام جلو/عقب</string>
   <string name="controls_seek_step_value">%d ثانیه</string>
   <string name="controls_widget_hint">ویجت، Tile تنظیمات سریع، میان‌بر لانچر و Android Auto خودکار با پخش همگام می‌مانند.</string>
@@ -199,8 +201,10 @@
   <string name="settings_pause_on_mute_desc">وقتی صدا به صفر رسید پخش مکث شود</string>
   <string name="settings_play_on_unmute">پخش وقتی صدا برگشت</string>
   <string name="settings_play_on_unmute_desc">وقتی صدا غیرصفر شد پخش ادامه پیدا کند</string>
-  <string name="settings_headset_triple">سه‌بار زدن هدست = قبلی</string>
-  <string name="settings_headset_triple_desc">دکمه هدست را سه بار بزن تا آهنگ قبلی بیاید</string>
+  <string name="settings_headset_triple">سه‌بار زدن دکمه هدست</string>
+  <string name="settings_play_pause_fade">فید پخش/مکث</string>
+  <string name="settings_play_pause_fade_desc">هنگام پخش صدا به‌تدریج زیاد و هنگام مکث یا توقف به‌تدریج کم شود؛ خاموش یعنی فوری</string>
+  <string name="settings_value_ms">%1$d میلی‌ثانیه</string>
   <string name="settings_user_agent">عامل کاربر</string>
   <string name="settings_user_agent_desc">هویتی که به سرورهای استریم فرستاده می‌شود</string>
   <string name="user_agent_navora">ناوُرا</string>

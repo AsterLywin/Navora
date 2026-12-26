@@ -8,6 +8,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -20,6 +21,9 @@ import io.github.asterlywin.navora.core.settingsschema.AppFont
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
+import io.github.asterlywin.navora.core.ui.NightBoundary
+import io.github.asterlywin.navora.core.ui.rememberNightBoundaryTick
+import java.time.LocalDateTime
 
 /**
  * Shadow-mask identity (docs/IDENTITY-fa.md): deep black, cold silver, sharp
@@ -100,14 +104,34 @@ fun NavoraTheme(
     textScalePercent: Int = 100,
     /** Installed file theme (phase 7); when set it wins over the ready theme. */
     fileTheme: FileTheme? = null,
+    /**
+     * Night schedule: when enabled, the dark theme applies inside the
+     * [nightStartHour]..[nightEndHour] window and flips live at the
+     * boundary while the app is open (no polling; one delay to the next
+     * boundary). Pass the user's base [themeMode] here, not a
+     * pre-computed night override — the override is computed inside so
+     * the end-of-night flip can revert to the base mode.
+     */
+    nightScheduleEnabled: Boolean = false,
+    nightStartHour: Int = 22,
+    nightEndHour: Int = 7,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
-    val dark = fileTheme?.dark ?: (when (themeMode) {
+    // Reading the tick in this scope recomposes the theme at each
+    // night boundary (the tick value itself is only a trigger).
+    val nightTick by rememberNightBoundaryTick(
+        nightScheduleEnabled, nightStartHour, nightEndHour,
+    )
+    val nightNow = nightScheduleEnabled && nightTick >= 0 &&
+        NightBoundary.isNightAt(
+            LocalDateTime.now().hour, nightStartHour, nightEndHour,
+        )
+    val dark = fileTheme?.dark ?: ((when (themeMode) {
         ThemeMode.SYSTEM -> systemDark
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
-    } && readyTheme != ReadyTheme.PORCELAIN)
+    } || nightNow) && readyTheme != ReadyTheme.PORCELAIN)
     val palette = fileTheme?.let(::paletteForFileTheme) ?: paletteFor(readyTheme, dark)
     val primary = fileTheme?.let { Color(it.accent) } ?: Color(accent.argb)
     val scheme = if (dark) {

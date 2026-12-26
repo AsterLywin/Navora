@@ -110,11 +110,12 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.withContext
 
-private val AUDIO_EXTENSIONS = setOf(
-    "mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "flac", "wav", "aiff", "aif",
+internal val AUDIO_EXTENSIONS = setOf(
+    "mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "flac", "fla",
+    "wav", "aiff", "aif",
 )
 
-private fun SafEntry.isAudio(): Boolean =
+internal fun SafEntry.isAudio(): Boolean =
     !isDirectory && (
         mimeType?.startsWith("audio/") == true ||
             name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS

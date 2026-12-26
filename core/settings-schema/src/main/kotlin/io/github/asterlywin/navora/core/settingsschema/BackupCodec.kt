@@ -97,6 +97,15 @@ object BackupCodec {
                 append(",\"rules\":")
                 val rules = playlist.rules
                 if (rules == null) append("null") else append(jsonString(rules))
+                append(",\"groupName\":")
+                val groupName = playlist.groupName
+                if (groupName == null) append("null") else append(jsonString(groupName))
+                append(",\"resumeTrack\":")
+                val resumeTrack = playlist.resumeTrack
+                if (resumeTrack == null) append("null") else append(encodeRef(resumeTrack))
+                append(",\"resumePositionMs\":")
+                    .append(playlist.resumePositionMs.coerceAtLeast(0L))
+                append(",\"resumeIndex\":").append(playlist.resumeIndex.coerceAtLeast(-1))
                 append(",\"tracks\":[")
                 playlist.tracks.forEachIndexed { j, ref ->
                     if (j > 0) append(',')
@@ -267,6 +276,20 @@ object BackupCodec {
                             modifiedAtMs = obj.optionalLong("modifiedAtMs")
                                 .coerceAtLeast(0L),
                             rules = obj.nullableString("rules"),
+                            groupName = if (obj.containsKey("groupName")) {
+                                obj.nullableString("groupName")?.take(256)
+                            } else {
+                                null
+                            },
+                            resumeTrack = obj["resumeTrack"]?.let { decodeRef(it) },
+                            resumePositionMs = obj.optionalLong("resumePositionMs")
+                                .coerceIn(0L, 86_400_000L),
+                            resumeIndex = if (obj.containsKey("resumeIndex")) {
+                                obj.optionalLong("resumeIndex")
+                                    .coerceIn(-1L, 1_000_000L).toInt()
+                            } else {
+                                -1
+                            },
                             tracks = obj.list("tracks", MAX_TRACKS_PER_PLAYLIST)
                                 .also {
                                     totalPlaylistTracks += it.size

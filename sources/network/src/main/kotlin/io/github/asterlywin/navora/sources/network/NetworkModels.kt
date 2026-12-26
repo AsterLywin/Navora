@@ -66,6 +66,9 @@ data class RadioStation(
         folderPath = "",
         source = TrackSource.RADIO,
         sourceRoot = id,
+        // HLS stations carry their MIME type so the player routes them
+        // to the HLS source even if the URL is later rewritten.
+        mimeType = if (HlsStream.isHls(url)) HlsStream.MIME_TYPE else null,
     )
 
     companion object {
@@ -95,6 +98,9 @@ data class NetworkEntry(
         val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus",
             "flac", "wav", "aiff", "aif",
+            // An .m3u8 on a network source is an HLS stream the player
+            // can open; a plain .m3u stays a station playlist, not audio.
+            "m3u8",
         )
     }
 }
@@ -182,6 +188,7 @@ fun NetworkEntry.toTrack(source: NetworkSourceConfig): Track {
         dateAddedSec = if (modifiedMs > 0) modifiedMs / 1000 else 0L,
         source = TrackSource.NETWORK,
         sourceRoot = source.id,
+        mimeType = if (HlsStream.isHls(path)) HlsStream.MIME_TYPE else null,
     )
 }
 

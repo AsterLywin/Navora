@@ -3,6 +3,7 @@ package io.github.asterlywin.navora.player.api
 import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.dspmath.LevelReading
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.settingsschema.ButtonAction
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -102,6 +103,16 @@ interface PlaybackController {
     fun togglePlayPause()
     fun next()
     fun previous()
+
+    /**
+     * The previous track itself, never [previous]'s restart-if-deep
+     * behaviour. Button actions (headset/volume PREVIOUS) mean a track
+     * change, so they use this; the default keeps old implementations
+     * working by delegating to [previous].
+     */
+    fun previousTrack() {
+        previous()
+    }
     fun seekTo(positionMs: Long)
     fun seekToIndex(index: Int)
     fun setShuffle(enabled: Boolean)
@@ -196,8 +207,20 @@ data class ControlSettings(
     val showLibraryInAuto: Boolean = true,
     val showFavoritesInAuto: Boolean = true,
     val showFoldersInAuto: Boolean = true,
+    /** Play/pause fade duration ms, 0..3000; 0 = instant. Mirrored from
+     *  NavoraSettings.playPauseFadeMs by SettingsStore. */
+    val playPauseFadeMs: Int = 300,
+    /** Selectable headset press actions, mirrored from NavoraSettings.
+     *  Defaults reproduce the old fixed behaviour (single = play/pause,
+     *  double = next, triple = previous track); the legacy
+     *  [headsetDoublePressNext]/[headsetTriplePressPrev] booleans above
+     *  are kept harmless for old backups and no longer drive behaviour. */
+    val headsetSinglePress: ButtonAction = ButtonAction.PLAY_PAUSE,
+    val headsetDoublePress: ButtonAction = ButtonAction.NEXT,
+    val headsetTriplePress: ButtonAction = ButtonAction.PREVIOUS,
 ) {
     fun sanitized(): ControlSettings = copy(
+        playPauseFadeMs = playPauseFadeMs.coerceIn(0, PlayPauseFade.MAX_FADE_MS),
         seekStepSeconds = seekStepSeconds.coerceIn(5, 60),
         autoBookmarkThresholdSeconds = autoBookmarkThresholdSeconds.coerceIn(0, 24 * 60 * 60),
         autoCloseIdleMinutes = autoCloseIdleMinutes.coerceIn(0, 24 * 60),

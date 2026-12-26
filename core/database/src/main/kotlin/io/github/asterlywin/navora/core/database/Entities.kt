@@ -139,6 +139,15 @@ data class PlaylistEntity(
     val modifiedAtMs: Long = 0L,
     /** Encoded SmartPlaylistRules for smart playlists, null for manual ones. */
     val rules: String? = null,
+    /** AIMP playlist group (folder) name; null = ungrouped (v5). */
+    val groupName: String? = null,
+    /**
+     * Per-playlist resume point (v5): track id + its playlist index +
+     * position inside it. Null track / -1 index = no resume point.
+     */
+    val resumeTrackId: Long? = null,
+    val resumePositionMs: Long = 0L,
+    val resumeIndex: Int = -1,
 )
 
 @Entity(

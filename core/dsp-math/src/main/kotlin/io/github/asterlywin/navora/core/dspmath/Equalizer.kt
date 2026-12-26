@@ -204,6 +204,20 @@ enum class EqualizerPreset(val gainsDb: List<Float>) {
     ELECTRONIC(listOf(7f, 7f, 6f, 4f, 2f, 1f, 0f, 0f, -1f, -2f, -1f, 0f, 1f, 2f, 3f, 4f, 5f, 6f, 6f, 6f)),
     ACOUSTIC(listOf(5f, 4f, 4f, 3f, 3f, 2f, 1f, 1f, 1f, 2f, 3f, 3f, 3f, 2f, 2f, 2f, 2f, 1f, 1f, 1f)),
     LOUDNESS(listOf(7f, 6f, 5f, 4f, 2f, 0f, -1f, -2f, -2f, -2f, -1f, 0f, 1f, 3f, 4f, 5f, 6f, 7f, 7f, 7f)),
+    // Twelve more built-ins (24 total, AIMP parity): genre and use curves
+    // on the same 20 bands, all distinct so matching() stays unambiguous.
+    METAL(listOf(6f, 6f, 5f, 4f, 3f, 2f, 0f, -1f, -2f, -2f, -1f, 0f, 2f, 3f, 4f, 5f, 6f, 6f, 6f, 5f)),
+    HIP_HOP(listOf(8f, 8f, 7f, 6f, 5f, 3f, 2f, 1f, 0f, -1f, -1f, 0f, 1f, 2f, 3f, 3f, 4f, 4f, 4f, 3f)),
+    DANCE(listOf(7f, 7f, 6f, 5f, 3f, 2f, 1f, 0f, -1f, -1f, 0f, 1f, 2f, 3f, 4f, 5f, 5f, 6f, 6f, 5f)),
+    BLUES(listOf(4f, 4f, 3f, 3f, 3f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 3f, 3f, 4f, 4f, 4f, 3f)),
+    FOLK(listOf(3f, 3f, 2f, 2f, 2f, 1f, 1f, 2f, 2f, 3f, 3f, 3f, 3f, 2f, 2f, 1f, 1f, 0f, 0f, -1f)),
+    COUNTRY(listOf(4f, 4f, 3f, 2f, 2f, 1f, 1f, 1f, 2f, 3f, 3f, 3f, 2f, 2f, 2f, 2f, 3f, 3f, 4f, 3f)),
+    RNB(listOf(6f, 6f, 5f, 4f, 3f, 2f, 1f, 1f, 1f, 2f, 3f, 3f, 2f, 2f, 2f, 3f, 3f, 4f, 4f, 3f)),
+    REGGAE(listOf(6f, 6f, 5f, 4f, 3f, 2f, 1f, 0f, 0f, 1f, 2f, 2f, 1f, 0f, 0f, 1f, 2f, 3f, 3f, 2f)),
+    PIANO(listOf(2f, 2f, 2f, 1f, 1f, 1f, 1f, 1f, 2f, 2f, 3f, 3f, 3f, 3f, 3f, 2f, 2f, 2f, 1f, 1f)),
+    SPEECH(listOf(-6f, -5f, -4f, -3f, -2f, -1f, 0f, 2f, 4f, 5f, 5f, 5f, 4f, 3f, 2f, 1f, 0f, -1f, -2f, -3f)),
+    SOFT(listOf(3f, 3f, 2f, 2f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, -1f, -2f, -3f, -4f, -5f, -6f)),
+    POWERFUL(listOf(8f, 7f, 6f, 5f, 4f, 3f, 2f, 1f, 0f, 0f, 0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 7f, 6f)),
     CUSTOM(List(20) { 0f }),
     USER(List(20) { 0f }),
     ;

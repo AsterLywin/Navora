@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +15,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -110,6 +112,7 @@ import io.github.asterlywin.navora.core.media.LyricsSidecarWriter
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
 import io.github.asterlywin.navora.core.media.TagEditor
 import io.github.asterlywin.navora.core.model.ProxyConfig
+import io.github.asterlywin.navora.core.model.GoToTarget
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.NavoraBackup
 import io.github.asterlywin.navora.core.model.TrackSource
@@ -117,6 +120,7 @@ import io.github.asterlywin.navora.core.settingsschema.BackupCodec
 import io.github.asterlywin.navora.core.settingsschema.BackupError
 import io.github.asterlywin.navora.core.settingsschema.BackupResult
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
+import io.github.asterlywin.navora.core.settingsschema.ButtonAction
 import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
@@ -140,6 +144,7 @@ import io.github.asterlywin.navora.feature.nowplaying.BookmarkManagerScreen
 import io.github.asterlywin.navora.feature.nowplaying.NowPlayingScreen
 import io.github.asterlywin.navora.feature.nowplaying.QueueManagerScreen
 import io.github.asterlywin.navora.feature.playlists.PlaylistsScreen
+import io.github.asterlywin.navora.feature.playlists.ResumeOrigin
 import io.github.asterlywin.navora.feature.files.FileInfoDialog
 import io.github.asterlywin.navora.feature.files.FilesScreen
 import io.github.asterlywin.navora.feature.settings.SettingsScreen
@@ -150,6 +155,7 @@ import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
 import io.github.asterlywin.navora.core.settingsschema.ThemeFileCodec
 import io.github.asterlywin.navora.core.settingsschema.ThemeFileError
 import io.github.asterlywin.navora.core.settingsschema.ThemeFileResult
+import io.github.asterlywin.navora.player.api.VolumeDoublePressDetector
 import io.github.asterlywin.navora.player.service.ServicePlaybackController
 import io.github.asterlywin.navora.sources.local.LocalMusicSource
 import io.github.asterlywin.navora.sources.local.SafLibrary
@@ -160,7 +166,6 @@ import io.github.asterlywin.navora.sources.network.javaProxyFor
 import io.github.asterlywin.navora.sources.network.testProxyConnection
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Calendar
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -171,6 +176,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
 
     private lateinit var container: AppContainer
+    private val volumeDoublePress = VolumeDoublePressDetector()
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
     private var pendingShortcut by mutableStateOf<String?>(null)
     private var pendingVoiceQuery by mutableStateOf<String?>(null)
@@ -232,17 +238,8 @@ class MainActivity : ComponentActivity() {
                     ScreenOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                 }
             }
-            // W5 night schedule: dark inside the night window. Recomputed on
-            // settings change/recomposition; crossing the boundary while the
-            // app sits open flips on the next settings change, not by clock.
-            val effectiveThemeMode =
-                if (settings.nightScheduleEnabled &&
-                    settings.isNightAt(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
-                ) {
-                    ThemeMode.DARK
-                } else {
-                    settings.themeMode
-                }
+            // Night schedule: NavoraTheme owns the boundary timer, so the
+            // theme flips live at start/end hour while the app sits open.
             // A corrupt/missing installed theme falls back to the ready
             // theme; it can never break the app (phase 7 acceptance).
             // ThemeStore.get reads + decodes a file; doing it in
@@ -258,7 +255,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             NavoraTheme(
-                themeMode = effectiveThemeMode,
+                themeMode = settings.themeMode,
+                nightScheduleEnabled = settings.nightScheduleEnabled,
+                nightStartHour = settings.nightStartHour,
+                nightEndHour = settings.nightEndHour,
                 accent = settings.accent,
                 readyTheme = settings.readyTheme,
                 fontChoice = settings.fontChoice,
@@ -287,6 +287,65 @@ class MainActivity : ComponentActivity() {
         pendingExternalUri = extractAudioUri(intent)
         pendingShortcut = intent.getStringExtra(EXTRA_SHORTCUT)
         pendingVoiceQuery = extractVoiceQuery(intent)
+    }
+
+    /**
+     * Volume-button double-press inside the app (AIMP): every press
+     * still changes the volume exactly as the system would — the key
+     * is handed to super first — and a second press of the same
+     * direction within the detector window additionally runs the
+     * configured action. NONE (the default) leaves behaviour
+     * completely unchanged. Long-press repeats only change volume.
+     * In-app only by design: with the screen off or another app in
+     * front, Android does not deliver volume keys here.
+     */
+    // ComponentActivity marks its override restricted; Activity's
+    // dispatchKeyEvent is public API and super is the only correct
+    // way to keep system volume behaviour.
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (!isVolumeKey || !::container.isInitialized) {
+            return super.dispatchKeyEvent(event)
+        }
+        val settings = container.settingsStore.settings.value
+        val action = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            settings.volumeUpDoublePress
+        } else {
+            settings.volumeDownDoublePress
+        }
+        if (action == ButtonAction.NONE) {
+            volumeDoublePress.reset()
+            return super.dispatchKeyEvent(event)
+        }
+        // Volume changes on every press, single or double.
+        val handled = super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount > 0) {
+                // Holding the button is not a double-press.
+                volumeDoublePress.reset()
+            } else if (volumeDoublePress.onPress(event.keyCode, event.eventTime)) {
+                executeVolumeDoublePressAction(action)
+            }
+        }
+        return handled
+    }
+
+    /** Mirrors the service's button-action execution via the controller. */
+    private fun executeVolumeDoublePressAction(action: ButtonAction) {
+        val controller = container.controller
+        when (action) {
+            ButtonAction.NONE -> Unit
+            ButtonAction.PLAY_PAUSE -> controller.togglePlayPause()
+            ButtonAction.NEXT -> controller.next()
+            // Previous track itself, not restart-if-deep.
+            ButtonAction.PREVIOUS -> controller.previousTrack()
+            ButtonAction.SEEK_FORWARD -> controller.seekForward()
+            ButtonAction.SEEK_BACK -> controller.seekBackward()
+            ButtonAction.STOP -> controller.stop()
+            ButtonAction.FAVORITE -> controller.toggleFavoriteCurrent()
+        }
     }
 
     /** Assistant/voice search: "play <query>" arrives as MEDIA_PLAY_FROM_SEARCH. */
@@ -846,7 +905,66 @@ private fun NavoraApp(
         onSendToPlaylists = { addToPlaylistTracks = it },
         onOpenQueue = { nowPlayingOpen = true },
         showMessage = ::showMessage,
+        recentDestinations = settings.recentDestinations,
+        onRecentDestinationsChange = { updated ->
+            container.settingsStore.update { it.copy(recentDestinations = updated) }
+        },
     )
+    // AIMP "Go to album/artist": playlists menu -> library detail.
+    var goToRequest by remember { mutableStateOf<GoToTarget?>(null) }
+    val goToCallbacks = rememberGoToCallbacks { target ->
+        goToRequest = target
+        navigate(Destination.LIBRARY)
+    }
+    // Per-playlist resume tracking at app level: PlaylistsScreen reports
+    // the queue origin; this collector keeps the resume point current
+    // even after leaving the playlists tab (background playback while
+    // the app process lives; the service persists the queue itself).
+    var playlistResumeOrigin by remember { mutableStateOf<ResumeOrigin?>(null) }
+    LaunchedEffect(playlistResumeOrigin) {
+        val origin = playlistResumeOrigin ?: return@LaunchedEffect
+        var lastTrackId: Long? = null
+        var lastIndex = -1
+        var lastPosition = -1L
+        var wasPlaying = false
+        container.controller.state.collect { state ->
+            val track = state.currentTrack ?: return@collect
+            val queueIds = state.queue.map { it.id }
+            val stillOurs = if (origin.shuffled) {
+                queueIds.sorted() == origin.queueTrackIds.sorted()
+            } else {
+                queueIds == origin.queueTrackIds
+            }
+            if (!stillOurs) {
+                if (playlistResumeOrigin == origin) playlistResumeOrigin = null
+                return@collect
+            }
+            val playlistIndex = if (origin.shuffled) {
+                origin.queueTrackIds.indexOf(track.id)
+                    .takeIf { it >= 0 }
+                    ?.let { origin.playlistIndices.getOrNull(it) }
+            } else {
+                origin.playlistIndices.getOrNull(state.currentIndex)
+            } ?: return@collect
+            val changed = track.id != lastTrackId ||
+                playlistIndex != lastIndex ||
+                kotlin.math.abs(state.positionMs - lastPosition) >= 5_000L ||
+                (wasPlaying && !state.playWhenReady &&
+                    state.positionMs != lastPosition)
+            if (changed) {
+                lastTrackId = track.id
+                lastIndex = playlistIndex
+                lastPosition = state.positionMs
+                runCatching {
+                    container.repository.savePlaylistResume(
+                        origin.playlistId, track.id,
+                        state.positionMs, playlistIndex,
+                    )
+                }
+            }
+            wasPlaying = state.playWhenReady
+        }
+    }
 
     // W7 "Create playlist from folder…": SAF tree picker owned by the host.
     // The picked folder becomes a persisted SAF root (same grant flow as
@@ -1308,6 +1426,8 @@ private fun NavoraApp(
                         controller = container.controller,
                         onAddToPlaylist = { addToPlaylistTracks = it },
                         trackActions = trackActions,
+                        goToRequest = goToRequest,
+                        onGoToHandled = { goToRequest = null },
                         onTrackPlayed = { nowPlayingOpen = true },
                         refreshing = scanning,
                         onRefresh = { rescanNow() },
@@ -1316,6 +1436,8 @@ private fun NavoraApp(
                 Destination.PLAYLISTS -> PlaylistsScreen(
                     repository = container.repository,
                     controller = container.controller,
+                    goToCallbacks = goToCallbacks,
+                    onResumeOriginChange = { playlistResumeOrigin = it },
                     smartAutoUpdateDefault = settings.smartPlaylistAutoUpdate,
                     trackActions = trackActions,
                     askPlaylistName = settings.askPlaylistName,

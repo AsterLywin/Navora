@@ -173,8 +173,24 @@ data class Playlist(
     /** Smart playlists refresh themselves when the library changes (unless turned off). */
     val autoUpdate: Boolean = true,
     val rules: SmartPlaylistRules? = null,
+    /** AIMP playlist group (folder) name; null/blank = ungrouped. */
+    val groupName: String? = null,
+    /**
+     * Per-playlist resume point (AIMP Resume/Restart): the track that was
+     * playing from this playlist, its index in the playlist order and the
+     * position inside it. [resumeTrackId] null or [resumeIndex] negative
+     * means no resume point.
+     */
+    val resumeTrackId: Long? = null,
+    val resumePositionMs: Long = 0L,
+    val resumeIndex: Int = -1,
 ) {
     val isSmart: Boolean get() = kind == PlaylistKind.SMART
+
+    /** Normalized group name: blank reads as ungrouped everywhere. */
+    val group: String? get() = groupName?.trim()?.takeIf { it.isNotEmpty() }
+
+    val hasResume: Boolean get() = resumeTrackId != null && resumeIndex >= 0
 }
 
 /**

@@ -84,6 +84,7 @@ import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.WaveformSeekBar
+import io.github.asterlywin.navora.core.ui.rememberWaveformPeaks
 import io.github.asterlywin.navora.core.ui.GestureFeedback
 import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
@@ -615,7 +616,7 @@ fun NowPlayingScreen(
             // recomposes the bar + times, not the whole screen; the
             // service tick alone made both jump twice a second.
             SeekSection(
-                trackId = track.id,
+                track = track,
                 positionMs = state.positionMs,
                 durationMs = state.durationMs,
                 isPlaying = state.isPlaying,
@@ -940,7 +941,7 @@ fun NowPlayingScreen(
 
 @Composable
 private fun SeekSection(
-    trackId: Long,
+    track: Track,
     positionMs: Long,
     durationMs: Long,
     isPlaying: Boolean,
@@ -957,13 +958,26 @@ private fun SeekSection(
         isPlaying = isPlaying,
         durationMs = durationMs,
         speed = speed,
-        resetKey = trackId,
+        resetKey = track.id,
     )
     val shownPosition = scrubbing?.let { (it * duration).toLong() }
         ?: interpolated
+    // Real decoded peaks land asynchronously; until then (and for
+    // streams/failures) the bar shows its seeded placeholder shape.
+    val peaks = rememberWaveformPeaks(track)
+    var jumpOpen by remember(track.id) { mutableStateOf(false) }
+    if (jumpOpen) {
+        JumpToTimeDialog(
+            initialText = formatDuration(shownPosition),
+            durationMs = durationMs,
+            onDismiss = { jumpOpen = false },
+            onJump = onSeek,
+        )
+    }
     WaveformSeekBar(
         fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
-        seed = trackId,
+        seed = track.id,
+        peaks = peaks,
         contentDescription = stringResource(R.string.nowplaying_seek),
         // Drag previews only; the seek fires once on release, and
         // the preview position stays until then.
@@ -985,10 +999,14 @@ private fun SeekSection(
         Modifier.fillMaxWidth().padding(horizontal = 21.3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+        // Tap the elapsed time to jump to an exact position (mm:ss).
         Text(
             formatDuration(shownPosition),
             fontSize = 12.7.sp,
             fontFamily = FontFamily.Monospace,
+            modifier = Modifier.clickable(
+                onClickLabel = stringResource(R.string.nowplaying_jump_to_time),
+            ) { jumpOpen = true },
         )
         Text(
             formatDuration(durationMs),
@@ -1758,6 +1776,18 @@ private fun EqualizerPreset.quickLabelRes(): Int = when (this) {
     EqualizerPreset.ELECTRONIC -> R.string.eq_preset_electronic
     EqualizerPreset.ACOUSTIC -> R.string.eq_preset_acoustic
     EqualizerPreset.LOUDNESS -> R.string.eq_preset_loudness
+    EqualizerPreset.METAL -> R.string.eq_preset_metal
+    EqualizerPreset.HIP_HOP -> R.string.eq_preset_hip_hop
+    EqualizerPreset.DANCE -> R.string.eq_preset_dance
+    EqualizerPreset.BLUES -> R.string.eq_preset_blues
+    EqualizerPreset.FOLK -> R.string.eq_preset_folk
+    EqualizerPreset.COUNTRY -> R.string.eq_preset_country
+    EqualizerPreset.RNB -> R.string.eq_preset_rnb
+    EqualizerPreset.REGGAE -> R.string.eq_preset_reggae
+    EqualizerPreset.PIANO -> R.string.eq_preset_piano
+    EqualizerPreset.SPEECH -> R.string.eq_preset_speech
+    EqualizerPreset.SOFT -> R.string.eq_preset_soft
+    EqualizerPreset.POWERFUL -> R.string.eq_preset_powerful
     EqualizerPreset.CUSTOM -> R.string.eq_preset_flat
     EqualizerPreset.USER -> R.string.eq_preset_flat
 }

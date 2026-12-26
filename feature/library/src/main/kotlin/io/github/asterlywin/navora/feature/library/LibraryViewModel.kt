@@ -72,7 +72,8 @@ data class LibraryUiState(
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class LibraryViewModel(
-    private val repository: LibraryRepository,
+    /** Exposed for library maintenance (find missing files) in the screen. */
+    val repository: LibraryRepository,
     excludedFolders: StateFlow<Set<String>>,
     initialSort: TrackSort = TrackSort.TITLE,
     initialAscending: Boolean = true,

@@ -535,7 +535,7 @@ class SafLibrary(context: Context) {
             folderPath = file.folderPath,
             dateAddedSec = if (entry.lastModifiedMs > 0) entry.lastModifiedMs / 1000 else 0L,
             sizeBytes = entry.sizeBytes,
-            mimeType = entry.mimeType ?: mimeForExtension(extensionOf(entry.name)),
+            mimeType = effectiveMime(entry),
             source = TrackSource.SAF,
             cueStartMs = 0L,
             cueEndMs = 0L,
@@ -580,7 +580,7 @@ class SafLibrary(context: Context) {
                 folderPath = file.folderPath,
                 dateAddedSec = if (entry.lastModifiedMs > 0) entry.lastModifiedMs / 1000 else 0L,
                 sizeBytes = entry.sizeBytes,
-                mimeType = entry.mimeType ?: mimeForExtension(extensionOf(entry.name)),
+                mimeType = effectiveMime(entry),
                 source = TrackSource.SAF,
                 cueStartMs = cueTrack.startMs,
                 cueEndMs = endMs,
@@ -764,12 +764,24 @@ class SafLibrary(context: Context) {
         return mime in AUDIO_MIME_TYPES
     }
 
+    /** Provider mime wins when it is a real audio type; generic mimes
+     *  (application/octet-stream for .fla) fall back to the extension. */
+    private fun effectiveMime(entry: SafEntry): String? {
+        val provider = entry.mimeType?.lowercase(Locale.ROOT)
+            ?.substringBefore(';')?.trim()
+        return if (provider != null && provider in AUDIO_MIME_TYPES) {
+            entry.mimeType
+        } else {
+            mimeForExtension(extensionOf(entry.name)) ?: entry.mimeType
+        }
+    }
+
     private fun mimeForExtension(extension: String): String? = when (extension) {
         "mp3" -> "audio/mpeg"
         "m4a", "m4b", "mp4", "aac" -> "audio/mp4"
         "ogg", "oga" -> "audio/ogg"
         "opus" -> "audio/opus"
-        "flac" -> "audio/flac"
+        "flac", "fla" -> "audio/flac"
         "wav" -> "audio/wav"
         "aiff", "aif" -> "audio/aiff"
         else -> null
@@ -815,7 +827,7 @@ class SafLibrary(context: Context) {
 
         val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus",
-            "flac", "wav", "aiff", "aif",
+            "flac", "fla", "wav", "aiff", "aif",
         )
 
         val AUDIO_MIME_TYPES = setOf(

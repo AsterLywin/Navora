@@ -40,6 +40,7 @@ import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
 import io.github.asterlywin.navora.core.dspmath.EqualizerSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import io.github.asterlywin.navora.core.dspmath.UserEqPreset
+import io.github.asterlywin.navora.core.dspmath.UserPresetManager
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.SharpSlider
@@ -450,26 +451,94 @@ private fun PresetRow(
             label = { Text(stringResource(R.string.dsp_preset_save)) },
         )
     }
+    var showRename by rememberSaveable { mutableStateOf(false) }
     if (eq.preset == EqualizerPreset.USER && eq.userPresetName != null) {
-        TextButton(
-            onClick = {
-                onSettingsChange(
-                    settings.copy(
-                        userEqPresets = settings.userEqPresets
-                            .filterNot { it.name == eq.userPresetName },
-                    ).withDsp(
-                        dsp.copy(
-                            equalizer = eq.copy(
-                                preset = EqualizerPreset.CUSTOM,
-                                userPresetName = null,
+        Row {
+            TextButton(onClick = { showRename = true }) {
+                Text(stringResource(R.string.dsp_preset_rename))
+            }
+            TextButton(
+                onClick = {
+                    onSettingsChange(
+                        settings.copy(
+                            userEqPresets = settings.userEqPresets
+                                .filterNot { it.name == eq.userPresetName },
+                        ).withDsp(
+                            dsp.copy(
+                                equalizer = eq.copy(
+                                    preset = EqualizerPreset.CUSTOM,
+                                    userPresetName = null,
+                                ),
                             ),
                         ),
-                    ),
-                )
-            },
-        ) {
-            Text(stringResource(R.string.dsp_preset_delete))
+                    )
+                },
+            ) {
+                Text(stringResource(R.string.dsp_preset_delete))
+            }
         }
+    }
+    if (showRename && eq.userPresetName != null) {
+        var name by rememberSaveable(eq.userPresetName) {
+            mutableStateOf(eq.userPresetName ?: "")
+        }
+        var renameError by rememberSaveable { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text(stringResource(R.string.dsp_preset_rename_title)) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = {
+                            name = it
+                            renameError = false
+                        },
+                        label = { Text(stringResource(R.string.dsp_preset_name)) },
+                        singleLine = true,
+                        isError = renameError,
+                    )
+                    if (renameError) {
+                        Text(
+                            text = stringResource(R.string.dsp_preset_rename_error),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val oldName = eq.userPresetName
+                        val renamed = oldName?.let {
+                            UserPresetManager.rename(settings.userEqPresets, it, name)
+                        }
+                        if (renamed == null || oldName == null) {
+                            // Blank or colliding name: refused, dialog stays.
+                            renameError = true
+                        } else {
+                            val clean = UserEqPreset.sanitizeName(name) ?: oldName
+                            onSettingsChange(
+                                settings.copy(userEqPresets = renamed).withDsp(
+                                    dsp.copy(
+                                        equalizer = eq.copy(userPresetName = clean),
+                                    ),
+                                ),
+                            )
+                            showRename = false
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.dsp_preset_rename))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRename = false }) {
+                    Text(stringResource(R.string.dsp_cancel))
+                }
+            },
+        )
     }
     if (showSave) {
         var name by rememberSaveable { mutableStateOf("") }
@@ -680,6 +749,18 @@ private fun EqualizerPreset.labelRes(): Int = when (this) {
     EqualizerPreset.ELECTRONIC -> R.string.dsp_preset_electronic
     EqualizerPreset.ACOUSTIC -> R.string.dsp_preset_acoustic
     EqualizerPreset.LOUDNESS -> R.string.dsp_preset_loudness
+    EqualizerPreset.METAL -> R.string.dsp_preset_metal
+    EqualizerPreset.HIP_HOP -> R.string.dsp_preset_hip_hop
+    EqualizerPreset.DANCE -> R.string.dsp_preset_dance
+    EqualizerPreset.BLUES -> R.string.dsp_preset_blues
+    EqualizerPreset.FOLK -> R.string.dsp_preset_folk
+    EqualizerPreset.COUNTRY -> R.string.dsp_preset_country
+    EqualizerPreset.RNB -> R.string.dsp_preset_rnb
+    EqualizerPreset.REGGAE -> R.string.dsp_preset_reggae
+    EqualizerPreset.PIANO -> R.string.dsp_preset_piano
+    EqualizerPreset.SPEECH -> R.string.dsp_preset_speech
+    EqualizerPreset.SOFT -> R.string.dsp_preset_soft
+    EqualizerPreset.POWERFUL -> R.string.dsp_preset_powerful
     EqualizerPreset.CUSTOM -> R.string.dsp_preset_custom
     EqualizerPreset.USER -> R.string.dsp_preset_custom
 }

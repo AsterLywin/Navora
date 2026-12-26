@@ -157,6 +157,18 @@ class SafLibraryTest {
     }
 
     @Test
+    fun `scan picks up fla files by extension`() = runBlocking {
+        // .fla is FLAC with the short extension; providers often report a
+        // generic mime for it, so extension detection must catch it and
+        // the track mime must be audio/flac for the player.
+        provider.addFile("flaSong", "root", "short.fla", "application/octet-stream")
+        val result = library.scan(rootUri).getOrThrow()
+        val fla = result.tracks.single { it.title == "short" }
+        assertEquals("audio/flac", fla.mimeType)
+        assertEquals(6, result.tracks.size)
+    }
+
+    @Test
     fun `lost permission and malformed uris fail instead of crashing`() = runBlocking {
         provider.denyAccess = true
         assertTrue(library.children(rootUri).isFailure)
@@ -208,7 +220,18 @@ class SafLibraryTest {
         )
 
         private val dir = DocumentsContract.Document.MIME_TYPE_DIR
-        private val nodes = listOf(
+        private val extraNodes = mutableListOf<Node>()
+
+        /** Adds a file to the fake tree (per-test fixtures, e.g. .fla). */
+        fun addFile(id: String, parentId: String, name: String, mimeType: String) {
+            extraNodes += Node(id, parentId, name, mimeType, 4_096,
+                content = "not audio".toByteArray())
+        }
+
+        private val nodes: Map<String, Node>
+            get() = (baseNodes + extraNodes).associateBy { it.id }
+
+        private val baseNodes = listOf(
             Node("root", null, "Music", dir),
             Node("sub", "root", "Sub", dir),
             Node("deepFlac", "sub", "deep.flac", "audio/flac", 4_096, content = "not flac".toByteArray()),
@@ -223,7 +246,7 @@ class SafLibraryTest {
             Node("readmePdf", "root", "readme.pdf", "application/pdf", 100, content = "%PDF".toByteArray()),
             Node("songLrc", "root", "song.lrc", "text/plain", 16, content = "[00:01.00]hello".toByteArray()),
             Node("songMp3", "root", "song.mp3", "audio/mpeg", 2_048, content = "not mp3".toByteArray()),
-        ).associateBy { it.id }
+        )
 
         override fun onCreate(): Boolean = true
 

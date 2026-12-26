@@ -151,4 +151,20 @@
     <string name="queue_sort_count">%1$d آهنگ در صف</string>
     <string name="queue_sorted">صف مرتب شد</string>
     <string name="queue_sort_empty">صف چیزی برای مرتب‌سازی ندارد.</string>
+    <string name="goto_album">برو به آلبوم</string>
+    <string name="goto_artist">برو به هنرمند</string>
+    <string name="playlist_group_move">انتقال به گروه…</string>
+    <string name="playlist_group_title">گروه پلی‌لیست</string>
+    <string name="playlist_group_new_label">نام گروه جدید</string>
+    <string name="playlist_group_create">ساخت گروه</string>
+    <string name="playlist_ungroup">خروج از گروه</string>
+    <string name="playlist_group_ungrouped">بدون گروه</string>
+    <string name="playlist_group_header">%1$s (%2$d)</string>
+    <string name="playlist_resume">ادامه</string>
+    <string name="playlist_restart">از اول</string>
+    <string name="playlist_resume_from">ادامه از %1$s • %2$s</string>
+    <string name="playlist_resume_subtitle">از جایی که مانده بود ادامه می‌دهی؟</string>
+    <string name="playlist_deleted">پلی‌لیست «%1$s» حذف شد</string>
+    <string name="playlist_deleted_count">%1$d پلی‌لیست حذف شد</string>
+    <string name="playlist_undo">واگردانی</string>
 </resources>

@@ -104,4 +104,8 @@
   <string name="files_sort_size">حجم</string>
   <string name="files_sort_ascending">صعودی</string>
   <string name="files_sort_descending">نزولی</string>
+  <string name="files_recent_destinations">مقصدهای اخیر</string>
+  <string name="files_recent_choose_another">انتخاب پوشه دیگر…</string>
+  <string name="files_recent_destination_gone">آن پوشه دیگر در دسترس نیست؛ پوشه دیگری انتخاب کنید.</string>
+  <string name="files_recent_cancel">لغو</string>
 </resources>

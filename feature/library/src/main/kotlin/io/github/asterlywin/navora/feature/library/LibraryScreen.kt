@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.TheaterComedy
@@ -71,6 +72,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,8 +98,11 @@ import io.github.asterlywin.navora.core.domain.LibraryStatistics
 import io.github.asterlywin.navora.core.domain.LibraryStats
 import io.github.asterlywin.navora.core.domain.TrackSorting
 import io.github.asterlywin.navora.core.domain.TrackSubView
+import io.github.asterlywin.navora.core.model.GoToTarget
 import io.github.asterlywin.navora.core.model.LibraryLayout
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.goToAlbumTarget
+import io.github.asterlywin.navora.core.model.goToArtistTarget
 import io.github.asterlywin.navora.core.model.PlayedState
 import io.github.asterlywin.navora.core.model.TrackFilter
 import io.github.asterlywin.navora.core.model.TrackSort
@@ -139,6 +144,14 @@ fun LibraryScreen(
     /** Pull-to-refresh: host runs the real library rescan. */
     refreshing: Boolean = false,
     onRefresh: (suspend () -> Unit)? = null,
+    /**
+     * "Go to album/artist" landing request from another surface (track
+     * menu in playlists / now playing): the host switches to the library
+     * destination and passes the target; consumed once, then
+     * [onGoToHandled] clears it host-side.
+     */
+    goToRequest: GoToTarget? = null,
+    onGoToHandled: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val refreshScope = rememberCoroutineScope()
@@ -157,6 +170,7 @@ fun LibraryScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
     var sortFilterOpen by remember { mutableStateOf(false) }
+    var missingFilesOpen by remember { mutableStateOf(false) }
     var layoutMenuOpen by remember { mutableStateOf(false) }
     var statsOpen by remember { mutableStateOf(false) }
     var detailTitle by rememberSaveable { mutableStateOf<String?>(null) }
@@ -210,6 +224,69 @@ fun LibraryScreen(
         val byId = state.allTracks.associateBy { it.id }
         return group.trackIds.mapNotNull { byId[it] }
     }
+    /**
+     * Land on a track's album/artist (AIMP go-to): open the group detail
+     * from the visible library; when the group is filtered out of view,
+     * fall back to its tab with the search cleared instead of a dead end.
+     */
+    fun openGoTo(target: GoToTarget) {
+        val all = state.allTracks
+        when (target) {
+            is GoToTarget.Album -> {
+                val albumTracks = all.filter {
+                    it.album == target.title && it.albumArtist == target.artist
+                }
+                if (albumTracks.isEmpty()) {
+                    viewModel.setQuery("")
+                    viewModel.setTab(LibraryTab.ALBUMS)
+                } else {
+                    openGroup(
+                        GroupItem(
+                            key = "album:${target.title}|${target.artist}",
+                            title = target.title,
+                            subtitle = target.artist,
+                            artworkUri = albumTracks
+                                .firstNotNullOfOrNull { it.artworkUri },
+                            trackIds = albumTracks.map { it.id },
+                        ),
+                    )
+                }
+            }
+            is GoToTarget.Artist -> {
+                val artistTracks = all.filter { it.artistDisplay == target.name }
+                if (artistTracks.isEmpty()) {
+                    viewModel.setQuery("")
+                    viewModel.setTab(LibraryTab.ARTISTS)
+                } else {
+                    openGroup(
+                        GroupItem(
+                            key = "artist:${target.name}",
+                            title = target.name,
+                            subtitle = "",
+                            artworkUri = artistTracks
+                                .firstNotNullOfOrNull { it.artworkUri },
+                            trackIds = artistTracks.map { it.id },
+                            icon = Icons.Filled.Person,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(goToRequest) {
+        val target = goToRequest ?: return@LaunchedEffect
+        openGoTo(target)
+        onGoToHandled()
+    }
+
+    if (missingFilesOpen) {
+        MissingFilesDialog(
+            repository = viewModel.repository,
+            onDismiss = { missingFilesOpen = false },
+        )
+    }
+
     fun playShuffled(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         controller.playQueue(tracks, 0, 0L, shuffle = true)
@@ -342,6 +419,7 @@ fun LibraryScreen(
                     trackActions = trackActions,
                     onTrackPlayed = onTrackPlayed,
                     showHeaderActions = false,
+                    onGoTo = { openGoTo(it) },
                 )
             }
             }
@@ -419,6 +497,12 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
+            IconButton(onClick = { missingFilesOpen = true }) {
+                Icon(
+                    Icons.Filled.SearchOff,
+                    contentDescription = stringResource(R.string.missing_title),
+                )
             }
             IconButton(onClick = { statsOpen = true }) {
                 Icon(
@@ -656,6 +740,7 @@ fun LibraryScreen(
                         trackActions = trackActions,
                         onTrackPlayed = onTrackPlayed,
                         sectionLabel = sectionLabelFor(state.sort, state.subView),
+                        onGoTo = { openGoTo(it) },
                     )
                 }
             }
@@ -672,6 +757,7 @@ fun LibraryScreen(
                         trackActions = trackActions,
                         onTrackPlayed = onTrackPlayed,
                         sectionLabel = sectionLabelFor(state.sort, TrackSubView.ALL),
+                        onGoTo = { openGoTo(it) },
                     )
                 }
             }
@@ -1577,6 +1663,7 @@ private fun TrackList(
      *  already has its own header row, so it turns this off). */
     showHeaderActions: Boolean = true,
     sectionLabel: ((Track) -> String)? = null,
+    onGoTo: (GoToTarget) -> Unit = {},
 ) {
     fun playAt(index: Int) {
         val track = tracks.getOrNull(index) ?: return
@@ -1701,6 +1788,8 @@ private fun TrackList(
                             viewModel.setRating(track, stars)
                             controller.onTrackRated(track.id, stars)
                         },
+                        goToAlbum = goToAlbumTarget(track)?.let { target -> { onGoTo(target) } },
+                        goToArtist = goToArtistTarget(track)?.let { target -> { onGoTo(target) } },
                     )
                 },
                 menuActionsAt = { index, selected ->
@@ -1735,6 +1824,8 @@ private fun TrackList(
                             viewModel.setRating(track, stars)
                             controller.onTrackRated(track.id, stars)
                         },
+                        goToAlbum = goToAlbumTarget(track)?.let { target -> { onGoTo(target) } },
+                        goToArtist = goToArtistTarget(track)?.let { target -> { onGoTo(target) } },
                     )
                 },
                 modifier = Modifier.weight(1f),

@@ -112,6 +112,10 @@ class SettingsStore(private val context: Context) {
             showFoldersInAuto = settings.showFoldersInAuto,
             resumeOnStart = settings.resumeOnStart,
             sleepTimerMinutes = settings.sleepTimerMinutes,
+            playPauseFadeMs = settings.playPauseFadeMs,
+            headsetSinglePress = settings.headsetSinglePress,
+            headsetDoublePress = settings.headsetDoublePress,
+            headsetTriplePress = settings.headsetTriplePress,
         ).sanitized()
         StreamBus.settings.value = StreamSettings(
             bufferSeconds = settings.streamBufferSeconds,

@@ -107,4 +107,23 @@
     <string name="library_filter_year_to">سال تا</string>
     <string name="library_filter_folder">پوشه شامل</string>
     <string name="library_empty_filter">هیچ آهنگی با فیلتر فعال جور نیست.</string>
+    <string name="goto_album">برو به آلبوم</string>
+    <string name="goto_artist">برو به هنرمند</string>
+    <string name="missing_title">پیدا کردن فایل‌های گمشده</string>
+    <string name="missing_checking">در حال بررسی فایل‌ها… %1$d از %2$d</string>
+    <string name="missing_searching">در حال جستجوی فایل‌های جابه‌جا‌شده…</string>
+    <string name="missing_cancel">لغو</string>
+    <string name="missing_none">فایل گمشده‌ای نیست؛ همهٔ ترک‌های محلی پیدا شدند.</string>
+    <string name="missing_found_count">%1$d ترک پیدا نشد.</string>
+    <string name="missing_network_skipped">%1$d ترک شبکه/رادیو رد شد؛ فایل محلی‌ای برای پیدا کردن ندارند.</string>
+    <string name="missing_relinkable">پیدا شد: %1$s</string>
+    <string name="missing_ambiguous">%1$d تطابق ممکن — خودکار وصل نمی‌شود</string>
+    <string name="missing_no_match">تطابقی پیدا نشد</string>
+    <string name="missing_relink">اتصال دوبارهٔ %1$d ترک</string>
+    <string name="missing_remove">حذف گمشده‌ها</string>
+    <string name="missing_remove_title">ترک‌های گمشده حذف شوند؟</string>
+    <string name="missing_remove_body">%1$d ترک از کتابخانه و پلی‌لیست‌ها حذف می‌شود. فایل‌های روی دستگاه دست نمی‌خورند.</string>
+    <string name="missing_relinked">%1$d ترک دوباره وصل شد.</string>
+    <string name="missing_removed">%1$d ترک حذف شد.</string>
+    <string name="missing_failed">بررسی فایل‌های گمشده ناموفق بود.</string>
 </resources>

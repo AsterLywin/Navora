@@ -35,6 +35,12 @@ import kotlinx.coroutines.launch
  * short tracks, at most 12 s. Pause/skip/seek ends it at once. When it
  * cannot be done cleanly the songs simply follow each other (gapless).
  * Main thread only, like the players.
+ *
+ * Volumes compose with the play/pause fade: this class owns the
+ * crossfade gains ([mainGain]/[helperGain]) and always writes
+ * gain x [externalGain] to the players, so a pause fade during a
+ * crossfade fades both songs and ending the crossfade restores
+ * exactly the fade gain, never a hard 1f.
  */
 internal class Crossfader(
     private val main: ExoPlayer,
@@ -45,6 +51,8 @@ internal class Crossfader(
     private val userParameters: () -> PlaybackParameters,
     /** Sync the helper's DSP chain just before it starts levelling. */
     private val onHelperStart: () -> Unit = {},
+    /** Play/pause fade multiplier composed into both players' volume. */
+    private val externalGain: () -> Float = { 1f },
 ) {
     var fadeMs: Long = 0L
         set(value) {
@@ -67,6 +75,35 @@ internal class Crossfader(
     val helperPlayer: ExoPlayer? get() = helper
 
     val isFading: Boolean get() = phase == Phase.FADING
+
+    /** Crossfade gain of the main player (1 outside a fade). */
+    var mainGain: Float = 1f
+        private set
+
+    /** Crossfade gain of the helper player (0 outside a fade). */
+    var helperGain: Float = 0f
+        private set
+
+    /**
+     * Re-apply both players' volume from the stored crossfade gains
+     * and the current external (play/pause fade) gain. The service
+     * calls this on every fade tick; crossfade ticks call it too.
+     */
+    fun refreshVolumes() {
+        val external = externalGain().coerceIn(0f, 1f)
+        main.volume = (mainGain * external).coerceIn(0f, 1f)
+        helper?.volume = (helperGain * external).coerceIn(0f, 1f)
+    }
+
+    private fun setMainGain(gain: Float) {
+        mainGain = gain.coerceIn(0f, 1f)
+        refreshVolumes()
+    }
+
+    private fun setHelperGain(gain: Float) {
+        helperGain = gain.coerceIn(0f, 1f)
+        refreshVolumes()
+    }
 
     init {
         main.addListener(object : Player.Listener {
@@ -145,18 +182,20 @@ internal class Crossfader(
                 val h = helper ?: run { stop(); return ACTIVE_POLL_MS }
                 val now = SystemClock.elapsedRealtime()
                 val p = ((now - fadeStartedAt).toFloat() / fadeLengthMs).coerceIn(0f, 1f)
-                h.volume = if (h.playbackState == Player.STATE_ENDED) {
-                    0f
-                } else {
-                    CrossfadeRules.equalPowerGains(p).first
-                }
+                setHelperGain(
+                    if (h.playbackState == Player.STATE_ENDED) {
+                        0f
+                    } else {
+                        CrossfadeRules.equalPowerGains(p).first
+                    },
+                )
                 if (nextStartedAt == 0L && main.isPlaying) nextStartedAt = now
                 val q = if (nextStartedAt == 0L) {
                     0f
                 } else {
                     ((now - nextStartedAt).toFloat() / fadeLengthMs).coerceIn(0f, 1f)
                 }
-                main.volume = CrossfadeRules.equalPowerGains(q).second
+                setMainGain(CrossfadeRules.equalPowerGains(q).second)
                 if (q >= 1f || (nextStartedAt == 0L && now - fadeStartedAt > fadeLengthMs * 2)) {
                     finish()
                 }
@@ -205,7 +244,7 @@ internal class Crossfader(
         val h = helper ?: newHelper().also { helper = it }
         onHelperStart()
         levellingIndex = main.currentMediaItemIndex
-        h.volume = 0f
+        setHelperGain(0f)
         h.playbackParameters = userParameters()
         h.setMediaItem(item, main.currentPosition + LEAD_MS)
         h.prepare()
@@ -214,10 +253,11 @@ internal class Crossfader(
     }
 
     private fun beginFade(remaining: Long) {
-        val h = helper ?: run { stop(); return }
+        helper ?: run { stop(); return }
         // The same audio, level in both players: swap it to the helper.
-        h.volume = 1f
-        main.volume = 0f
+        // Gains compose with the play/pause fade via refreshVolumes().
+        setHelperGain(1f)
+        setMainGain(0f)
         fadeLengthMs = remaining.coerceAtLeast(MIN_FADE_MS)
         fadeStartedAt = SystemClock.elapsedRealtime()
         nextStartedAt = 0L
@@ -235,16 +275,17 @@ internal class Crossfader(
             it.playWhenReady = false
             it.stop()
             it.clearMediaItems()
-            it.volume = 0f
         }
+        setHelperGain(0f)
         phase = Phase.IDLE
-        main.volume = 1f
+        // Back to the external (fade) gain alone, exactly.
+        setMainGain(1f)
     }
 
-    /** End anything under way: helper silent, main at full volume. */
+    /** End anything under way: helper silent, main at the fade gain. */
     fun stop() {
         if (phase != Phase.IDLE) finish()
-        main.volume = 1f
+        setMainGain(1f)
     }
 
     fun release() {

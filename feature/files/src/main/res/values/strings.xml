@@ -104,4 +104,8 @@
   <string name="files_sort_size">Size</string>
   <string name="files_sort_ascending">Ascending</string>
   <string name="files_sort_descending">Descending</string>
+  <string name="files_recent_destinations">Recent destinations</string>
+  <string name="files_recent_choose_another">Choose another folder…</string>
+  <string name="files_recent_destination_gone">That folder is no longer accessible; choose another one.</string>
+  <string name="files_recent_cancel">Cancel</string>
 </resources>

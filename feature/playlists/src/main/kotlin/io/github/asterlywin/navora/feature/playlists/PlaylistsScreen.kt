@@ -36,6 +36,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.FolderOpen
@@ -58,10 +61,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,7 +89,11 @@ import java.text.DateFormat
 import java.util.Date
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.model.GoToCallbacks
 import io.github.asterlywin.navora.core.model.Playlist
+import io.github.asterlywin.navora.core.model.playlistGroupNames
+import io.github.asterlywin.navora.core.model.playlistSections
+import io.github.asterlywin.navora.core.model.resolvePlaylistResume
 import io.github.asterlywin.navora.core.model.PlaylistKind
 import io.github.asterlywin.navora.core.model.SmartPlaylistRules
 import io.github.asterlywin.navora.core.model.Track
@@ -148,6 +159,15 @@ fun PlaylistsScreen(
     onCreateFromFolder: (((List<Track>, String) -> Unit) -> Unit)? = null,
     /** Host HTTP fetch for "Import playlist from URL…"; null hides it. */
     fetchPlaylistText: (suspend (String) -> String?)? = null,
+    /**
+     * "Go to album/artist" for the track menu (AIMP §3-5): the host
+     * switches to the library and lands on the target. Wired into the
+     * detail track menu once core-ui's TrackMenuActions grows the two
+     * go-to slots; null hides the items.
+     */
+    goToCallbacks: GoToCallbacks? = null,
+    /** Host mirrors resume tracking app-wide (survives leaving this tab). */
+    onResumeOriginChange: (ResumeOrigin?) -> Unit = {},
 ) {
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -176,6 +196,14 @@ fun PlaylistsScreen(
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var deleteSelectedConfirm by remember { mutableStateOf(false) }
     var mergeOpen by remember { mutableStateOf(false) }
+    var groupTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var resumeChoiceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Per-playlist resume: which playlist the current queue came from.
+    // While this screen is composed the collector below mirrors playback
+    // into that playlist's resume point; leaving the tab stops it (the
+    // service-side hook is reported to the host as follow-up).
+    var resumeOrigin by remember { mutableStateOf<ResumeOrigin?>(null) }
     val library by repository.observeTracks()
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val snackbar = remember { SnackbarHostState() }
@@ -192,6 +220,8 @@ fun PlaylistsScreen(
     var pendingExport by remember { mutableStateOf<Pair<Playlist, Boolean>?>(null) }
     val emptyPlaylistMessage = stringResource(R.string.playlists_detail_empty)
     val actionFailedMessage = stringResource(R.string.playlists_action_failed)
+    val undoLabel = stringResource(R.string.playlist_undo)
+    val resources = LocalResources.current
 
     /** Playlist list-menu actions run on the playlist's real tracks. */
     fun playlistAction(playlist: Playlist, action: (List<Track>) -> Unit) {
@@ -203,6 +233,133 @@ fun PlaylistsScreen(
                 tracks == null -> snackbar.showSnackbar(actionFailedMessage)
                 tracks.isEmpty() -> snackbar.showSnackbar(emptyPlaylistMessage)
                 else -> action(tracks)
+            }
+        }
+    }
+
+    /**
+     * Play [tracks] as this playlist's queue and remember the origin, so
+     * the collector below keeps the playlist's resume point current.
+     * [playlistIndices] maps each queued track back to its index in the
+     * full playlist order (search views queue a subset).
+     */
+    fun playFromPlaylist(
+        playlist: Playlist,
+        tracks: List<Track>,
+        startIndex: Int,
+        positionMs: Long = 0L,
+        shuffled: Boolean = false,
+        playlistIndices: List<Int> = tracks.indices.toList(),
+    ) {
+        if (tracks.isEmpty()) return
+        resumeOrigin = ResumeOrigin(
+            playlistId = playlist.id,
+            queueTrackIds = tracks.map { it.id },
+            playlistIndices = playlistIndices,
+            shuffled = shuffled,
+        )
+        onResumeOriginChange(resumeOrigin)
+        if (shuffled) {
+            controller.playQueue(tracks, startIndex, positionMs, shuffle = true)
+        } else {
+            controller.playQueue(tracks, startIndex, positionMs)
+        }
+        onTrackPlayed()
+    }
+
+    // Mirror playback into the origin playlist's resume point: on track
+    // change, every ~5s of progress, and on pause. If the queue stops
+    // being this playlist's (edited, or something else played), tracking
+    // stops instead of writing a resume point for the wrong queue.
+    LaunchedEffect(resumeOrigin) {
+        val origin = resumeOrigin ?: return@LaunchedEffect
+        var lastTrackId: Long? = null
+        var lastIndex = -1
+        var lastPosition = -1L
+        var wasPlaying = false
+        controller.state.collect { state ->
+            val track = state.currentTrack ?: return@collect
+            val queueIds = state.queue.map { it.id }
+            val stillOurs = if (origin.shuffled) {
+                queueIds.sorted() == origin.queueTrackIds.sorted()
+            } else {
+                queueIds == origin.queueTrackIds
+            }
+            if (!stillOurs) {
+                if (resumeOrigin == origin) {
+                    resumeOrigin = null
+                    onResumeOriginChange(null)
+                }
+                return@collect
+            }
+            val playlistIndex = if (origin.shuffled) {
+                origin.queueTrackIds.indexOf(track.id)
+                    .takeIf { it >= 0 }
+                    ?.let { origin.playlistIndices.getOrNull(it) }
+            } else {
+                origin.playlistIndices.getOrNull(state.currentIndex)
+            } ?: return@collect
+            val changed = track.id != lastTrackId ||
+                playlistIndex != lastIndex ||
+                kotlin.math.abs(state.positionMs - lastPosition) >= 5_000L ||
+                (wasPlaying && !state.playWhenReady &&
+                    state.positionMs != lastPosition)
+            if (changed) {
+                lastTrackId = track.id
+                lastIndex = playlistIndex
+                lastPosition = state.positionMs
+                runCatching {
+                    repository.savePlaylistResume(
+                        origin.playlistId, track.id,
+                        state.positionMs, playlistIndex,
+                    )
+                }.onFailure { Log.e(TAG, "Save playlist resume failed", it) }
+            }
+            wasPlaying = state.playWhenReady
+        }
+    }
+
+    /**
+     * Delete with undo: snapshot first, delete, then a long snackbar
+     * whose Undo restores playlist + tracks + order + group + resume
+     * exactly (snapshot restore in the repository).
+     */
+    fun deleteWithUndo(targets: List<Playlist>) {
+        if (targets.isEmpty()) return
+        scope.launch {
+            val snapshots = targets.mapNotNull { target ->
+                runCatching { repository.snapshotPlaylist(target.id) }
+                    .onFailure { Log.e(TAG, "Snapshot playlist failed", it) }
+                    .getOrNull()
+            }
+            val ok = runCatching {
+                repository.deletePlaylists(targets.map { it.id })
+            }.onFailure { Log.e(TAG, "Delete playlist failed", it) }.isSuccess
+            if (!ok || snapshots.isEmpty()) return@launch
+            if (targets.any { it.id == resumeOrigin?.playlistId }) {
+                resumeOrigin = null
+            }
+            val message = if (targets.size == 1) {
+                resources.getString(
+                    R.string.playlist_deleted, targets.first().name,
+                )
+            } else {
+                resources.getString(
+                    R.string.playlist_deleted_count, targets.size,
+                )
+            }
+            val result = snackbar.showSnackbar(
+                message,
+                actionLabel = undoLabel,
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                snapshots.forEach { snapshot ->
+                    runCatching { repository.restorePlaylist(snapshot) }
+                        .onFailure {
+                            Log.e(TAG, "Undo playlist delete failed", it)
+                        }
+                }
             }
         }
     }
@@ -313,6 +470,8 @@ fun PlaylistsScreen(
             sortTemplate = playlistSortTemplate,
             sortReverse = playlistSortReverse,
             onSortChange = onPlaylistSortChange,
+            onPlayOrigin = { resumeOrigin = it },
+            goToCallbacks = goToCallbacks,
             modifier = modifier,
         )
         return
@@ -585,8 +744,93 @@ fun PlaylistsScreen(
                     }
                 }
             } else {
+                // Group sections (AIMP folders) flatten into header + entry
+                // rows; with nothing grouped this is the old flat list.
+                val sections = playlistSections(sortedPlaylists)
+                val listRows: List<PlaylistListRow> = if (sections.isEmpty()) {
+                    sortedPlaylists.map { PlaylistListRow.Entry(it) }
+                } else {
+                    sections.flatMap { section ->
+                        val header = PlaylistListRow.Header(
+                            section.groupName, section.playlists.size,
+                        )
+                        if (section.groupName != null &&
+                            section.groupName in collapsedGroups
+                        ) {
+                            listOf(header)
+                        } else {
+                            listOf(header) +
+                                section.playlists.map { PlaylistListRow.Entry(it) }
+                        }
+                    }
+                }
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(sortedPlaylists, key = { it.id }) { playlist ->
+                    items(
+                        listRows,
+                        key = { row ->
+                            when (row) {
+                                is PlaylistListRow.Header ->
+                                    "group:" + (row.groupName ?: "")
+                                is PlaylistListRow.Entry ->
+                                    "playlist:" + row.playlist.id
+                            }
+                        },
+                    ) { row ->
+                      when (row) {
+                        is PlaylistListRow.Header -> {
+                            val groupName = row.groupName
+                            val collapsed = groupName != null &&
+                                groupName in collapsedGroups
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = groupName != null) {
+                                        if (groupName != null) {
+                                            collapsedGroups =
+                                                if (collapsed) {
+                                                    collapsedGroups - groupName
+                                                } else {
+                                                    collapsedGroups + groupName
+                                                }
+                                        }
+                                    }
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceVariant,
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    text = stringResource(
+                                        R.string.playlist_group_header,
+                                        groupName ?: stringResource(
+                                            R.string.playlist_group_ungrouped,
+                                        ),
+                                        row.count,
+                                    ),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (groupName != null) {
+                                    Icon(
+                                        if (collapsed) {
+                                            Icons.Filled.ExpandMore
+                                        } else {
+                                            Icons.Filled.ExpandLess
+                                        },
+                                        contentDescription = null,
+                                    )
+                                }
+                            }
+                        }
+                        is PlaylistListRow.Entry -> {
+                        val playlist = row.playlist
                         var menuOpen by remember(playlist.id) { mutableStateOf(false) }
                         ListItem(
                             headlineContent = {
@@ -642,9 +886,14 @@ fun PlaylistsScreen(
                                             },
                                             onClick = {
                                                 menuOpen = false
-                                                playlistAction(playlist) { tracks ->
-                                                    controller.playQueue(tracks, 0)
-                                                    onTrackPlayed()
+                                                if (playlist.hasResume) {
+                                                    resumeChoiceId = playlist.id
+                                                } else {
+                                                    playlistAction(playlist) { tracks ->
+                                                        playFromPlaylist(
+                                                            playlist, tracks, 0,
+                                                        )
+                                                    }
                                                 }
                                             },
                                             leadingIcon = {
@@ -665,13 +914,10 @@ fun PlaylistsScreen(
                                             onClick = {
                                                 menuOpen = false
                                                 playlistAction(playlist) { tracks ->
-                                                    controller.playQueue(
-                                                        tracks,
-                                                        0,
-                                                        0L,
-                                                        shuffle = true,
+                                                    playFromPlaylist(
+                                                        playlist, tracks, 0,
+                                                        shuffled = true,
                                                     )
-                                                    onTrackPlayed()
                                                 }
                                             },
                                             leadingIcon = {
@@ -859,6 +1105,25 @@ fun PlaylistsScreen(
                                         }
                                         DropdownMenuItem(
                                             text = {
+                                                Text(
+                                                    stringResource(
+                                                        R.string.playlist_group_move,
+                                                    ),
+                                                )
+                                            },
+                                            onClick = {
+                                                groupTargetId = playlist.id
+                                                menuOpen = false
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.Folder,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
                                                 Text(stringResource(R.string.playlists_rename))
                                             },
                                             onClick = {
@@ -905,6 +1170,8 @@ fun PlaylistsScreen(
                                 }
                             },
                         )
+                        }
+                      }
                     }
                 }
             }
@@ -1036,10 +1303,7 @@ fun PlaylistsScreen(
             body = stringResource(R.string.playlists_delete_confirm, target.name),
             confirmText = stringResource(R.string.playlists_delete),
             onConfirm = {
-                scope.launch {
-                    runCatching { repository.deletePlaylist(target.id) }
-                        .onFailure { Log.e(TAG, "Delete playlist failed", it) }
-                }
+                deleteWithUndo(listOf(target))
                 deleteTargetId = null
             },
             onDismiss = { deleteTargetId = null },
@@ -1053,14 +1317,11 @@ fun PlaylistsScreen(
             ),
             confirmText = stringResource(R.string.playlists_delete),
             onConfirm = {
-                val ids = selectedIds.toList()
+                val targets = playlists.filter { it.id in selectedIds }
                 deleteSelectedConfirm = false
                 selectedIds = emptySet()
                 selectionMode = false
-                scope.launch {
-                    runCatching { repository.deletePlaylists(ids) }
-                        .onFailure { Log.e(TAG, "Delete playlists failed", it) }
-                }
+                deleteWithUndo(targets)
             },
             onDismiss = { deleteSelectedConfirm = false },
         )
@@ -1120,6 +1381,51 @@ fun PlaylistsScreen(
             onDismiss = { detailsTargetId = null },
         )
     }
+    playlists.firstOrNull { it.id == groupTargetId }?.let { target ->
+        PlaylistGroupDialog(
+            playlist = target,
+            existingGroups = playlistGroupNames(playlists),
+            onPick = { group ->
+                groupTargetId = null
+                scope.launch {
+                    runCatching { repository.setPlaylistGroup(target.id, group) }
+                        .onFailure { Log.e(TAG, "Set playlist group failed", it) }
+                }
+            },
+            onDismiss = { groupTargetId = null },
+        )
+    }
+    playlists.firstOrNull { it.id == resumeChoiceId }?.let { target ->
+        PlaylistResumeDialog(
+            playlist = target,
+            resumeTrackTitle = library
+                .firstOrNull { it.id == target.resumeTrackId }?.title,
+            onResume = {
+                resumeChoiceId = null
+                playlistAction(target) { tracks ->
+                    val point = resolvePlaylistResume(target, tracks)
+                    if (point == null) {
+                        playFromPlaylist(target, tracks, 0)
+                    } else {
+                        playFromPlaylist(
+                            target, tracks, point.index, point.positionMs,
+                        )
+                    }
+                }
+            },
+            onRestart = {
+                resumeChoiceId = null
+                scope.launch {
+                    runCatching { repository.clearPlaylistResume(target.id) }
+                        .onFailure { Log.e(TAG, "Clear resume failed", it) }
+                }
+                playlistAction(target) { tracks ->
+                    playFromPlaylist(target, tracks, 0)
+                }
+            },
+            onDismiss = { resumeChoiceId = null },
+        )
+    }
     if (importUrlOpen && fetchPlaylistText != null) {
         var url by remember { mutableStateOf("") }
         var touched by remember { mutableStateOf(false) }
@@ -1169,6 +1475,24 @@ fun PlaylistsScreen(
     }
 }
 
+/**
+ * Which playlist the current queue came from, for resume tracking:
+ * the queued track ids in queue order and each one's index in the full
+ * playlist order. [shuffled] queues match by multiset, not order.
+ */
+/** One row of the playlist manager list: a group header or a playlist. */
+private sealed interface PlaylistListRow {
+    data class Header(val groupName: String?, val count: Int) : PlaylistListRow
+    data class Entry(val playlist: Playlist) : PlaylistListRow
+}
+
+data class ResumeOrigin(
+    val playlistId: Long,
+    val queueTrackIds: List<Long>,
+    val playlistIndices: List<Int>,
+    val shuffled: Boolean = false,
+)
+
 internal fun isHttpUrl(raw: String): Boolean {
     val url = raw.trim()
     if (url.any { it.isWhitespace() }) return false
@@ -1179,6 +1503,88 @@ internal fun isHttpUrl(raw: String): Boolean {
     }
     val host = rest.substringBefore('/').substringBefore('?')
     return host.isNotBlank() && host.contains('.')
+}
+
+/**
+ * Move-to-group picker (AIMP playlist folders): existing groups, a new
+ * group name, and Ungroup when the playlist is grouped.
+ */
+@Composable
+private fun PlaylistGroupDialog(
+    playlist: Playlist,
+    existingGroups: List<String>,
+    onPick: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var newGroup by remember(playlist.id) { mutableStateOf("") }
+    val trimmed = newGroup.trim()
+    NavoraDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.playlist_group_title),
+        subtitle = playlist.name,
+        confirmText = stringResource(R.string.playlist_group_create),
+        confirmEnabled = trimmed.isNotEmpty(),
+        onConfirm = { if (trimmed.isNotEmpty()) onPick(trimmed) },
+    ) {
+        existingGroups.forEach { group ->
+            NavoraChoiceRow(
+                label = group,
+                selected = playlist.group == group,
+                onClick = { onPick(group) },
+            )
+        }
+        if (playlist.group != null) {
+            NavoraChoiceRow(
+                label = stringResource(R.string.playlist_ungroup),
+                selected = false,
+                onClick = { onPick(null) },
+            )
+        }
+        if (existingGroups.isNotEmpty() || playlist.group != null) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        }
+        OutlinedTextField(
+            value = newGroup,
+            onValueChange = { newGroup = it },
+            label = { Text(stringResource(R.string.playlist_group_new_label)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** AIMP Resume/Restart choice for a playlist with a resume point. */
+@Composable
+private fun PlaylistResumeDialog(
+    playlist: Playlist,
+    resumeTrackTitle: String?,
+    onResume: () -> Unit,
+    onRestart: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    NavoraDialog(
+        onDismiss = onDismiss,
+        title = playlist.name,
+        subtitle = stringResource(R.string.playlist_resume_subtitle),
+    ) {
+        NavoraChoiceRow(
+            label = stringResource(R.string.playlist_resume),
+            selected = false,
+            subtitle = resumeTrackTitle?.let { title ->
+                stringResource(
+                    R.string.playlist_resume_from,
+                    title,
+                    formatDuration(playlist.resumePositionMs),
+                )
+            },
+            onClick = onResume,
+        )
+        NavoraChoiceRow(
+            label = stringResource(R.string.playlist_restart),
+            selected = false,
+            onClick = onRestart,
+        )
+    }
 }
 
 @Composable
@@ -1278,6 +1684,10 @@ private fun PlaylistDetail(
     sortTemplate: SortTemplate = SortTemplate.DISPLAYED_TEXT,
     sortReverse: Boolean = false,
     onSortChange: (SortTemplate, Boolean) -> Unit = { _, _ -> },
+    /** Reports the queue origin so the host screen tracks resume. */
+    onPlayOrigin: (ResumeOrigin) -> Unit = {},
+    /** Go-to album/artist for the track menu; see PlaylistsScreen. */
+    goToCallbacks: GoToCallbacks? = null,
     modifier: Modifier = Modifier,
 ) {
     val tracks by repository.observePlaylistTracks(playlist.id)
@@ -1309,14 +1719,58 @@ private fun PlaylistDetail(
         }
     }
 
+    /** Each shown track's index in the full playlist order (occurrence-aware). */
+    fun shownPlaylistIndices(): List<Int> {
+        if (query.isBlank()) return shown.indices.toList()
+        val seen = mutableMapOf<Long, Int>()
+        return shown.map { track ->
+            val occurrence = seen.getOrDefault(track.id, 0)
+            seen[track.id] = occurrence + 1
+            var count = -1
+            ordered.indexOfFirst { it.id == track.id && ++count == occurrence }
+                .takeIf { it >= 0 } ?: 0
+        }
+    }
+
+    fun playShown(
+        startIndex: Int,
+        positionMs: Long = 0L,
+        shuffled: Boolean = false,
+    ) {
+        if (shown.isEmpty()) return
+        onPlayOrigin(
+            ResumeOrigin(
+                playlistId = playlist.id,
+                queueTrackIds = shown.map { it.id },
+                playlistIndices = shownPlaylistIndices(),
+                shuffled = shuffled,
+            ),
+        )
+        if (shuffled) {
+            controller.playQueue(shown, startIndex, positionMs, shuffle = true)
+        } else {
+            controller.playQueue(shown, startIndex, positionMs)
+        }
+        onTrackPlayed()
+    }
+
     fun playAt(index: Int) {
         val track = shown.getOrNull(index) ?: return
         if (track.id == currentTrackId) {
+            // Queue may already be this playlist: claim the origin so
+            // resume tracking follows it (the collector drops a wrong one).
+            onPlayOrigin(
+                ResumeOrigin(
+                    playlistId = playlist.id,
+                    queueTrackIds = shown.map { it.id },
+                    playlistIndices = shownPlaylistIndices(),
+                ),
+            )
             controller.togglePlayPause()
+            onTrackPlayed()
         } else {
-            controller.playQueue(shown, index)
+            playShown(index)
         }
-        onTrackPlayed()
     }
 
     val context = LocalContext.current
@@ -1327,6 +1781,7 @@ private fun PlaylistDetail(
     var clearConfirm by remember { mutableStateOf(false) }
     var detailMenuOpen by remember { mutableStateOf(false) }
     var templateSortOpen by remember { mutableStateOf(false) }
+    var resumeChoiceOpen by remember { mutableStateOf(false) }
     val addDoneMessage = stringResource(R.string.add_done, 0)
     val importFailedMessage = stringResource(R.string.playlists_import_failed)
 
@@ -1469,8 +1924,11 @@ private fun PlaylistDetail(
             IconButton(
                 onClick = {
                     if (shown.isNotEmpty()) {
-                        controller.playQueue(shown, 0)
-                        onTrackPlayed()
+                        if (playlist.hasResume && query.isBlank()) {
+                            resumeChoiceOpen = true
+                        } else {
+                            playShown(0)
+                        }
                     }
                 },
                 enabled = shown.isNotEmpty(),
@@ -1483,8 +1941,7 @@ private fun PlaylistDetail(
             IconButton(
                 onClick = {
                     if (shown.isNotEmpty()) {
-                        controller.playQueue(shown, 0, 0L, shuffle = true)
-                        onTrackPlayed()
+                        playShown(0, shuffled = true)
                     }
                 },
                 enabled = shown.isNotEmpty(),
@@ -1700,6 +2157,8 @@ private fun PlaylistDetail(
                             onSetRating = trackActions?.let { actions ->
                                 { stars -> actions.onSetRating(track, stars) }
                             },
+                            goToAlbum = goToCallbacks?.let { cb -> { cb.onGoToAlbum(track) } },
+                            goToArtist = goToCallbacks?.let { cb -> { cb.onGoToArtist(track) } },
                         )
                     },
                     menuActionsAt = { index, selected ->
@@ -1761,6 +2220,8 @@ private fun PlaylistDetail(
                             onSetRating = trackActions?.let { actions ->
                                 { stars -> actions.onSetRating(track, stars) }
                             },
+                            goToAlbum = goToCallbacks?.let { cb -> { cb.onGoToAlbum(track) } },
+                            goToArtist = goToCallbacks?.let { cb -> { cb.onGoToArtist(track) } },
                         )
                     },
                     onReorder = if (playlist.isSmart || query.isNotBlank()) {
@@ -1862,6 +2323,31 @@ actions.onSendToPlaylists(selection.selectedTracks(shown))
             }
         }
         }
+    }
+    if (resumeChoiceOpen) {
+        PlaylistResumeDialog(
+            playlist = playlist,
+            resumeTrackTitle = ordered
+                .firstOrNull { it.id == playlist.resumeTrackId }?.title,
+            onResume = {
+                resumeChoiceOpen = false
+                val point = resolvePlaylistResume(playlist, ordered)
+                if (point == null) {
+                    playShown(0)
+                } else {
+                    playShown(point.index, point.positionMs)
+                }
+            },
+            onRestart = {
+                resumeChoiceOpen = false
+                scope.launch {
+                    runCatching { repository.clearPlaylistResume(playlist.id) }
+                        .onFailure { Log.e(TAG, "Clear resume failed", it) }
+                }
+                playShown(0)
+            },
+            onDismiss = { resumeChoiceOpen = false },
+        )
     }
     if (templateSortOpen) {
         PlaylistSortDialog(

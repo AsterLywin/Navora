@@ -114,4 +114,6 @@
   <string name="playlist_create_cancel">لغو</string>
   <string name="saf_permission_failed">دسترسی به آن پوشه حفظ نشد.</string>
   <string name="tag_edit_update_failed">تگ‌ها ذخیره شدند، اما کتابخانه به‌روز نشد.</string>
+    <string name="goto_album">برو به آلبوم</string>
+    <string name="goto_artist">برو به هنرمند</string>
 </resources>

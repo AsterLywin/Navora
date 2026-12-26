@@ -62,8 +62,10 @@
   <string name="controls_resume_bluetooth_desc">Start playing when a Bluetooth audio device connects</string>
   <string name="controls_pause_bluetooth">Pause on Bluetooth disconnect</string>
   <string name="controls_pause_bluetooth_desc">Pause when a Bluetooth audio device disconnects</string>
-  <string name="controls_headset_double">Headset double-press skips</string>
-  <string name="controls_headset_double_desc">Double-press the headset button for the next track</string>
+  <string name="controls_headset_single">Headset single-press</string>
+  <string name="controls_headset_double">Headset double-press</string>
+  <string name="controls_volume_up_double">Volume up double-press</string>
+  <string name="controls_volume_down_double">Volume down double-press</string>
   <string name="controls_seek_step">Seek step</string>
   <string name="controls_seek_step_value">%d seconds</string>
   <string name="controls_widget_hint">Widget, quick-settings Tile, launcher shortcuts and Android Auto follow playback automatically.</string>
@@ -199,8 +201,10 @@
   <string name="settings_pause_on_mute_desc">Pause playback when the volume reaches zero</string>
   <string name="settings_play_on_unmute">Play when volume returns</string>
   <string name="settings_play_on_unmute_desc">Resume when the volume becomes non-zero</string>
-  <string name="settings_headset_triple">Headset triple-press goes back</string>
-  <string name="settings_headset_triple_desc">Triple-press the headset button for the previous track</string>
+  <string name="settings_headset_triple">Headset triple-press</string>
+  <string name="settings_play_pause_fade">Play/pause fade</string>
+  <string name="settings_play_pause_fade_desc">Fade volume in on play and out on pause or stop; off is instant</string>
+  <string name="settings_value_ms">%1$d ms</string>
   <string name="settings_user_agent">User agent</string>
   <string name="settings_user_agent_desc">Identity sent to stream servers</string>
   <string name="user_agent_navora">Navora</string>

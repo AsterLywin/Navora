@@ -114,4 +114,6 @@
   <string name="playlist_create_cancel">Cancel</string>
   <string name="saf_permission_failed">Could not keep access to that folder.</string>
   <string name="tag_edit_update_failed">Tags saved, but the library could not be updated.</string>
+    <string name="goto_album">Go to album</string>
+    <string name="goto_artist">Go to artist</string>
 </resources>

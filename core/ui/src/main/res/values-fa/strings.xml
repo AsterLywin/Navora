@@ -69,4 +69,6 @@
     <string name="gesture_feedback_stop">توقف</string>
     <string name="gesture_feedback_volume">صدا</string>
     <string name="gesture_feedback_tempo">تمپو</string>
+    <string name="menu_go_to_album">برو به آلبوم</string>
+    <string name="menu_go_to_artist">برو به هنرمند</string>
 </resources>

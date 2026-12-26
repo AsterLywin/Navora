@@ -70,6 +70,7 @@ import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.AppFont
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
+import io.github.asterlywin.navora.core.settingsschema.ButtonAction
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.GestureSlot
@@ -744,6 +745,23 @@ fun SettingsScreen(
                     ) { set(settings.copy(seekStepSeconds = it.toInt())) },
                 ),
                 grp(
+                    R.string.settings_group_volume,
+                    slider(
+                        "play_pause_fade", R.string.settings_play_pause_fade,
+                        R.string.settings_play_pause_fade_desc,
+                        valueText = if (settings.playPauseFadeMs <= 0) {
+                            stringResource(R.string.settings_off)
+                        } else {
+                            stringResource(
+                                R.string.settings_value_ms,
+                                settings.playPauseFadeMs,
+                            )
+                        },
+                        value = settings.playPauseFadeMs.toFloat(),
+                        range = 0f..3_000f, steps = 29,
+                    ) { set(settings.copy(playPauseFadeMs = it.toInt())) },
+                ),
+                grp(
                     R.string.settings_group_lyrics,
                     sw(
                         "show_lyrics", R.string.settings_show_lyrics,
@@ -1010,6 +1028,16 @@ fun SettingsScreen(
                         "play_on_unmute", R.string.settings_play_on_unmute,
                         R.string.settings_play_on_unmute_desc, settings.playOnUnmute,
                     ) { set(settings.copy(playOnUnmute = it)) },
+                    choice(
+                        "volume_up_double", R.string.controls_volume_up_double,
+                        ButtonAction.entries, settings.volumeUpDoublePress,
+                        labelRes = { it.labelRes() },
+                    ) { set(settings.copy(volumeUpDoublePress = it)) },
+                    choice(
+                        "volume_down_double", R.string.controls_volume_down_double,
+                        ButtonAction.entries, settings.volumeDownDoublePress,
+                        labelRes = { it.labelRes() },
+                    ) { set(settings.copy(volumeDownDoublePress = it)) },
                 ),
                 grp(
                     R.string.settings_group_headset,
@@ -1023,16 +1051,36 @@ fun SettingsScreen(
                         R.string.controls_pause_headset_desc,
                         settings.pauseOnHeadsetDisconnect,
                     ) { set(settings.copy(pauseOnHeadsetDisconnect = it)) },
-                    sw(
+                    choice(
+                        "headset_single", R.string.controls_headset_single,
+                        ButtonAction.entries, settings.headsetSinglePress,
+                        labelRes = { it.labelRes() },
+                    ) { set(settings.copy(headsetSinglePress = it)) },
+                    choice(
                         "headset_double", R.string.controls_headset_double,
-                        R.string.controls_headset_double_desc,
-                        settings.headsetDoublePressNext,
-                    ) { set(settings.copy(headsetDoublePressNext = it)) },
-                    sw(
+                        ButtonAction.entries, settings.headsetDoublePress,
+                        labelRes = { it.labelRes() },
+                    ) {
+                        // Keep the legacy boolean in sync for old backups.
+                        set(
+                            settings.copy(
+                                headsetDoublePress = it,
+                                headsetDoublePressNext = it == ButtonAction.NEXT,
+                            ),
+                        )
+                    },
+                    choice(
                         "headset_triple", R.string.settings_headset_triple,
-                        R.string.settings_headset_triple_desc,
-                        settings.headsetTriplePressPrev,
-                    ) { set(settings.copy(headsetTriplePressPrev = it)) },
+                        ButtonAction.entries, settings.headsetTriplePress,
+                        labelRes = { it.labelRes() },
+                    ) {
+                        set(
+                            settings.copy(
+                                headsetTriplePress = it,
+                                headsetTriplePressPrev = it == ButtonAction.PREVIOUS,
+                            ),
+                        )
+                    },
                 ),
                 grp(
                     R.string.settings_group_bluetooth,
@@ -2480,6 +2528,22 @@ sealed interface UpdateUiState {
     data class Failed(val messageRes: Int) : UpdateUiState
 }
 
+
+/**
+ * Button action labels (volume double-press, headset presses). Reuses
+ * the gesture action strings: same actions, same words, fa/en parity
+ * already held by those entries.
+ */
+private fun ButtonAction.labelRes(): Int = when (this) {
+    ButtonAction.NONE -> R.string.gesture_action_none
+    ButtonAction.PLAY_PAUSE -> R.string.gesture_action_play_pause
+    ButtonAction.NEXT -> R.string.gesture_action_next
+    ButtonAction.PREVIOUS -> R.string.gesture_action_previous
+    ButtonAction.SEEK_FORWARD -> R.string.gesture_action_seek_forward
+    ButtonAction.SEEK_BACK -> R.string.gesture_action_seek_backward
+    ButtonAction.STOP -> R.string.gesture_action_stop
+    ButtonAction.FAVORITE -> R.string.gesture_action_favorite
+}
 
 /** W6 gesture action labels (settings Control > Gestures). */
 private fun GestureAction.labelRes(): Int = when (this) {

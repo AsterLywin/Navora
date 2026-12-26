@@ -69,4 +69,19 @@
     <string name="dsp_meter">Level</string>
     <string name="dsp_eq_curve">Response curve</string>
     <string name="dsp_eq_curve_hint">Drag a point to set its band; sliders and presets stay in sync.</string>
+    <string name="dsp_preset_metal">Metal</string>
+    <string name="dsp_preset_hip_hop">Hip-hop</string>
+    <string name="dsp_preset_dance">Dance</string>
+    <string name="dsp_preset_blues">Blues</string>
+    <string name="dsp_preset_folk">Folk</string>
+    <string name="dsp_preset_country">Country</string>
+    <string name="dsp_preset_rnb">R&amp;B</string>
+    <string name="dsp_preset_reggae">Reggae</string>
+    <string name="dsp_preset_piano">Piano</string>
+    <string name="dsp_preset_speech">Speech</string>
+    <string name="dsp_preset_soft">Soft</string>
+    <string name="dsp_preset_powerful">Powerful</string>
+    <string name="dsp_preset_rename">Rename preset</string>
+    <string name="dsp_preset_rename_title">Rename equalizer preset</string>
+    <string name="dsp_preset_rename_error">That name is empty or already used by another preset.</string>
 </resources>

@@ -57,6 +57,23 @@ interface TrackDao {
     @Query("UPDATE tracks SET rating = :rating WHERE id = :id")
     suspend fun setRating(id: Long, rating: Int)
 
+    /**
+     * Find-missing-files relink: point the row at the file's new location.
+     * Only the locator columns change — rating, statistics, favorite and
+     * playlist membership (keyed by track id) all survive untouched.
+     */
+    @Query(
+        """UPDATE tracks SET uri = :uri, folderPath = :folderPath,
+           sourceRoot = :sourceRoot, source = :source WHERE id = :id""",
+    )
+    suspend fun relink(
+        id: Long,
+        uri: String,
+        folderPath: String,
+        sourceRoot: String,
+        source: String,
+    ): Int
+
     @Query(
         """UPDATE tracks SET playCount = playCount + 1, lastPlayedAtMs = :atMs,
            totalListenedMs = totalListenedMs + :listenedMs WHERE id = :id""",
@@ -94,6 +111,10 @@ data class PlaylistWithCount(
     val autoUpdate: Boolean,
     val rules: String?,
     val modifiedAtMs: Long = 0L,
+    val groupName: String? = null,
+    val resumeTrackId: Long? = null,
+    val resumePositionMs: Long = 0L,
+    val resumeIndex: Int = -1,
 )
 
 @Dao
@@ -101,7 +122,7 @@ interface PlaylistDao {
 
     @Query(
         """
-        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount, p.kind, p.autoUpdate, p.rules, p.modifiedAtMs
+        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount, p.kind, p.autoUpdate, p.rules, p.modifiedAtMs, p.groupName, p.resumeTrackId, p.resumePositionMs, p.resumeIndex
         FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId = p.id
         GROUP BY p.id ORDER BY p.name COLLATE NOCASE
         """,
@@ -117,6 +138,36 @@ interface PlaylistDao {
     /** W7: stamp a content change for the manager's modified sort. */
     @Query("UPDATE playlists SET modifiedAtMs = :modifiedAtMs WHERE id = :id")
     suspend fun touch(id: Long, modifiedAtMs: Long)
+
+    /** Move a playlist into a group (folder); null ungroups it. */
+    @Query(
+        "UPDATE playlists SET groupName = :groupName, modifiedAtMs = :modifiedAtMs WHERE id = :id",
+    )
+    suspend fun setGroup(id: Long, groupName: String?, modifiedAtMs: Long)
+
+    /**
+     * Save the per-playlist resume point. Deliberately does NOT stamp
+     * modifiedAtMs: playback progress is not a content change and must
+     * not reshuffle the manager's modified sort every few seconds.
+     */
+    @Query(
+        """UPDATE playlists SET resumeTrackId = :trackId,
+           resumePositionMs = :positionMs, resumeIndex = :index WHERE id = :id""",
+    )
+    suspend fun saveResume(id: Long, trackId: Long, positionMs: Long, index: Int)
+
+    @Query(
+        """UPDATE playlists SET resumeTrackId = NULL,
+           resumePositionMs = 0, resumeIndex = -1 WHERE id = :id""",
+    )
+    suspend fun clearResume(id: Long)
+
+    /** A deleted track must not leave a resume point pointing at nothing. */
+    @Query(
+        """UPDATE playlists SET resumeTrackId = NULL,
+           resumePositionMs = 0, resumeIndex = -1 WHERE resumeTrackId IN (:trackIds)""",
+    )
+    suspend fun clearResumeForTracks(trackIds: List<Long>)
 
     @Query("SELECT * FROM playlists WHERE id = :id")
     suspend fun playlistById(id: Long): PlaylistEntity?

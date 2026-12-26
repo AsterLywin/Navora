@@ -151,4 +151,20 @@
     <string name="queue_sort_count">%1$d tracks in queue</string>
     <string name="queue_sorted">Queue sorted</string>
     <string name="queue_sort_empty">The queue has nothing to sort.</string>
+    <string name="goto_album">Go to album</string>
+    <string name="goto_artist">Go to artist</string>
+    <string name="playlist_group_move">Move to group…</string>
+    <string name="playlist_group_title">Playlist group</string>
+    <string name="playlist_group_new_label">New group name</string>
+    <string name="playlist_group_create">Create group</string>
+    <string name="playlist_ungroup">Ungroup</string>
+    <string name="playlist_group_ungrouped">Ungrouped</string>
+    <string name="playlist_group_header">%1$s (%2$d)</string>
+    <string name="playlist_resume">Resume</string>
+    <string name="playlist_restart">Restart</string>
+    <string name="playlist_resume_from">Resume from %1$s • %2$s</string>
+    <string name="playlist_resume_subtitle">Continue where you left off?</string>
+    <string name="playlist_deleted">Playlist “%1$s” deleted</string>
+    <string name="playlist_deleted_count">%1$d playlists deleted</string>
+    <string name="playlist_undo">Undo</string>
 </resources>

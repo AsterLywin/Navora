@@ -27,13 +27,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.model.GoToCallbacks
+import io.github.asterlywin.navora.core.model.GoToTarget
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.goToAlbumTarget
+import io.github.asterlywin.navora.core.model.goToArtistTarget
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.TrackActionCallbacks
+import io.github.asterlywin.navora.feature.files.RecentDestinationsDialog
+import io.github.asterlywin.navora.feature.files.isRecentDestinationUsable
+import io.github.asterlywin.navora.feature.files.recentDestinationUri
+import io.github.asterlywin.navora.feature.files.updatedRecentDestinations
 import io.github.asterlywin.navora.player.api.PlaybackController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/**
+ * "Go to album/artist" navigation for track menus (AIMP §3-5), as one
+ * holder the host passes to the playlists screen: the host switches to
+ * the library destination and hands [GoToTarget] to LibraryScreen's
+ * goToRequest. A track without the tag resolves to no target and the
+ * callback does nothing (the menu item hides for those tracks once
+ * core-ui's TrackMenuActions grows the go-to slots).
+ */
+@Composable
+fun rememberGoToCallbacks(
+    onGoTo: (GoToTarget) -> Unit,
+): GoToCallbacks = remember(onGoTo) {
+    GoToCallbacks(
+        onGoToAlbum = { track -> goToAlbumTarget(track)?.let(onGoTo) },
+        onGoToArtist = { track -> goToArtistTarget(track)?.let(onGoTo) },
+    )
+}
 
 @Composable
 fun rememberTrackActions(
@@ -43,6 +69,8 @@ fun rememberTrackActions(
     onSendToPlaylists: (List<Track>) -> Unit,
     onOpenQueue: () -> Unit,
     showMessage: (String) -> Unit,
+    recentDestinations: List<String> = emptyList(),
+    onRecentDestinationsChange: (List<String>) -> Unit = {},
 ): TrackActionCallbacks {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -56,13 +84,12 @@ fun rememberTrackActions(
     val moveDeleteFailedMsg = stringResource(R.string.move_delete_failed)
 
     var pendingCopy by remember { mutableStateOf<Pair<List<Track>, Boolean>?>(null) }
-    val treeLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
-    ) { treeUri ->
-        val pending = pendingCopy
-        pendingCopy = null
-        if (treeUri == null || pending == null) return@rememberLauncherForActivityResult
-        val (tracks, move) = pending
+    var showRecentDestinations by remember { mutableStateOf(false) }
+    val recentGoneMsg = stringResource(
+        io.github.asterlywin.navora.feature.files.R.string.files_recent_destination_gone,
+    )
+
+    fun executeCopy(tracks: List<Track>, move: Boolean, treeUri: Uri) {
         scope.launch {
             // Copy first; a move only counts as moved when the original was
             // actually deleted. Repository rows go only for deleted originals.
@@ -105,6 +132,62 @@ fun rememberTrackActions(
                 },
             )
         }
+    }
+
+    val treeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        val pending = pendingCopy
+        pendingCopy = null
+        if (treeUri == null || pending == null) return@rememberLauncherForActivityResult
+        // Persist read+write so this destination stays usable as a
+        // recent destination in later sessions.
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }.onFailure { Log.e(TAG, "Persistable destination grant failed", it) }
+        onRecentDestinationsChange(
+            updatedRecentDestinations(recentDestinations, treeUri.toString()),
+        )
+        executeCopy(pending.first, pending.second, treeUri)
+    }
+
+    if (showRecentDestinations) {
+        RecentDestinationsDialog(
+            destinations = recentDestinations,
+            onPick = { destination ->
+                showRecentDestinations = false
+                val pending = pendingCopy
+                val uri = recentDestinationUri(destination)
+                val usable = uri != null && isRecentDestinationUsable(
+                    destination,
+                    context.contentResolver.persistedUriPermissions
+                        .filter { it.isWritePermission }
+                        .map { it.uri.toString() },
+                )
+                if (pending != null && usable && uri != null) {
+                    pendingCopy = null
+                    onRecentDestinationsChange(
+                        updatedRecentDestinations(recentDestinations, destination),
+                    )
+                    executeCopy(pending.first, pending.second, uri)
+                } else {
+                    showMessage(recentGoneMsg)
+                    treeLauncher.launch(null)
+                }
+            },
+            onPickNew = {
+                showRecentDestinations = false
+                treeLauncher.launch(null)
+            },
+            onDismiss = {
+                showRecentDestinations = false
+                pendingCopy = null
+            },
+        )
     }
 
     var pendingDelete by remember { mutableStateOf<List<Track>?>(null) }
@@ -202,7 +285,7 @@ fun rememberTrackActions(
         )
     }
 
-    return remember(repository, controller) {
+    return remember(repository, controller, recentDestinations) {
         TrackActionCallbacks(
             onFileInfo = onFileInfo,
             onAddBookmark = { tracks ->
@@ -244,11 +327,19 @@ fun rememberTrackActions(
             },
             onCopyTo = { tracks ->
                 pendingCopy = tracks to false
-                treeLauncher.launch(null)
+                if (recentDestinations.isEmpty()) {
+                    treeLauncher.launch(null)
+                } else {
+                    showRecentDestinations = true
+                }
             },
             onMoveTo = { tracks ->
                 pendingCopy = tracks to true
-                treeLauncher.launch(null)
+                if (recentDestinations.isEmpty()) {
+                    treeLauncher.launch(null)
+                } else {
+                    showRecentDestinations = true
+                }
             },
             onSetRingtone = { track ->
                 if (!Settings.System.canWrite(context)) {
