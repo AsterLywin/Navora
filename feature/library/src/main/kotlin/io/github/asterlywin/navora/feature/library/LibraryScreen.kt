@@ -3103,7 +3103,10 @@ private fun TrackList(
                 // are toggled (mixed batches never invert).
                 val target = selected.any { !it.isFavorite }
                 selected.filter { it.isFavorite != target }
-                    .forEach { viewModel.toggleFavorite(it) }
+                    .forEach {
+                        viewModel.toggleFavorite(it)
+                        controller.onTrackFavoriteChanged(it.id, target)
+                    }
             },
             isFavorite = selected.isNotEmpty() && selected.all { it.isFavorite },
             rating = selected.map { it.rating }.distinct()
@@ -3265,7 +3268,12 @@ private fun TrackList(
                         removeFromDevice = trackActions?.let {
                             { it.onRemoveFromDevice(selected) }
                         },
-                        toggleFavorite = { viewModel.toggleFavorite(track) },
+                        toggleFavorite = {
+                            viewModel.toggleFavorite(track)
+                            controller.onTrackFavoriteChanged(
+                                track.id, !track.isFavorite,
+                            )
+                        },
                         isFavorite = track.isFavorite,
                         rating = track.rating,
                         onSetRating = { stars ->
@@ -3301,7 +3309,12 @@ private fun TrackList(
                         removeFromDevice = trackActions?.let {
                             { it.onRemoveFromDevice(selected) }
                         },
-                        toggleFavorite = { viewModel.toggleFavorite(track) },
+                        toggleFavorite = {
+                            viewModel.toggleFavorite(track)
+                            controller.onTrackFavoriteChanged(
+                                track.id, !track.isFavorite,
+                            )
+                        },
                         isFavorite = track.isFavorite,
                         rating = track.rating,
                         onSetRating = { stars ->

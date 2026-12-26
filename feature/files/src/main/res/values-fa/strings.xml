@@ -27,6 +27,7 @@
   <string name="info_read_only">این فایل فقط‌خواندنی است یا ناوُرا دسترسی نوشتن ندارد. چیزی تغییر نکرد.</string>
   <string name="info_too_large">این فایل برای ویرایش امن بیش از حد بزرگ است.</string>
   <string name="info_permission_lost">دسترسی به این فایل از دست رفته. چیزی تغییر نکرد.</string>
+  <string name="info_consent_denied">اجازهٔ نوشتن داده نشد. چیزی تغییر نکرد.</string>
   <string name="info_save_failed">ذخیره ناموفق بود؛ فایل اصلی برگردانده شد.</string>
   <string name="tag_title">عنوان</string>
   <string name="tag_artist">آهنگساز</string>

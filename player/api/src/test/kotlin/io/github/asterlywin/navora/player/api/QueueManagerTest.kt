@@ -258,4 +258,42 @@ class QueueManagerTest {
         q.playNext(track(7))
         assertEquals(7L, q.current?.id)
     }
+
+    @Test
+    fun `favorite toggle refreshes queued copies immediately`() {
+        // Aster: tapping the heart did not change its icon — the
+        // now-playing track came from this stale queue snapshot.
+        val q = manager(3)
+        assertEquals(false, q.current?.isFavorite)
+        q.updateFavorite(1L, true)
+        assertEquals(true, q.current?.isFavorite)
+        assertEquals(true, q.queue.first { it.id == 1L }.isFavorite)
+        q.updateFavorite(1L, false)
+        assertEquals(false, q.current?.isFavorite)
+        // Other tracks untouched.
+        assertEquals(false, q.queue.first { it.id == 2L }.isFavorite)
+    }
+
+    @Test
+    fun `rewrite restore position keeps playing position and pause`() {
+        // Playing: captured + elapsed during the rewrite.
+        assertEquals(
+            65_000L,
+            rewriteRestorePositionMs(59_000L, 6_000L, true, 199_000L),
+        )
+        // Paused: exactly the captured position.
+        assertEquals(
+            59_000L,
+            rewriteRestorePositionMs(59_000L, 6_000L, false, 199_000L),
+        )
+        // Clamped to duration; unknown duration stays unclamped.
+        assertEquals(
+            199_000L,
+            rewriteRestorePositionMs(198_000L, 6_000L, true, 199_000L),
+        )
+        assertEquals(
+            65_000L,
+            rewriteRestorePositionMs(59_000L, 6_000L, true, 0L),
+        )
+    }
 }

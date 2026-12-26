@@ -220,6 +220,14 @@ class QueueManager(private val random: Random = Random.Default) {
      * snapshots; without this the now-playing stars and queue rows keep
      * showing the pre-rating value until the queue is rebuilt.
      */
+    /** Refresh queued copies after a favorite toggle was persisted. */
+    fun updateFavorite(id: Long, favorite: Boolean) {
+        order = order.map { if (it.id == id) it.copy(isFavorite = favorite) else it }
+        original = original.map {
+            if (it.id == id) it.copy(isFavorite = favorite) else it
+        }
+    }
+
     fun updateRating(id: Long, rating: Int) {
         val value = rating.coerceIn(0, 5)
         order = order.map { if (it.id == id) it.copy(rating = value) else it }

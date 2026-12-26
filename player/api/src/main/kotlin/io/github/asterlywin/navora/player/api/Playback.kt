@@ -23,6 +23,14 @@ data class PlaybackState(
     /** True while the player is buffering (playWhenReady but not yet audible). */
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
+    /**
+     * SystemClock.uptimeMillis() when [positionMs] was sampled from
+     * the player. UI interpolation anchors HERE, not at receipt time,
+     * so publish/recompose latency does not make the shown position
+     * (seekbar, lyrics highlight) systematically lag. 0 = unknown
+     * (restored/default state): anchor at receipt as before.
+     */
+    val positionSampledAtUptimeMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeat: RepeatMode = RepeatMode.OFF,
@@ -173,6 +181,47 @@ interface PlaybackController {
      * current track, instead of waiting for the next queue load.
      */
     fun onAnalyzedReplayGain(trackId: Long, gainDb: Float, peak: Float) {}
+
+    /**
+     * A favorite toggle was persisted elsewhere (now-playing heart,
+     * library, gesture); refresh queued copies so the heart, overflow
+     * menu, widget and notification all show it immediately instead
+     * of the stale queue snapshot.
+     */
+    fun onTrackFavoriteChanged(trackId: Long, favorite: Boolean) {}
+
+    /**
+     * The file behind [trackId] is about to be rewritten in place
+     * (tag/lyrics edit). When it is the current track, the player
+     * guards it: a read error from the truncation must not auto-skip,
+     * and [onTrackFileRewriteFinished] reopens it at the same
+     * position with the same play/pause state.
+     */
+    fun onTrackFileRewriteStarted(trackId: Long) {}
+
+    /**
+     * The rewrite attempt ended. [fileRewritten] false means no bytes
+     * were touched (consent denied/refused): playback is left alone
+     * unless the guard had to swallow an error.
+     */
+    fun onTrackFileRewriteFinished(trackId: Long, fileRewritten: Boolean) {}
+}
+
+/**
+ * Where playback resumes after the current file was rewritten under
+ * the player and it errored mid-rewrite: the captured position plus
+ * the wall-clock elapsed while it was playing, clamped to the track.
+ * Paused playback resumes exactly where it was captured.
+ */
+fun rewriteRestorePositionMs(
+    capturedMs: Long,
+    elapsedMs: Long,
+    wasPlaying: Boolean,
+    durationMs: Long,
+): Long {
+    val target = capturedMs.coerceAtLeast(0L) +
+        if (wasPlaying) elapsedMs.coerceAtLeast(0L) else 0L
+    return if (durationMs > 0L) target.coerceAtMost(durationMs) else target
 }
 
 /** Every extended command a remote surface (widget, Tile, Auto, headset,

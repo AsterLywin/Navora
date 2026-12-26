@@ -27,6 +27,7 @@
   <string name="info_read_only">This file is read-only or Navora has no write access. Nothing was changed.</string>
   <string name="info_too_large">This file is too large to edit safely.</string>
   <string name="info_permission_lost">Access to this file was lost. Nothing was changed.</string>
+  <string name="info_consent_denied">Write permission was not granted. Nothing was changed.</string>
   <string name="info_save_failed">Saving failed; the original file was restored.</string>
   <string name="tag_title">Title</string>
   <string name="tag_artist">Artist</string>

@@ -139,6 +139,7 @@ import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.formatDuration
+import io.github.asterlywin.navora.core.ui.rememberTagEditWithConsent
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.local.SafEntry
 import io.github.asterlywin.navora.sources.local.SafLibrary
@@ -1186,6 +1187,7 @@ fun FilesScreen(
         FileInfoDialog(
             track = track,
             tagEditor = tagEditor,
+            controller = controller,
             onDismiss = { infoTrack = null },
             onEdited = { tags, artworkChanged ->
                 scope.launch {
@@ -1253,6 +1255,8 @@ fun FileInfoDialog(
     track: Track,
     tagEditor: TagEditor,
     onDismiss: () -> Unit,
+    /** Guards playback when the edited file is the playing track. */
+    controller: PlaybackController? = null,
     onEdited: (AudioTags, Boolean) -> Unit = { _, _ -> },
     /**
      * Custom album/artist thumbnail (audit 18): (forArtist, imageUri)
@@ -1299,7 +1303,11 @@ fun FileInfoDialog(
     val readOnlyText = stringResource(R.string.info_read_only)
     val tooLargeText = stringResource(R.string.info_too_large)
     val permissionText = stringResource(R.string.info_permission_lost)
+    val consentDeniedText = stringResource(R.string.info_consent_denied)
     val failedText = stringResource(R.string.info_save_failed)
+    // Tag saves go through the MediaStore write-consent flow (system
+    // dialog + automatic retry) instead of failing ReadOnly.
+    val consentEditor = rememberTagEditWithConsent(tagEditor)
 
     LaunchedEffect(track.uri) {
         val loaded = tagEditor.readTags(Uri.parse(track.uri))
@@ -1398,7 +1406,18 @@ fun FileInfoDialog(
         saving = true
         message = null
         scope.launch {
-            when (val outcome = tagEditor.editTags(Uri.parse(track.uri), changes)) {
+            when (
+                val outcome = consentEditor.edit(
+                    Uri.parse(track.uri),
+                    changes,
+                    onRewriteStarted = {
+                        controller?.onTrackFileRewriteStarted(track.id)
+                    },
+                    onRewriteFinished = { rewritten ->
+                        controller?.onTrackFileRewriteFinished(track.id, rewritten)
+                    },
+                )
+            ) {
                 is TagEditOutcome.Success -> {
                     val artworkChanged = newArtwork != null || removeArtwork
                     tags = outcome.tags
@@ -1412,6 +1431,8 @@ fun FileInfoDialog(
                 TagEditOutcome.ReadOnly -> message = readOnlyText
                 TagEditOutcome.TooLarge -> message = tooLargeText
                 TagEditOutcome.PermissionLost -> message = permissionText
+                TagEditOutcome.ConsentDenied -> message = consentDeniedText
+                is TagEditOutcome.NeedsConsent -> message = consentDeniedText
                 is TagEditOutcome.Failed -> {
                     Log.e(TAG, "Tag edit failed: ${outcome.reason}")
                     message = failedText

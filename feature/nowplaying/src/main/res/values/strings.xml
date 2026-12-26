@@ -6,6 +6,13 @@
   <string name="nowplaying_next">Next</string>
   <string name="nowplaying_previous">Previous</string>
   <string name="nowplaying_shuffle">Shuffle</string>
+    <string name="nowplaying_shuffle_on">Shuffle: on</string>
+    <string name="nowplaying_shuffle_off">Shuffle: off</string>
+    <string name="nowplaying_repeat_off">Repeat: off</string>
+    <string name="nowplaying_repeat_all">Repeat: all</string>
+    <string name="nowplaying_repeat_one">Repeat: one</string>
+    <string name="smart_shuffle_on">Smart shuffle: on</string>
+    <string name="smart_shuffle_off">Smart shuffle: off</string>
   <string name="nowplaying_repeat">Repeat</string>
   <string name="nowplaying_favorite">Favorite</string>
   <string name="nowplaying_sleep_timer">Sleep timer</string>
@@ -120,6 +127,7 @@
   <string name="lyrics_embed_read_only">This file is not writable, so the lyrics were not embedded.</string>
   <string name="lyrics_embed_too_large">The file is too large to embed lyrics.</string>
   <string name="lyrics_embed_permission">Access to the file was lost; pick the folder again.</string>
+  <string name="lyrics_embed_consent_denied">Write permission was not granted, so the lyrics were not embedded.</string>
   <string name="lyrics_embed_failed">Embedding failed; the file was left untouched.</string>
   <string name="lyrics_save_lrc_done">Saved “%1$s”.</string>
   <string name="lyrics_save_lrc_not_writable">A file cannot be created next to this song (no write access to its folder); nothing was saved.</string>

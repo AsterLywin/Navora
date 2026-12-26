@@ -6,6 +6,7 @@ import io.github.asterlywin.navora.core.media.AudioTagFormat
 import io.github.asterlywin.navora.core.media.AudioTags
 import io.github.asterlywin.navora.core.media.SidecarWriteOutcome
 import io.github.asterlywin.navora.core.media.TagEditOutcome
+import io.github.asterlywin.navora.core.model.Bookmark
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -81,5 +82,26 @@ class LyricsSaveTest {
         assertFalse(done.isError)
         assertEquals("song.lrc", done.argument)
         assertTrue(sidecarFeedback(SidecarWriteOutcome.NotWritable).isError)
+    }
+
+    @Test
+    fun `bookmark icon fills only for user bookmarks of this track`() {
+        val user = Bookmark(id = 1L, trackId = 7L, positionMs = 59_000L)
+        val auto = Bookmark(id = 2L, trackId = 7L, positionMs = 10_000L, isAuto = true)
+        val other = Bookmark(id = 3L, trackId = 8L, positionMs = 5_000L)
+        assertFalse(hasUserBookmark(emptyList(), 7L))
+        assertFalse(hasUserBookmark(listOf(auto), 7L))
+        assertFalse(hasUserBookmark(listOf(other), 7L))
+        // After adding one (tap), the icon fills.
+        assertTrue(hasUserBookmark(listOf(auto, user), 7L))
+        // After deleting the last user bookmark, it outlines again.
+        assertFalse(hasUserBookmark(listOf(auto), 7L))
+    }
+
+    @Test
+    fun `consent denied embed feedback is the honest message`() {
+        val feedback = embedFeedback(TagEditOutcome.ConsentDenied)
+        assertEquals(R.string.lyrics_embed_consent_denied, feedback.messageRes)
+        assertTrue(feedback.isError)
     }
 }

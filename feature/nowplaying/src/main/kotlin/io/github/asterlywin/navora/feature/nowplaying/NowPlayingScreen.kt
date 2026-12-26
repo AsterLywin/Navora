@@ -1,5 +1,17 @@
 package io.github.asterlywin.navora.feature.nowplaying
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -84,6 +97,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.model.Bookmark
+import kotlinx.coroutines.flow.flowOf
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.ArtworkPlaceholder
@@ -95,11 +110,15 @@ import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.SharpSlider
 import io.github.asterlywin.navora.core.ui.WaveformSeekBar
 import io.github.asterlywin.navora.core.ui.WaveformZoom
+import io.github.asterlywin.navora.core.ui.WaveformPeaksState
+import io.github.asterlywin.navora.core.ui.prefetchWaveformPeaks
+import io.github.asterlywin.navora.core.ui.rememberTagEditWithConsent
 import io.github.asterlywin.navora.core.ui.rememberWaveformPeaks
 import io.github.asterlywin.navora.core.ui.GestureFeedback
 import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
 import io.github.asterlywin.navora.core.ui.TransportSeek
+import io.github.asterlywin.navora.core.ui.CarouselDragCallbacks
 import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.ui.dragDownToClose
 import io.github.asterlywin.navora.core.ui.transportHold
@@ -109,10 +128,17 @@ import io.github.asterlywin.navora.core.settingsschema.DEFAULT_GESTURE_ACTIONS
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.GestureSlot
 import io.github.asterlywin.navora.core.ui.formatDuration
+import io.github.asterlywin.navora.core.ui.LYRICS_POSITION_STEP_MS
+import io.github.asterlywin.navora.core.ui.DiscPlayButton
+import io.github.asterlywin.navora.core.ui.SkipGlyph
+import io.github.asterlywin.navora.core.ui.discProgressFraction
 import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
+import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
 import io.github.asterlywin.navora.core.lyrics.LyricsDocument
+import io.github.asterlywin.navora.core.lyrics.LyricsWordTiming
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsCandidate
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsError
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsResult
@@ -236,6 +262,22 @@ fun NowPlayingScreen(
         }
     }
     val bookmarkAddedMessage = stringResource(R.string.bookmark_added)
+    // Bookmark icon state: filled red (like the heart) while the
+    // current track has at least one USER bookmark, outline when
+    // none. Observed live, so adding one here, returning to a
+    // bookmarked track, and deleting the last one in the manager all
+    // flip it immediately. Tap still ADDS a bookmark at the position.
+    val trackBookmarks by remember(repository, track?.id) {
+        val repo = repository
+        val id = track?.id
+        if (repo != null && id != null) {
+            repo.observeBookmarksForTrack(id)
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val hasBookmark = track != null &&
+        hasUserBookmark(trackBookmarks, track.id)
     var scrubbing by remember(track?.id) { mutableStateOf<Float?>(null) }
     // MediaStore's albumart URI serves a downscaled thumbnail, which is
     // what made the big cover look blurry; the embedded picture is the
@@ -250,6 +292,43 @@ fun NowPlayingScreen(
         fullArtworkUri = runCatching { loader(current) }.getOrNull()
     }
     val coverUri = fullArtworkUri ?: track?.artworkUri
+    // Carousel direction from the queue-index change (next = forward:
+    // cover exits left, enters from right — physical LTR transport
+    // order in every language). Flip CAROUSEL_FORWARD_SIGN alone if
+    // the preview verdict ever reverses it.
+    val dragOffset = remember {
+        androidx.compose.animation.core.Animatable(0f)
+    }
+    var dragCommitTrackId by remember { mutableStateOf<Long?>(null) }
+    var lastCarouselIndex by remember { mutableStateOf(state.currentIndex) }
+    var lastCarouselTrackId by remember { mutableStateOf(track?.id) }
+    val carouselDirection = remember(track?.id) {
+        if (track?.id == dragCommitTrackId) {
+            0
+        } else if (track?.id == lastCarouselTrackId) {
+            0
+        } else {
+            carouselDirection(
+                previousIndex = lastCarouselIndex,
+                newIndex = state.currentIndex,
+                queueSize = state.queue.size,
+            )
+        }
+    }
+    androidx.compose.runtime.SideEffect {
+        lastCarouselIndex = state.currentIndex
+        lastCarouselTrackId = track?.id
+    }
+    // Interactive drag carousel: offset follows the finger; commit
+    // continues from the drag offset to full exit, then the track
+    // changes with the AnimatedContent transition suppressed (the
+    // peeked neighbor is already centered — no snap, no double anim).
+    val neighborTrack = carouselNeighbor(
+        queue = state.queue,
+        currentIndex = state.currentIndex,
+        next = dragOffset.value < 0f,
+        repeatAll = state.repeat == RepeatMode.ALL,
+    )
 
     if (track == null) {
         Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -391,6 +470,7 @@ fun NowPlayingScreen(
                     LyricsContent(
                         track = track,
                         positionMs = state.positionMs,
+                        sampledAtUptimeMs = state.positionSampledAtUptimeMs,
                         isPlaying = state.isPlaying,
                         durationMs = state.durationMs,
                         speed = speed,
@@ -400,6 +480,12 @@ fun NowPlayingScreen(
                         onlineAccept = onlineLyricsAccept,
                         onlineAuto = onlineLyricsAuto,
                         tagEditor = tagEditor,
+                        onRewriteStarted = {
+                            controller.onTrackFileRewriteStarted(track.id)
+                        },
+                        onRewriteFinished = { rewritten ->
+                            controller.onTrackFileRewriteFinished(track.id, rewritten)
+                        },
                         lyricsSidecarWriter = lyricsSidecarWriter,
                         wordByWord = wordByWordLyrics,
                         modifier = Modifier.fillMaxSize(),
@@ -426,25 +512,174 @@ fun NowPlayingScreen(
                             // their shorter transport frees height.
                             skin.playerCoverMaxDp.dp,
                         ).coerceAtLeast(0.dp)
-                        Artwork(
-                            artworkUri = coverUri,
-                            contentDescription = track.album,
-                            modifier = Modifier.size(coverSize)
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline,
-                                )
-                                .coverGestures(
-                                    enabled = gesturesEnabled,
-                                    actions = gestureActions,
-                                    onAction = onGestureAction,
-                                    onVolumeSteps = onVolumeSteps,
-                                    onTempoSteps = onTempoSteps,
-                                ),
-                            placeholder = ArtworkPlaceholder.MaskDisc,
-                            requestSizePx = 1600,
-                            cornerDp = skin.playerCoverCornerDp,
+                        // Carousel: next exits left / enters from
+                        // right, previous mirrored; slight scale+fade
+                        // for depth. Keyed by track id, so repeat-one
+                        // (same id) never animates and rapid taps
+                        // interrupt cleanly instead of stacking.
+                        val density = androidx.compose.ui.platform
+                            .LocalDensity.current
+                        val coverWidthPx = with(density) {
+                            coverSize.toPx()
+                        }
+                        val rawDragPx = dragOffset.value
+                        val effectiveDragPx = carouselEffectiveOffsetPx(
+                            rawDragPx = rawDragPx,
+                            hasNeighbor = neighborTrack != null,
                         )
+                        val dragFrac = if (coverWidthPx > 0f) {
+                            (kotlin.math.abs(effectiveDragPx) /
+                                coverWidthPx).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        Box(contentAlignment = Alignment.Center) {
+                        // Neighbor peek: suppressed under shuffle (the
+                        // real next may differ from queue-next; never
+                        // peek a wrong cover).
+                        if (rawDragPx != 0f && neighborTrack != null &&
+                            !state.shuffle
+                        ) {
+                            val sign = if (rawDragPx < 0f) 1f else -1f
+                            Artwork(
+                                artworkUri = neighborTrack.artworkUri,
+                                contentDescription = neighborTrack.album,
+                                modifier = Modifier.size(coverSize)
+                                    .graphicsLayer {
+                                        translationX = effectiveDragPx +
+                                            sign * coverWidthPx
+                                        scaleX = 0.92f + 0.08f * dragFrac
+                                        scaleY = 0.92f + 0.08f * dragFrac
+                                        alpha = 0.6f + 0.4f * dragFrac
+                                    },
+                                placeholder = ArtworkPlaceholder.MaskDisc,
+                                requestSizePx = 512,
+                                cornerDp = skin.playerCoverCornerDp,
+                            )
+                        }
+                        AnimatedContent(
+                            targetState = track,
+                            contentKey = { it.id },
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    translationX = effectiveDragPx
+                                    scaleX = 1f - 0.08f * dragFrac
+                                    scaleY = 1f - 0.08f * dragFrac
+                                    alpha = 1f - 0.3f * dragFrac
+                                    rotationY = -8f * dragFrac *
+                                        if (rawDragPx < 0f) 1f else -1f
+                                    cameraDistance = 12f * density.density
+                                },
+                            transitionSpec = {
+                                carouselTransition(carouselDirection)
+                            },
+                            label = "coverCarousel",
+                        ) { shown ->
+                            Artwork(
+                                artworkUri = if (shown.id == track.id) {
+                                    coverUri
+                                } else {
+                                    shown.artworkUri
+                                },
+                                contentDescription = shown.album,
+                                modifier = Modifier.size(coverSize)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline,
+                                    )
+                                    .coverGestures(
+                                        enabled = gesturesEnabled,
+                                        actions = gestureActions,
+                                        onAction = onGestureAction,
+                                        onVolumeSteps = onVolumeSteps,
+                                        onTempoSteps = onTempoSteps,
+                                        carouselDrag = if (
+                                            gesturesEnabled
+                                        ) {
+                                            CarouselDragCallbacks(
+                                                canDrag = { next ->
+                                                    carouselCanDrag(
+                                                        next = next,
+                                                        actions =
+                                                            gestureActions,
+                                                    )
+                                                },
+                                                onDrag = { dxPx ->
+                                                    scope.launch {
+                                                        dragOffset
+                                                            .snapTo(dxPx)
+                                                    }
+                                                },
+                                                onRelease = {
+                                                    dxPx, velocityX ->
+                                                    val next = dxPx < 0f
+                                                    val neighbor =
+                                                        carouselNeighbor(
+                                                            queue =
+                                                                state.queue,
+                                                            currentIndex =
+                                                                state
+                                                                    .currentIndex,
+                                                            next = next,
+                                                            repeatAll =
+                                                                state.repeat ==
+                                                                    RepeatMode.ALL,
+                                                        )
+                                                    val commit =
+                                                        neighbor != null &&
+                                                            carouselCommit(
+                                                                dxPx = dxPx,
+                                                                widthPx =
+                                                                    coverWidthPx,
+                                                                velocityXPxPerSec =
+                                                                    velocityX,
+                                                            )
+                                                    scope.launch {
+                                                        if (commit) {
+                                                            dragOffset
+                                                                .animateTo(
+                                                                    if (next) {
+                                                                        -coverWidthPx
+                                                                    } else {
+                                                                        coverWidthPx
+                                                                    },
+                                                                    tween(200),
+                                                                )
+                                                            dragCommitTrackId =
+                                                                neighbor?.id
+                                                            if (next) {
+                                                                controller
+                                                                    .next()
+                                                            } else {
+                                                                controller
+                                                                    .previous()
+                                                            }
+                                                            dragOffset
+                                                                .snapTo(0f)
+                                                        } else {
+                                                            dragOffset
+                                                                .animateTo(
+                                                                    0f,
+                                                                    androidx
+                                                                        .compose
+                                                                        .animation
+                                                                        .core
+                                                                        .spring(),
+                                                                )
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            null
+                                        },
+                                    ),
+                                placeholder = ArtworkPlaceholder.MaskDisc,
+                                requestSizePx = 1600,
+                                cornerDp = skin.playerCoverCornerDp,
+                            )
+                        }
+                        }
                     }
                 }
             }
@@ -543,17 +778,37 @@ fun NowPlayingScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.Filled.BookmarkBorder,
+                        if (hasBookmark) Icons.Filled.Bookmark
+                        else Icons.Filled.BookmarkBorder,
                         contentDescription = addBookmarkLabel,
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = if (hasBookmark) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                     )
                 }
                 Column(
-                    Modifier.weight(1f).padding(horizontal = 4.dp),
+                    Modifier.weight(1f).padding(horizontal = 4.dp)
+                        .graphicsLayer {
+                            // Title identity shifts partially with drag.
+                            translationX = dragOffset.value / 4f
+                        },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                  AnimatedContent(
+                    targetState = track,
+                    contentKey = { it.id },
+                    transitionSpec = {
+                        carouselTransition(carouselDirection, title = true)
+                    },
+                    label = "titleCarousel",
+                  ) { shown ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                     Text(
-                        text = track.title,
+                        text = shown.title,
                         fontSize = skin.playerTitleSp.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -582,9 +837,9 @@ fun NowPlayingScreen(
                             textAlign = TextAlign.Center,
                         )
                     }
-                    if (track.artistDisplay.isNotBlank()) {
+                    if (shown.artistDisplay.isNotBlank()) {
                         Text(
-                            text = track.artistDisplay,
+                            text = shown.artistDisplay,
                             fontSize = skin.playerSubtitleSp.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -592,9 +847,9 @@ fun NowPlayingScreen(
                             textAlign = TextAlign.Center,
                         )
                     }
-                    if (skin.playerShowAlbumLine && track.album.isNotBlank()) {
+                    if (skin.playerShowAlbumLine && shown.album.isNotBlank()) {
                         Text(
-                            text = track.album,
+                            text = shown.album,
                             fontSize = skin.playerSubtitleSp.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -602,6 +857,8 @@ fun NowPlayingScreen(
                             textAlign = TextAlign.Center,
                         )
                     }
+                    }
+                  }
                     // Live synced-lyrics line under the title block:
                     // current line + next line dim, only when local
                     // synced lyrics exist and the lyrics view is off.
@@ -609,6 +866,7 @@ fun NowPlayingScreen(
                         InfoLyricsLine(
                             track = track,
                             positionMs = state.positionMs,
+                            sampledAtUptimeMs = state.positionSampledAtUptimeMs,
                             isPlaying = state.isPlaying,
                             durationMs = state.durationMs,
                             speed = speed,
@@ -670,7 +928,9 @@ fun NowPlayingScreen(
             // service tick alone made both jump twice a second.
             SeekSection(
                 track = track,
+                nextTrack = state.queue.getOrNull(state.currentIndex + 1),
                 positionMs = state.positionMs,
+                sampledAtUptimeMs = state.positionSampledAtUptimeMs,
                 durationMs = state.durationMs,
                 isPlaying = state.isPlaying,
                 speed = speed,
@@ -729,22 +989,30 @@ fun NowPlayingScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(
-                        onClick = { controller.setShuffle(!state.shuffle) },
-                        modifier = Modifier.size(skin.playerTransportButtonDp.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Shuffle,
-                            contentDescription = stringResource(
-                                R.string.nowplaying_shuffle,
-                            ),
-                            tint = if (state.shuffle) {
-                                MaterialTheme.colorScheme.primary
+                    val discPositionMs = rememberInterpolatedPositionMs(
+                        positionMs = state.positionMs,
+                        isPlaying = state.isPlaying,
+                        durationMs = state.durationMs,
+                        speed = speed,
+                        resetKey = track.id,
+                        sampledAtUptimeMs = state.positionSampledAtUptimeMs,
+                    )
+                    val prevSlide = rememberSkipSlideState()
+                    val nextSlide = rememberSkipSlideState()
+                    val reducedMotion = rememberReducedMotion()
+                    TransportToggle(
+                        active = state.shuffle,
+                        icon = Icons.Filled.Shuffle,
+                        contentDescription = stringResource(
+                            if (state.shuffle) {
+                                R.string.nowplaying_shuffle_on
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                R.string.nowplaying_shuffle_off
                             },
-                        )
-                    }
+                        ),
+                        sizeDp = skin.playerTransportButtonDp,
+                        onClick = { controller.setShuffle(!state.shuffle) },
+                    )
                     // Hold = repeat seek every 333ms, accelerating
                     // (audit transport hold); tap still goes previous.
                     Box(
@@ -752,67 +1020,81 @@ fun NowPlayingScreen(
                             contentDescription = stringResource(
                                 R.string.nowplaying_previous,
                             ),
-                            onClick = { controller.previous() },
+                            onClick = {
+                                controller.previous()
+                                scope.launch {
+                                    prevSlide.trigger(false, reducedMotion)
+                                }
+                            },
                             onHoldStart = { seekHoldDirection = -1 },
                             onHoldEnd = { seekHoldDirection = 0 },
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Filled.SkipPrevious,
-                            contentDescription = null,
-                            modifier = Modifier.size(36.dp),
+                        SkipGlyph(
+                            next = false,
+                            slide = prevSlide,
+                            sizeDp = 36.dp,
+                            tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    Box(
-                        Modifier
-                            .size(skin.playerPlayButtonDp.dp)
-                            .clip(CircleShape)
-                            .background(NavoraIdentity.Background)
-                            .border(
-                                width = 2.dp,
-                                color = if (state.isPlaying) {
-                                    NavoraIdentity.LiveRed
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                shape = CircleShape,
+                    DiscPlayButton(
+                        isPlaying = state.isPlaying,
+                        isBuffering = state.isBuffering,
+                        progress = {
+                            scrubbing ?: discProgressFraction(
+                                discPositionMs, state.durationMs,
                             )
-                            .combinedClickable(
-                                onClick = { controller.togglePlayPause() },
-                                onLongClick = { controller.stop() },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (state.isPlaying) Icons.Filled.Pause
-                            else Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(
-                                if (state.isPlaying) R.string.nowplaying_pause
-                                else R.string.nowplaying_play,
-                            ),
-                            tint = NavoraIdentity.TextPrimary,
-                            modifier = Modifier.size(skin.playerPlayIconDp.dp),
-                        )
-                    }
+                        },
+                        contentDescription = stringResource(
+                            if (state.isPlaying) R.string.nowplaying_pause
+                            else R.string.nowplaying_play,
+                        ),
+                        sizeDp = skin.playerPlayButtonDp.dp,
+                        onClick = { controller.togglePlayPause() },
+                        onLongClick = { controller.stop() },
+                    )
                     Box(
                         Modifier.size(skin.playerTransportButtonDp.dp).transportHold(
                             contentDescription = stringResource(
                                 R.string.nowplaying_next,
                             ),
-                            onClick = { controller.next() },
+                            onClick = {
+                                controller.next()
+                                scope.launch {
+                                    nextSlide.trigger(true, reducedMotion)
+                                }
+                            },
                             onHoldStart = { seekHoldDirection = 1 },
                             onHoldEnd = { seekHoldDirection = 0 },
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Filled.SkipNext,
-                            contentDescription = null,
-                            modifier = Modifier.size(36.dp),
+                        SkipGlyph(
+                            next = true,
+                            slide = nextSlide,
+                            sizeDp = 36.dp,
+                            tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    IconButton(
+                    TransportToggle(
+                        active = state.repeat != RepeatMode.OFF,
+                        icon = if (state.repeat == RepeatMode.ONE) {
+                            Icons.Filled.RepeatOne
+                        } else {
+                            Icons.Filled.Repeat
+                        },
+                        contentDescription = stringResource(
+                            when (state.repeat) {
+                                RepeatMode.OFF ->
+                                    R.string.nowplaying_repeat_off
+                                RepeatMode.ALL ->
+                                    R.string.nowplaying_repeat_all
+                                RepeatMode.ONE ->
+                                    R.string.nowplaying_repeat_one
+                            },
+                        ),
+                        sizeDp = skin.playerTransportButtonDp,
                         onClick = {
                             controller.setRepeat(
                                 when (state.repeat) {
@@ -822,21 +1104,7 @@ fun NowPlayingScreen(
                                 },
                             )
                         },
-                        modifier = Modifier.size(skin.playerTransportButtonDp.dp),
-                    ) {
-                        Icon(
-                            if (state.repeat == RepeatMode.ONE) Icons.Filled.RepeatOne
-                            else Icons.Filled.Repeat,
-                            contentDescription = stringResource(
-                                R.string.nowplaying_repeat,
-                            ),
-                            tint = if (state.repeat != RepeatMode.OFF) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
+                    )
                 }
                 // Second row (audit): speed / queue info / A-B.
                 Row(
@@ -953,23 +1221,41 @@ fun NowPlayingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
+                    val smartShuffleDesc = stringResource(
+                        if (state.smartShuffle) {
+                            R.string.smart_shuffle_on
+                        } else {
+                            R.string.smart_shuffle_off
+                        },
+                    )
                     Text(
                         text = stringResource(R.string.smart_shuffle),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.smartShuffle) {
-                            MaterialTheme.colorScheme.primary
+                            NavoraIdentity.LiveRed
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier
+                            .background(
+                                if (state.smartShuffle) {
+                                    NavoraIdentity.LiveRed
+                                        .copy(alpha = 0.14f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
                             .border(
                                 1.dp,
                                 if (state.smartShuffle) {
-                                    MaterialTheme.colorScheme.primary
+                                    NavoraIdentity.LiveRed
                                 } else {
                                     MaterialTheme.colorScheme.outline
                                 },
                             )
+                            .semantics {
+                                contentDescription = smartShuffleDesc
+                            }
                             .clickable {
                                 val enabled = !state.smartShuffle
                                 controller.setSmartShuffle(enabled)
@@ -1029,7 +1315,9 @@ fun NowPlayingScreen(
 @Composable
 private fun SeekSection(
     track: Track,
+    nextTrack: Track? = null,
     positionMs: Long,
+    sampledAtUptimeMs: Long = 0L,
     durationMs: Long,
     isPlaying: Boolean,
     speed: Float,
@@ -1047,12 +1335,24 @@ private fun SeekSection(
         durationMs = durationMs,
         speed = speed,
         resetKey = track.id,
+        sampledAtUptimeMs = sampledAtUptimeMs,
     )
     val shownPosition = scrubbing?.let { (it * duration).toLong() }
         ?: interpolated
-    // Real decoded peaks land asynchronously; until then (and for
-    // streams/failures) the bar shows its seeded placeholder shape.
-    val peaks = rememberWaveformPeaks(track)
+    // Real decoded peaks land asynchronously; until then the bar is a
+    // neutral flat line (no fake shape to deform into the real one).
+    val peaksState = rememberWaveformPeaks(track)
+    // Once this track's shape is in, decode the next track's peaks in
+    // the background so advancing draws the real shape immediately.
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(peaksState, nextTrack?.id, nextTrack?.uri) {
+        val next = nextTrack
+        if (peaksState is WaveformPeaksState.Ready && next != null &&
+            next.id != track.id
+        ) {
+            prefetchWaveformPeaks(appContext, next)
+        }
+    }
     var jumpOpen by remember(track.id) { mutableStateOf(false) }
     var waveformZoom by rememberSaveable(track.id) {
         mutableStateOf(WaveformZoom.MIN_ZOOM)
@@ -1068,7 +1368,7 @@ private fun SeekSection(
     WaveformSeekBar(
         fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
         seed = track.id,
-        peaks = peaks,
+        peaksState = peaksState,
         contentDescription = stringResource(R.string.nowplaying_seek),
         // Drag previews only; the seek fires once on release, and
         // the preview position stays until then.
@@ -1170,6 +1470,7 @@ private fun SeekSection(
 private fun InfoLyricsLine(
     track: Track,
     positionMs: Long,
+    sampledAtUptimeMs: Long = 0L,
     isPlaying: Boolean,
     durationMs: Long,
     speed: Float,
@@ -1189,6 +1490,8 @@ private fun InfoLyricsLine(
         durationMs = durationMs,
         speed = speed,
         resetKey = track.id,
+        sampledAtUptimeMs = sampledAtUptimeMs,
+        stepMs = LYRICS_POSITION_STEP_MS,
     )
     val active = doc.activeIndex(livePositionMs)
     if (active < 0) return
@@ -1348,6 +1651,7 @@ private fun localizedDigits(text: String): String {
 private fun LyricsContent(
     track: Track,
     positionMs: Long,
+    sampledAtUptimeMs: Long = 0L,
     loader: suspend (Track) -> LyricsDocument?,
     onSeek: (Long) -> Unit,
     isPlaying: Boolean = false,
@@ -1358,6 +1662,8 @@ private fun LyricsContent(
     onlineAccept: (suspend (Track, OnlineLyricsCandidate) -> OnlineLyricsResult)? = null,
     onlineAuto: Boolean = false,
     tagEditor: TagEditor? = null,
+    onRewriteStarted: () -> Unit = {},
+    onRewriteFinished: (fileRewritten: Boolean) -> Unit = {},
     lyricsSidecarWriter: LyricsSidecarWriter? = null,
     wordByWord: Boolean = true,
 ) {
@@ -1383,6 +1689,9 @@ private fun LyricsContent(
         mutableStateOf<LyricsSaveFeedback?>(null)
     }
     val scope = rememberCoroutineScope()
+    // Embed goes through the MediaStore write-consent flow (system
+    // dialog + automatic retry) instead of failing ReadOnly.
+    val embedEditor = rememberTagEditWithConsent(tagEditor)
 
     fun requestSave(kind: LyricsSaveKind) {
         val doc = document ?: return
@@ -1411,17 +1720,14 @@ private fun LyricsContent(
             try {
                 when (pending.kind) {
                     LyricsSaveKind.EMBED -> {
-                        val editor = tagEditor
-                        val outcome = if (editor == null) {
-                            TagEditOutcome.Failed("no tag editor")
-                        } else {
-                            runCatching {
-                                editor.editTags(
-                                    Uri.parse(track.uri),
-                                    TagChanges(lyrics = pending.lyricsText),
-                                )
-                            }.getOrElse { TagEditOutcome.Failed(it.message ?: "failed") }
-                        }
+                        val outcome = runCatching {
+                            embedEditor.edit(
+                                Uri.parse(track.uri),
+                                TagChanges(lyrics = pending.lyricsText),
+                                onRewriteStarted = onRewriteStarted,
+                                onRewriteFinished = onRewriteFinished,
+                            )
+                        }.getOrElse { TagEditOutcome.Failed(it.message ?: "failed") }
                         saveFeedback = embedFeedback(outcome)
                         if (outcome is TagEditOutcome.Success) {
                             // The lyrics are in the file now: drop the
@@ -1503,15 +1809,23 @@ private fun LyricsContent(
             fetchOnline()
         }
     }
-    // Interpolated position: the 500ms service tick alone made the
-    // active line (and word highlight) jump twice a second.
+    // Interpolated position anchored at the service's sample time:
+    // the 500ms tick alone made the highlight jump twice a second,
+    // and anchoring at receipt lagged it by the publish latency.
     val livePositionMs = rememberInterpolatedPositionMs(
         positionMs = positionMs,
         isPlaying = isPlaying,
         durationMs = durationMs,
         speed = speed,
         resetKey = track.id,
+        sampledAtUptimeMs = sampledAtUptimeMs,
+        stepMs = LYRICS_POSITION_STEP_MS,
     )
+    // Document-calibrated word timing (rate from the file itself);
+    // rebuilt only when the document changes, not per position tick.
+    val wordTiming = remember(document) {
+        document?.let { LyricsWordTiming(it.lines) }
+    }
     Column(modifier) {
         val doc = document
         when {
@@ -1787,8 +2101,9 @@ private fun LyricsContent(
                             if (isActive && wordByWord && line.timeMs != null) {
                                 // Word-by-word: sung words in live red, the
                                 // rest of the line in primary text.
-                                val nextTime = doc.lines.getOrNull(index + 1)?.timeMs
-                                val sung = line.sungWordCount(livePositionMs, nextTime)
+                                val sung = wordTiming?.sungWordCount(
+                                    index, livePositionMs,
+                                ) ?: 0
                                 // Remembered: split + Regex compile ran
                                 // on every 500ms tick for the active line.
                                 val words = remember(line) {
@@ -2080,4 +2395,197 @@ private fun EqualizerPreset.quickLabelRes(): Int = when (this) {
     EqualizerPreset.POWERFUL -> R.string.eq_preset_powerful
     EqualizerPreset.CUSTOM -> R.string.eq_preset_flat
     EqualizerPreset.USER -> R.string.eq_preset_flat
+}
+
+/**
+ * True when [bookmarks] holds at least one user (non-auto) bookmark
+ * for [trackId] — the filled-bookmark icon state. Auto resume
+ * bookmarks never fill it.
+ */
+internal fun hasUserBookmark(bookmarks: List<Bookmark>, trackId: Long): Boolean =
+    bookmarks.any { it.trackId == trackId && !it.isAuto }
+
+/**
+ * Carousel direction sign: +1 = next/forward (entering cover comes
+ * from the physical right, exiting leaves left), -1 = previous.
+ * THE one place to flip if the preview verdict reverses direction.
+ */
+internal const val CAROUSEL_FORWARD_SIGN = 1
+
+/** Carousel duration; standard easing, no bounce. */
+internal const val CAROUSEL_DURATION_MS = 400
+
+/**
+ * Direction from a queue-index change. Wrap-around is honoured
+ * (last -> first is forward, first -> last is backward); same index
+ * or unknowable positions default forward. Repeat-one keeps the same
+ * track id, so AnimatedContent never animates it at all.
+ */
+internal fun carouselDirection(
+    previousIndex: Int,
+    newIndex: Int,
+    queueSize: Int,
+): Int = when {
+    queueSize > 1 && previousIndex == queueSize - 1 && newIndex == 0 ->
+        CAROUSEL_FORWARD_SIGN
+    queueSize > 1 && previousIndex == 0 && newIndex == queueSize - 1 ->
+        -CAROUSEL_FORWARD_SIGN
+    newIndex < previousIndex -> -CAROUSEL_FORWARD_SIGN
+    else -> CAROUSEL_FORWARD_SIGN
+}
+
+/** Slide + slight scale/fade carousel transition (title: smaller). */
+internal fun carouselTransition(
+    direction: Int,
+    title: Boolean = false,
+): androidx.compose.animation.ContentTransform {
+    if (direction == 0) {
+        return fadeIn(tween(CAROUSEL_DURATION_MS)) togetherWith
+            fadeOut(tween(CAROUSEL_DURATION_MS))
+    }
+    val enterFrom = if (title) {
+        { width: Int -> direction * width / 4 }
+    } else {
+        { width: Int -> direction * width }
+    }
+    val exitTo = if (title) {
+        { width: Int -> -direction * width / 4 }
+    } else {
+        { width: Int -> -direction * width }
+    }
+    return (
+        slideInHorizontally(tween(CAROUSEL_DURATION_MS), enterFrom) +
+            fadeIn(tween(CAROUSEL_DURATION_MS)) +
+            scaleIn(tween(CAROUSEL_DURATION_MS), initialScale = 0.92f)
+        ) togetherWith (
+        slideOutHorizontally(tween(CAROUSEL_DURATION_MS), exitTo) +
+            fadeOut(tween(CAROUSEL_DURATION_MS)) +
+            scaleOut(tween(CAROUSEL_DURATION_MS), targetScale = 0.92f)
+        )
+}
+
+/** Drag commit threshold: fraction of cover width. */
+internal const val CAROUSEL_COMMIT_FRACTION = 0.28f
+
+/** Drag fling commit velocity, in cover-widths per second. */
+internal const val CAROUSEL_FLING_WIDTHS_PER_SEC = 1.5f
+
+/** Queue-edge rubber-band resistance factor. */
+internal const val CAROUSEL_RUBBER_BAND = 0.35f
+
+/**
+ * Drag only while the direction's swipe slot still holds its track
+ * action; a reassigned slot keeps its action and the cover stays.
+ */
+internal fun carouselCanDrag(
+    next: Boolean,
+    actions: Map<GestureSlot, GestureAction>,
+): Boolean = if (next) {
+    actions[GestureSlot.SWIPE_RIGHT_TO_LEFT] == GestureAction.NEXT_TRACK
+} else {
+    actions[GestureSlot.SWIPE_LEFT_TO_RIGHT] ==
+        GestureAction.PREVIOUS_TRACK
+}
+
+/** Neighbor in drag direction; wraps only under repeat-all. */
+internal fun carouselNeighbor(
+    queue: List<Track>,
+    currentIndex: Int,
+    next: Boolean,
+    repeatAll: Boolean,
+): Track? {
+    if (queue.isEmpty() || currentIndex !in queue.indices) return null
+    val index = if (next) currentIndex + 1 else currentIndex - 1
+    return when {
+        index in queue.indices -> queue[index]
+        repeatAll && queue.size > 1 ->
+            queue[if (next) 0 else queue.lastIndex]
+        else -> null
+    }
+}
+
+/** Rubber-banded offset at a queue edge (no neighbor to peek). */
+internal fun carouselEffectiveOffsetPx(
+    rawDragPx: Float,
+    hasNeighbor: Boolean,
+): Float = if (hasNeighbor) rawDragPx else rawDragPx * CAROUSEL_RUBBER_BAND
+
+/**
+ * Release decision: commit past the width threshold, or on a fling
+ * whose velocity runs in the drag direction. One commit per gesture
+ * (the gesture layer reports release exactly once).
+ */
+internal fun carouselCommit(
+    dxPx: Float,
+    widthPx: Float,
+    velocityXPxPerSec: Float,
+): Boolean {
+    if (widthPx <= 0f || dxPx == 0f) return false
+    if (kotlin.math.abs(dxPx) >= CAROUSEL_COMMIT_FRACTION * widthPx) {
+        return true
+    }
+    val fling = CAROUSEL_FLING_WIDTHS_PER_SEC * widthPx
+    return kotlin.math.abs(velocityXPxPerSec) >= fling &&
+        (velocityXPxPerSec > 0f) == (dxPx > 0f)
+}
+
+
+/**
+ * Transport toggle with an unmistakable active state: LiveRed tint
+ * plus a red dot under the icon (state never reads by color alone).
+ * Dot space is always reserved, so the row never shifts.
+ */
+@Composable
+internal fun TransportToggle(
+    active: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    sizeDp: Float,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(sizeDp.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = if (active) {
+                    NavoraIdentity.LiveRed
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.semantics {
+                    stateDescription = contentDescription
+                },
+            )
+            Spacer(Modifier.height(2.dp))
+            val dotScale by androidx.compose.animation.core
+                .animateFloatAsState(
+                    targetValue = if (active) 1f else 0f,
+                    animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = 0.8f,
+                        stiffness = 700f,
+                    ),
+                    label = "toggleDot",
+                )
+            Box(
+                Modifier.size(4.dp)
+                    .graphicsLayer {
+                        scaleX = dotScale
+                        scaleY = dotScale
+                    }
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(
+                        if (active) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .semantics {
+                        this.contentDescription =
+                            if (active) "toggle-dot-on" else "toggle-dot-off"
+                    },
+            )
+        }
+    }
 }

@@ -107,6 +107,12 @@ internal fun embedFeedback(outcome: TagEditOutcome): LyricsSaveFeedback = when (
     TagEditOutcome.PermissionLost -> LyricsSaveFeedback(
         R.string.lyrics_embed_permission, isError = true,
     )
+    TagEditOutcome.ConsentDenied -> LyricsSaveFeedback(
+        R.string.lyrics_embed_consent_denied, isError = true,
+    )
+    is TagEditOutcome.NeedsConsent -> LyricsSaveFeedback(
+        R.string.lyrics_embed_consent_denied, isError = true,
+    )
     is TagEditOutcome.Failed -> LyricsSaveFeedback(
         R.string.lyrics_embed_failed, isError = true,
     )
