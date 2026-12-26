@@ -85,6 +85,7 @@ import io.github.asterlywin.navora.core.media.TagEditOutcome
 import io.github.asterlywin.navora.core.media.TagEditor
 import io.github.asterlywin.navora.core.model.FileBrowserSort
 import io.github.asterlywin.navora.core.model.NaturalText
+import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.CrackDivider
@@ -143,6 +144,8 @@ fun FilesScreen(
     showHiddenFolders: Boolean = true,
     /** W5: User-Agent for WebDAV/radio HTTP requests. */
     userAgent: String = "Navora",
+    /** Current proxy (config + Keystore password), read at connect time. */
+    proxyProvider: () -> Pair<ProxyConfig, String?> = { ProxyConfig() to null },
     /** Opens Now Playing after a track/folder tap (host navigation). */
     onTrackPlayed: () -> Unit = {},
     /** Folder play includes subfolders only when this setting is on. */
@@ -520,6 +523,7 @@ fun FilesScreen(
                     controller = controller,
                     timeoutMs = networkTimeoutMs,
                     userAgent = userAgent,
+                    proxyProvider = proxyProvider,
                     showMessage = { message ->
                         scope.launch { snackbar.showSnackbar(message) }
                     },
@@ -532,6 +536,7 @@ fun FilesScreen(
                     timeoutMs = networkTimeoutMs,
                     showHiddenFolders = showHiddenFolders,
                     userAgent = userAgent,
+                    proxyProvider = proxyProvider,
                     showMessage = { message ->
                         scope.launch { snackbar.showSnackbar(message) }
                     },

@@ -74,8 +74,12 @@
   <string name="settings_file_unsupported">This settings file was made by a newer Navora. Update the app first.</string>
   <string name="settings_file_too_large">This settings file is too large.</string>
   <string name="restore_confirm_title">Restore this backup?</string>
-  <string name="restore_confirm_body">It replaces your current playlists and bookmarks, and applies its settings, favorites, ratings and statistics. Tracks that no longer exist are skipped.</string>
-  <string name="restore_confirm_summary">%1$d playlists, %2$d bookmarks, data for %3$d tracks.</string>
+  <string name="restore_confirm_body">It replaces your current playlists, bookmarks, queue, network sources, radio stations, installed themes and proxy, and applies its settings, favorites, ratings and statistics. Tracks that no longer exist are skipped.</string>
+  <string name="restore_confirm_summary">%1$d playlists, %2$d bookmarks, data for %3$d tracks, %4$d network sources, %5$d radio stations, %6$d themes, %7$d queued tracks.</string>
+  <string name="backup_transfer_note">Network and proxy passwords and folder (SAF) permissions cannot move between installs and are never in the backup: passwords must be entered again, folders granted again.</string>
+  <string name="restore_passwords_needed">%1$d network sources need their password entered again.</string>
+  <string name="restore_proxy_password_needed">The restored proxy needs its password entered again.</string>
+  <string name="restore_saf_regrant">Grant the music folders again so they can be scanned.</string>
   <string name="restore_confirm_action">Restore</string>
   <string name="restore_cancel">Cancel</string>
   <string name="voice_search_unavailable">Voice search is not available on this device.</string>

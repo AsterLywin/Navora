@@ -31,7 +31,6 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Rating
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -67,6 +66,8 @@ import io.github.asterlywin.navora.player.api.StreamBus
 import io.github.asterlywin.navora.sources.network.CredentialStore
 import io.github.asterlywin.navora.sources.network.NetworkDataSource
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
+import io.github.asterlywin.navora.sources.network.ProxyStore
+import io.github.asterlywin.navora.sources.network.StreamDataSourceFactory
 import io.github.asterlywin.navora.sources.network.ReconnectPolicy
 import io.github.asterlywin.navora.player.api.RepeatMode
 import io.github.asterlywin.navora.player.api.SleepEvent
@@ -221,17 +222,27 @@ class PlaybackService : MediaLibraryService() {
     var autoBookmarkEnabled: Boolean = true
 
     /**
-     * Data source chain: local/content/http via Media3 defaults, and
-     * navora-net:// locators resolved (with Keystore credentials) by the
-     * network module. Buffer target comes from the stream settings.
+     * Data source chain: http/https streams (radio, stream URLs) through
+     * OkHttp with the user's User-Agent + proxy, navora-net:// locators
+     * resolved (with Keystore credentials) by the network module, and
+     * local/content via Media3 defaults. UA/proxy/timeout are read at
+     * every stream open, so setting changes apply to the next stream or
+     * reconnect without restarting the service.
      */
     private fun mediaSourceFactory(): DefaultMediaSourceFactory {
-        val store = NetworkSourceStore(this, CredentialStore(this))
-        val networkFactory = NetworkDataSource.Factory(store) {
+        val credentials = CredentialStore(this)
+        val store = NetworkSourceStore(this, credentials)
+        val proxyStore = ProxyStore(this, credentials)
+        val timeoutMs = {
             StreamBus.settings.value.sanitized().networkTimeoutSeconds * 1000
         }
+        val userAgent = { StreamBus.settings.value.sanitized().userAgent }
+        val proxy = { proxyStore.current() to proxyStore.password() }
+        val networkFactory = NetworkDataSource.Factory(store, timeoutMs, userAgent, proxy)
         return DefaultMediaSourceFactory(this)
-            .setDataSourceFactory(DefaultDataSource.Factory(this, networkFactory))
+            .setDataSourceFactory(
+                StreamDataSourceFactory(this, networkFactory, userAgent, proxy, timeoutMs),
+            )
     }
 
     private fun loadControl(helper: Boolean = false): DefaultLoadControl {

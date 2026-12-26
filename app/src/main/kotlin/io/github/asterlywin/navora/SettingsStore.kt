@@ -118,6 +118,7 @@ class SettingsStore(private val context: Context) {
             reconnect = settings.streamReconnect,
             reconnectAttempts = settings.streamReconnectAttempts,
             networkTimeoutSeconds = settings.networkTimeoutSeconds,
+            userAgent = settings.userAgent.headerValue(),
         ).sanitized()
         // Bootstrap language mirror: only when it actually changed, not on
         // every slider tick.

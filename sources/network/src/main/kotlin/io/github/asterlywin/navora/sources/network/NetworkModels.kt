@@ -237,7 +237,7 @@ object NetworkStoreCodec {
     const val MAX_SOURCES = 64
     const val MAX_STATIONS = 512
 
-    private fun encodeField(value: String): String =
+    internal fun encodeField(value: String): String =
         value.encodeToByteArray().joinToString("") { byte ->
             val b = byte.toInt() and 0xFF
             if (b in 0x21..0x7E && b != '%'.code && b != '\t'.code) {
@@ -247,7 +247,7 @@ object NetworkStoreCodec {
             }
         }
 
-    private fun decodeField(raw: String): String? {
+    internal fun decodeField(raw: String): String? {
         if (raw.length > 8_192) return null
         val bytes = ByteArray(raw.length)
         var count = 0

@@ -261,12 +261,26 @@ data class StreamSettings(
     val reconnect: Boolean = true,
     val reconnectAttempts: Int = 5,
     val networkTimeoutSeconds: Int = 15,
+    /**
+     * User-Agent header for HTTP stream playback (radio + network HTTP),
+     * mirrored from the settings choice by SettingsStore. Read at every
+     * stream open, so a change applies to the next stream/reconnect
+     * without restarting the service.
+     */
+    val userAgent: String = DEFAULT_USER_AGENT,
 ) {
     fun sanitized(): StreamSettings = copy(
         bufferSeconds = bufferSeconds.coerceIn(2, 120),
         reconnectAttempts = reconnectAttempts.coerceIn(0, 10),
         networkTimeoutSeconds = networkTimeoutSeconds.coerceIn(3, 60),
+        // A header value must never carry CR/LF (request splitting).
+        userAgent = userAgent.filter { it >= ' ' && it != '\u007F' }
+            .trim().take(256).ifBlank { DEFAULT_USER_AGENT },
     )
+
+    companion object {
+        const val DEFAULT_USER_AGENT = "Navora"
+    }
 }
 
 object StreamBus {

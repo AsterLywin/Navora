@@ -13,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import io.github.asterlywin.navora.core.model.ProxyConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -97,14 +98,18 @@ fun networkClient(
     password: String?,
     timeoutMs: Int,
     userAgent: String = "Navora",
+    proxy: ProxyConfig = ProxyConfig(),
+    proxyPassword: String? = null,
 ): NetworkClient {
     val clean = config.sanitized()
     val timeout = timeoutMs.coerceIn(3_000, 60_000)
     return when (clean.kind) {
         // Only WebDAV speaks HTTP; FTP/SMB have no User-Agent to send.
-        NetworkKind.WEBDAV -> WebDavClient(clean, password, timeout, userAgent)
-        NetworkKind.FTP -> FtpClient(clean, password, timeout)
-        NetworkKind.SMB -> SmbNetworkClient(clean, password, timeout)
+        // The proxy applies to all three (FTP/SMB via a CONNECT/SOCKS
+        // tunnel, see connectViaProxy); bypassLocal keeps LAN sources direct.
+        NetworkKind.WEBDAV -> WebDavClient(clean, password, timeout, userAgent, proxy, proxyPassword)
+        NetworkKind.FTP -> FtpClient(clean, password, timeout, proxy, proxyPassword)
+        NetworkKind.SMB -> SmbNetworkClient(clean, password, timeout, proxy, proxyPassword)
     }
 }
 
@@ -156,6 +161,8 @@ class WebDavClient(
     private val password: String?,
     private val timeoutMs: Int,
     userAgent: String = "Navora",
+    proxy: ProxyConfig = ProxyConfig(),
+    proxyPassword: String? = null,
 ) : NetworkClient {
 
     // A header value must never carry CR/LF (request splitting) or be blank.
@@ -167,6 +174,7 @@ class WebDavClient(
     // throws away the connection pool and spawns dispatcher threads, so
     // every seek/reconnect paid a new TLS handshake.
     private val http = sharedHttp.newBuilder()
+        .applyProxy(proxy, proxyPassword)
         .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .followRedirects(false)
@@ -488,6 +496,8 @@ suspend fun fetchRadioPlaylist(
     url: String,
     timeoutMs: Int,
     userAgent: String = "Navora",
+    proxy: ProxyConfig = ProxyConfig(),
+    proxyPassword: String? = null,
 ): Result<List<Pair<String, String>>> {
     if (!RadioStation.isStreamUrl(url)) {
         return Result.failure(NetworkException(NetworkErrorKind.INVALID, "Invalid URL"))
@@ -495,6 +505,7 @@ suspend fun fetchRadioPlaylist(
     return networkCall {
         val timeout = timeoutMs.coerceIn(3_000, 60_000).toLong()
         val http = sharedHttp.newBuilder()
+            .applyProxy(proxy, proxyPassword)
             .connectTimeout(timeout, TimeUnit.MILLISECONDS)
             .readTimeout(timeout, TimeUnit.MILLISECONDS)
             .callTimeout(timeout * 2, TimeUnit.MILLISECONDS)

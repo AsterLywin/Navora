@@ -74,8 +74,12 @@
   <string name="settings_file_unsupported">این فایل تنظیمات با ناوُرای جدیدتری ساخته شده. اول اپ را به‌روز کن.</string>
   <string name="settings_file_too_large">حجم این فایل تنظیمات بیش از حد است.</string>
   <string name="restore_confirm_title">این بکاپ بازیابی شود؟</string>
-  <string name="restore_confirm_body">پلی‌لیست‌ها و بوک‌مارک‌های فعلی را جایگزین می‌کند و تنظیمات، علاقه‌مندی‌ها، امتیازها و آمارش را اعمال می‌کند. آهنگ‌هایی که دیگر وجود ندارند رد می‌شوند.</string>
-  <string name="restore_confirm_summary">%1$d پلی‌لیست، %2$d بوک‌مارک، داده‌ی %3$d آهنگ.</string>
+  <string name="restore_confirm_body">پلی‌لیست‌ها، بوک‌مارک‌ها، صف پخش، منابع شبکه، ایستگاه‌های رادیو، تم‌های نصب‌شده و پروکسی فعلی را جایگزین می‌کند و تنظیمات، علاقه‌مندی‌ها، امتیازها و آمارش را اعمال می‌کند. آهنگ‌هایی که دیگر وجود ندارند رد می‌شوند.</string>
+  <string name="restore_confirm_summary">%1$d پلی‌لیست، %2$d بوک‌مارک، داده‌ی %3$d آهنگ، %4$d منبع شبکه، %5$d ایستگاه رادیو، %6$d تم، %7$d آهنگ در صف.</string>
+  <string name="backup_transfer_note">رمزهای شبکه و پروکسی و اجازه‌ی پوشه‌ها (SAF) بین نصب‌ها منتقل نمی‌شوند و هرگز در بکاپ نیستند: رمزها باید دوباره وارد و پوشه‌ها دوباره مجاز شوند.</string>
+  <string name="restore_passwords_needed">رمز %1$d منبع شبکه باید دوباره وارد شود.</string>
+  <string name="restore_proxy_password_needed">رمز پروکسی بازیابی‌شده باید دوباره وارد شود.</string>
+  <string name="restore_saf_regrant">پوشه‌های موسیقی را دوباره مجاز کن تا اسکن شوند.</string>
   <string name="restore_confirm_action">بازیابی</string>
   <string name="restore_cancel">لغو</string>
   <string name="voice_search_unavailable">جستجوی صوتی روی این دستگاه در دسترس نیست.</string>

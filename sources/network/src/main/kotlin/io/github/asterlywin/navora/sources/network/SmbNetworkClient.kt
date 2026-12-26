@@ -23,6 +23,9 @@ class SmbNetworkClient(
     override val config: NetworkSourceConfig,
     private val password: String?,
     private val timeoutMs: Int,
+    private val proxy: io.github.asterlywin.navora.core.model.ProxyConfig =
+        io.github.asterlywin.navora.core.model.ProxyConfig(),
+    private val proxyPassword: String? = null,
 ) : NetworkClient {
 
     override suspend fun list(path: String): Result<List<NetworkEntry>> = networkCall {
@@ -143,6 +146,14 @@ class SmbNetworkClient(
             .withTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .withSoTimeout(timeoutMs)
             .withDfsEnabled(false)
+            // SMBJ asks its SocketFactory for a connected socket; ours
+            // tunnels through the proxy. bypassLocal (the default) keeps
+            // the usual LAN NAS direct, with SMBJ's own factory.
+            .apply {
+                if (proxy.shouldProxy(config.host)) {
+                    withSocketFactory(ProxySocketFactory(proxy, proxyPassword, timeoutMs))
+                }
+            }
             .build()
         val client = SMBClient(smbConfig)
         try {

@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.network.NetworkClient
@@ -101,6 +102,7 @@ fun RadioContent(
     timeoutMs: Int,
     showMessage: (String) -> Unit,
     userAgent: String = "Navora",
+    proxyProvider: () -> Pair<ProxyConfig, String?> = { ProxyConfig() to null },
 ) {
     val stations by store.stations.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -254,7 +256,10 @@ fun RadioContent(
                     importOpen = false
                     importing = true
                     scope.launch {
-                        fetchRadioPlaylist(url, timeoutMs, userAgent)
+                        val (proxyConfig, proxyPassword) = proxyProvider()
+                        fetchRadioPlaylist(
+                            url, timeoutMs, userAgent, proxyConfig, proxyPassword,
+                        )
                             .onSuccess { imported ->
                                 val added = store.importStations(imported)
                                 showMessage(
@@ -296,8 +301,14 @@ fun NetworkContent(
     showMessage: (String) -> Unit,
     showHiddenFolders: Boolean = true,
     userAgent: String = "Navora",
+    proxyProvider: () -> Pair<ProxyConfig, String?> = { ProxyConfig() to null },
     clientFactory: (NetworkSourceConfig, String?) -> NetworkClient =
-        { config, password -> networkClient(config, password, timeoutMs, userAgent) },
+        { config, password ->
+            val (proxyConfig, proxyPassword) = proxyProvider()
+            networkClient(
+                config, password, timeoutMs, userAgent, proxyConfig, proxyPassword,
+            )
+        },
 ) {
     val sources by store.sources.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()

@@ -109,6 +109,7 @@ import io.github.asterlywin.navora.core.media.LyricsLoader
 import io.github.asterlywin.navora.core.media.LyricsSidecarWriter
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
 import io.github.asterlywin.navora.core.media.TagEditor
+import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.NavoraBackup
 import io.github.asterlywin.navora.core.model.TrackSource
@@ -120,7 +121,6 @@ import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.tempoAfterSteps
-import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.CrackDivider
@@ -143,6 +143,7 @@ import io.github.asterlywin.navora.feature.playlists.PlaylistsScreen
 import io.github.asterlywin.navora.feature.files.FileInfoDialog
 import io.github.asterlywin.navora.feature.files.FilesScreen
 import io.github.asterlywin.navora.feature.settings.SettingsScreen
+import io.github.asterlywin.navora.feature.settings.ProxyTestUiState
 import io.github.asterlywin.navora.feature.settings.UpdateUiState
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
@@ -154,6 +155,9 @@ import io.github.asterlywin.navora.sources.local.LocalMusicSource
 import io.github.asterlywin.navora.sources.local.SafLibrary
 import io.github.asterlywin.navora.sources.network.CredentialStore
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
+import io.github.asterlywin.navora.sources.network.ProxyStore
+import io.github.asterlywin.navora.sources.network.javaProxyFor
+import io.github.asterlywin.navora.sources.network.testProxyConnection
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
@@ -295,10 +299,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        /** W5 UserAgentChoice.BROWSER: a common mobile browser UA string. */
-        const val BROWSER_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         const val EXTRA_SHORTCUT = "shortcut"
         const val SHORTCUT_RESUME = "resume"
         const val SHORTCUT_SHUFFLE_ALL = "shuffle_all"
@@ -336,10 +336,17 @@ class AppContainer(context: Context) {
     val lyricsSidecarWriter = LyricsSidecarWriter(context.contentResolver)
     val controller = ServicePlaybackController(context)
     val networkStore = NetworkSourceStore(context, CredentialStore(context))
+    // Proxy config + Keystore password, outside settings (backup v2
+    // carries the config, never the password).
+    val proxyStore = ProxyStore(context, CredentialStore(context))
+    val proxyProvider: () -> Pair<ProxyConfig, String?> =
+        { proxyStore.current() to proxyStore.password() }
     // Phase 7: online lyrics, GitHub updates, installed file themes.
-    val httpFetcher = UrlConnectionFetcher(UpdateManager.userAgent(context))
+    val httpFetcher = UrlConnectionFetcher(UpdateManager.userAgent(context), proxyProvider)
     val onlineLyrics = OnlineLyricsRepository(context.cacheDir, httpFetcher)
-    val updateManager = UpdateManager(context, httpFetcher, BuildConfig.VERSION_NAME)
+    val updateManager = UpdateManager(
+        context, httpFetcher, BuildConfig.VERSION_NAME, proxyProvider,
+    )
     val themeStore = ThemeStore(context.filesDir)
     val excludedFolders = MutableStateFlow<Set<String>>(emptySet())
 }
@@ -604,6 +611,11 @@ private fun NavoraApp(
         installedThemes = withContext(Dispatchers.IO) { container.themeStore.list() }
     }
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var proxyConfig by remember { mutableStateOf(container.proxyStore.current()) }
+    var proxyHasPassword by remember { mutableStateOf(container.proxyStore.hasPassword()) }
+    var proxyTestState by remember {
+        mutableStateOf<ProxyTestUiState>(ProxyTestUiState.Idle)
+    }
     var downloadedUpdate by remember { mutableStateOf<java.io.File?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val configuration = LocalConfiguration.current
@@ -949,14 +961,23 @@ private fun NavoraApp(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val (playlists, trackData, bookmarks) =
-                        container.repository.exportBackupData()
+                    val dbData = container.repository.exportBackupData()
+                    val sections = BackupMigration.collect(
+                        context, container.networkStore, container.themeStore,
+                        container.proxyStore,
+                    )
                     val backup = NavoraBackup(
                         createdAtMs = System.currentTimeMillis(),
                         settings = settings.toMap(),
-                        playlists = playlists,
-                        trackData = trackData,
-                        bookmarks = bookmarks,
+                        playlists = dbData.playlists,
+                        trackData = dbData.trackData,
+                        bookmarks = dbData.bookmarks,
+                        networkSources = sections.networkSources,
+                        radioStations = sections.radioStations,
+                        fileThemes = sections.fileThemes,
+                        queue = dbData.queue,
+                        widgetConfigs = sections.widgetConfigs,
+                        proxy = sections.proxy,
                     )
                     val text = BackupCodec.encodeBackup(backup)
                     context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
@@ -1327,11 +1348,8 @@ private fun NavoraApp(
                     fetchPlaylistText = { url ->
                         fetchPlaylistTextFromUrl(
                             url,
-                            userAgent = when (settings.userAgent) {
-                                UserAgentChoice.BROWSER ->
-                                    MainActivity.BROWSER_USER_AGENT
-                                UserAgentChoice.NAVORA -> "Navora"
-                            },
+                            userAgent = settings.userAgent.headerValue(),
+                            proxyProvider = container.proxyProvider,
                         )
                     },
                 )
@@ -1392,10 +1410,8 @@ private fun NavoraApp(
                     networkStore = container.networkStore,
                     networkTimeoutMs = settings.networkTimeoutSeconds * 1000,
                     showHiddenFolders = settings.showHiddenFolders,
-                    userAgent = when (settings.userAgent) {
-                        UserAgentChoice.BROWSER -> MainActivity.BROWSER_USER_AGENT
-                        UserAgentChoice.NAVORA -> "Navora"
-                    },
+                    userAgent = settings.userAgent.headerValue(),
+                    proxyProvider = container.proxyProvider,
                     onTrackPlayed = { nowPlayingOpen = true },
                     scanSubfolders = settings.scanSubfolders,
                     fileSort = settings.fileBrowserSort,
@@ -1587,6 +1603,39 @@ private fun NavoraApp(
                                     }
                             }
                         },
+                        proxyConfig = proxyConfig,
+                        proxyHasPassword = proxyHasPassword,
+                        onSaveProxy = { config, password ->
+                            container.proxyStore.save(config, password)
+                            proxyConfig = container.proxyStore.current()
+                            proxyHasPassword = container.proxyStore.hasPassword()
+                            if (proxyHasPassword) {
+                                BackupMigration.clearProxyNeedsPassword(context)
+                            }
+                            proxyTestState = ProxyTestUiState.Idle
+                        },
+                        proxyTestState = proxyTestState,
+                        onTestProxy = { config, password ->
+                            if (proxyTestState !is ProxyTestUiState.Testing) {
+                                proxyTestState = ProxyTestUiState.Testing
+                                scope.launch {
+                                    // Blank password in the form means the
+                                    // saved one (same rule as save).
+                                    val effectivePassword = password
+                                        ?: container.proxyStore.password()
+                                    val outcome = testProxyConnection(
+                                        config,
+                                        effectivePassword,
+                                        settings.networkTimeoutSeconds * 1000,
+                                    )
+                                    proxyTestState = if (outcome.success) {
+                                        ProxyTestUiState.Success(outcome.latencyMs)
+                                    } else {
+                                        ProxyTestUiState.Failed
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -1704,8 +1753,14 @@ private fun NavoraApp(
                             backup.playlists.size,
                             backup.bookmarks.size,
                             backup.trackData.size,
+                            backup.networkSources?.size ?: 0,
+                            backup.radioStations?.size ?: 0,
+                            backup.fileThemes?.size ?: 0,
+                            backup.queue?.tracks?.size ?: 0,
                         ),
                     )
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.backup_transfer_note))
                 }
             },
             confirmButton = {
@@ -1713,27 +1768,69 @@ private fun NavoraApp(
                     onClick = {
                         pendingRestore = null
                         scope.launch {
-                            // Database first (one transaction), then settings:
-                            // a failure leaves current data untouched.
+                            // Database first (one transaction), then the
+                            // migration sections (themes before settings,
+                            // so the active file theme resolves), settings
+                            // last: a database failure leaves data untouched.
                             val result = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    container.repository.restoreBackupData(backup)
+                                    val report =
+                                        container.repository.restoreBackupData(backup)
+                                    val applied = BackupMigration.apply(
+                                        context, backup,
+                                        container.networkStore,
+                                        container.themeStore,
+                                        container.proxyStore,
+                                    )
+                                    report to applied
                                 }
                             }
-                            result.onSuccess { report ->
+                            result.onSuccess { (report, applied) ->
                                 val restoredSettings =
                                     io.github.asterlywin.navora.core.settingsschema
                                         .NavoraSettings.fromMap(backup.settings)
                                 val languageChanged =
                                     restoredSettings.language != settings.language
                                 container.settingsStore.update { restoredSettings }
-                                showMessage(
-                                    resources.getString(
-                                        R.string.restore_done,
-                                        report.playlistsRestored,
-                                        report.bookmarksRestored,
-                                    ),
-                                )
+                                proxyConfig = container.proxyStore.current()
+                                proxyHasPassword = container.proxyStore.hasPassword()
+                                scope.launch {
+                                    installedThemes = withContext(Dispatchers.IO) {
+                                        container.themeStore.list()
+                                    }
+                                }
+                                val message = buildString {
+                                    append(
+                                        resources.getString(
+                                            R.string.restore_done,
+                                            report.playlistsRestored,
+                                            report.bookmarksRestored,
+                                        ),
+                                    )
+                                    if (applied.sourcesNeedingPassword > 0) {
+                                        append('\n').append(
+                                            resources.getString(
+                                                R.string.restore_passwords_needed,
+                                                applied.sourcesNeedingPassword,
+                                            ),
+                                        )
+                                    }
+                                    if (applied.proxyNeedsPassword) {
+                                        append('\n').append(
+                                            resources.getString(
+                                                R.string.restore_proxy_password_needed,
+                                            ),
+                                        )
+                                    }
+                                    if (restoredSettings.safRoots.isNotEmpty()) {
+                                        append('\n').append(
+                                            resources.getString(
+                                                R.string.restore_saf_regrant,
+                                            ),
+                                        )
+                                    }
+                                }
+                                showMessage(message)
                                 if (languageChanged) onLanguageChanged()
                             }.onFailure { error ->
                                 Log.e("NavoraApp", "Restore failed", error)
@@ -2391,6 +2488,7 @@ private fun writeArtworkCacheFile(
 private suspend fun fetchPlaylistTextFromUrl(
     rawUrl: String,
     userAgent: String,
+    proxyProvider: () -> Pair<ProxyConfig, String?> = { ProxyConfig() to null },
 ): String? = withContext(Dispatchers.IO) {
     val url = runCatching { URL(rawUrl.trim()) }.getOrNull()
         ?: return@withContext null
@@ -2398,8 +2496,11 @@ private suspend fun fetchPlaylistTextFromUrl(
         return@withContext null
     }
     if (url.host.isNullOrBlank()) return@withContext null
+    val (proxyConfig, proxyPassword) = proxyProvider()
+    val javaProxy = proxyConfig.javaProxyFor(url.host, proxyPassword)
     val connection = runCatching {
-        url.openConnection() as HttpURLConnection
+        (if (javaProxy == null) url.openConnection() else url.openConnection(javaProxy))
+            as HttpURLConnection
     }.getOrNull() ?: return@withContext null
     try {
         connection.connectTimeout = 10_000

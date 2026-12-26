@@ -87,7 +87,7 @@ class BackupCodecTest {
             "not json at all",
             encoded.dropLast(40), // truncated
             encoded.replace("دارمت", "دزدیده"), // content edited: checksum
-            encoded.replace("\"version\":1", "\"version\":0"),
+            encoded.replace("\"version\":2", "\"version\":0"),
             encoded.replace("navora-backup", "something-else"),
             "{\"format\":\"navora-backup\",\"version\":1}",
             encoded + "trailing",
@@ -105,7 +105,7 @@ class BackupCodecTest {
     @Test
     fun `newer version is refused as unsupported not corrupt`() {
         val encoded = BackupCodec.encodeBackup(sampleBackup())
-            .replace("\"version\":1", "\"version\":99")
+            .replace("\"version\":2", "\"version\":99")
         val result = BackupCodec.decodeBackup(encoded)
         assertTrue(
             result is BackupResult.Failed &&

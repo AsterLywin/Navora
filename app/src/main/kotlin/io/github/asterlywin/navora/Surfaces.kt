@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import io.github.asterlywin.navora.core.model.BackupWidgetConfig
 import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.service.PlaybackService
 import java.util.concurrent.Executors
@@ -177,21 +178,122 @@ object WidgetPrefs {
     /** Opacity levels offered by the configuration activity. */
     val OPACITY_LEVELS = listOf(100, 75, 50, 25)
 
-    fun style(context: Context, widgetId: Int): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("style_$widgetId", STYLE_FULL) ?: STYLE_FULL
+    // Per-widget values fall back to the restored default config (backup
+    // migration: widget ids do not transfer between installs, so a widget
+    // added after a restore still gets the backed-up look), then to the
+    // built-in defaults.
+    fun style(context: Context, widgetId: Int): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getString("style_$widgetId", null)
+            ?: prefs.getString("default_style", null)
+            ?: STYLE_FULL
+    }
 
-    fun showArtwork(context: Context, widgetId: Int): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean("artwork_$widgetId", true)
+    fun showArtwork(context: Context, widgetId: Int): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return when {
+            prefs.contains("artwork_$widgetId") ->
+                prefs.getBoolean("artwork_$widgetId", true)
+            prefs.contains("default_artwork") ->
+                prefs.getBoolean("default_artwork", true)
+            else -> true
+        }
+    }
 
-    fun opacityPercent(context: Context, widgetId: Int): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt("opacity_$widgetId", 100)
+    fun opacityPercent(context: Context, widgetId: Int): Int {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return when {
+            prefs.contains("opacity_$widgetId") ->
+                prefs.getInt("opacity_$widgetId", 100)
+            prefs.contains("default_opacity") ->
+                prefs.getInt("default_opacity", 100)
+            else -> 100
+        }
+    }
 
-    fun showQueueInfo(context: Context, widgetId: Int): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean("queue_info_$widgetId", true)
+    fun showQueueInfo(context: Context, widgetId: Int): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return when {
+            prefs.contains("queue_info_$widgetId") ->
+                prefs.getBoolean("queue_info_$widgetId", true)
+            prefs.contains("default_queue_info") ->
+                prefs.getBoolean("default_queue_info", true)
+            else -> true
+        }
+    }
+
+    private fun configOf(
+        context: Context,
+        widgetId: Int,
+    ): BackupWidgetConfig = BackupWidgetConfig(
+        style = style(context, widgetId),
+        showArtwork = showArtwork(context, widgetId),
+        opacityPercent = opacityPercent(context, widgetId),
+        showQueueInfo = showQueueInfo(context, widgetId),
+    )
+
+    /**
+     * Backup export: one config per placed widget (id order). With no
+     * widget placed, the restored default (if any) is exported so it is
+     * not lost on the next migration.
+     */
+    fun exportConfigs(context: Context): List<BackupWidgetConfig> {
+        val ids = runCatching {
+            AppWidgetManager.getInstance(context).getAppWidgetIds(
+                ComponentName(context, NavoraWidgetProvider::class.java),
+            ).sorted()
+        }.getOrDefault(emptyList())
+        if (ids.isNotEmpty()) return ids.map { configOf(context, it) }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return if (prefs.contains("default_style")) {
+            listOf(configOf(context, INVALID_ID))
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * Backup restore: configs land on the widgets that exist here, in id
+     * order (extra widgets get the last config, extra configs are kept
+     * only as the default). The first config always becomes the default
+     * for widgets added later. Returns how many widgets were configured.
+     */
+    fun restoreConfigs(
+        context: Context,
+        configs: List<BackupWidgetConfig>,
+    ): Int {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        val first = configs.firstOrNull()
+        if (first == null) {
+            editor.remove("default_style").remove("default_artwork")
+                .remove("default_opacity").remove("default_queue_info")
+        } else {
+            editor.putString("default_style", first.style)
+                .putBoolean("default_artwork", first.showArtwork)
+                .putInt("default_opacity", first.opacityPercent)
+                .putBoolean("default_queue_info", first.showQueueInfo)
+        }
+        editor.commit()
+        val ids = runCatching {
+            AppWidgetManager.getInstance(context).getAppWidgetIds(
+                ComponentName(context, NavoraWidgetProvider::class.java),
+            ).sorted()
+        }.getOrDefault(emptyList())
+        ids.forEachIndexed { index, widgetId ->
+            val config = configs.getOrNull(index) ?: configs.lastOrNull()
+                ?: return@forEachIndexed
+            save(
+                context, widgetId, config.style, config.showArtwork,
+                opacityPercent = config.opacityPercent,
+                showQueueInfo = config.showQueueInfo,
+            )
+        }
+        if (ids.isNotEmpty()) NavoraWidgetProvider.refreshAll(context)
+        return ids.size
+    }
+
+    private const val INVALID_ID = -1
 
     fun save(
         context: Context,

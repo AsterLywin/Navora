@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -56,11 +57,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.domain.UpdateRelease
 import io.github.asterlywin.navora.core.dspmath.EqQuality
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import io.github.asterlywin.navora.core.model.LibraryLayout
+import io.github.asterlywin.navora.core.model.ProxyConfig
+import io.github.asterlywin.navora.core.model.ProxyType
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.AppFont
@@ -214,6 +219,13 @@ fun SettingsScreen(
     onOpenBatterySettings: () -> Unit = {},
     onRemoveMissing: () -> Unit = {},
     onFlushCoverCache: () -> Unit = {},
+    // Proxy: config/password live outside NavoraSettings (never in backup);
+    // the app layer owns storage (Keystore) and the connection test.
+    proxyConfig: ProxyConfig = ProxyConfig(),
+    proxyHasPassword: Boolean = false,
+    onSaveProxy: (ProxyConfig, String?) -> Unit = { _, _ -> },
+    proxyTestState: ProxyTestUiState = ProxyTestUiState.Idle,
+    onTestProxy: (ProxyConfig, String?) -> Unit = { _, _ -> },
 ) {
     fun set(next: NavoraSettings) = onSettingsChange(next)
 
@@ -1285,6 +1297,10 @@ fun SettingsScreen(
                     ) { set(settings.copy(userAgent = it)) },
                 ),
                 grp(
+                    R.string.settings_group_proxy,
+                    custom("proxy", R.string.settings_proxy, R.string.settings_proxy_desc),
+                ),
+                grp(
                     R.string.settings_group_stream,
                     slider(
                         "stream_buffer", R.string.settings_stream_buffer,
@@ -1631,6 +1647,13 @@ fun SettingsScreen(
                         onImportTheme = onImportTheme,
                         onExportTheme = onExportTheme,
                         onDeleteTheme = onDeleteTheme,
+                    )
+                    "proxy" -> ProxyBlock(
+                        proxyConfig = proxyConfig,
+                        proxyHasPassword = proxyHasPassword,
+                        onSaveProxy = onSaveProxy,
+                        proxyTestState = proxyTestState,
+                        onTestProxy = onTestProxy,
                     )
                     "update" -> UpdateBlock(
                         updateState = updateState,
@@ -2129,6 +2152,237 @@ private fun FileThemesBlock(
                 Text(stringResource(R.string.theme_use_ready))
             }
         }
+    }
+}
+
+/** Proxy test-connection state, driven by the app layer. */
+sealed interface ProxyTestUiState {
+    data object Idle : ProxyTestUiState
+    data object Testing : ProxyTestUiState
+    data class Success(val latencyMs: Long) : ProxyTestUiState
+    data object Failed : ProxyTestUiState
+}
+
+/**
+ * Proxy form (network page). Explicit Save: the password goes to the
+ * Keystore via the app layer, never into settings/backup, and a blank
+ * password field keeps the saved one (clearing the username clears it).
+ * Test uses the form values as typed, saved or not.
+ */
+@Composable
+private fun ProxyBlock(
+    proxyConfig: ProxyConfig,
+    proxyHasPassword: Boolean,
+    onSaveProxy: (ProxyConfig, String?) -> Unit,
+    proxyTestState: ProxyTestUiState,
+    onTestProxy: (ProxyConfig, String?) -> Unit,
+) {
+    var type by remember(proxyConfig) { mutableStateOf(proxyConfig.type) }
+    var host by remember(proxyConfig) { mutableStateOf(proxyConfig.host) }
+    var portText by remember(proxyConfig) {
+        mutableStateOf(if (proxyConfig.port > 0) proxyConfig.port.toString() else "")
+    }
+    var username by remember(proxyConfig) { mutableStateOf(proxyConfig.username) }
+    var password by remember(proxyConfig) { mutableStateOf("") }
+    var bypassLocal by remember(proxyConfig) { mutableStateOf(proxyConfig.bypassLocal) }
+    // Not keyed by proxyConfig: saving changes that key, which would
+    // reset the "saved" message before it is ever seen.
+    var saved by remember { mutableStateOf(false) }
+    var lastTested by remember { mutableStateOf<ProxyConfig?>(null) }
+
+    val formConfig = ProxyConfig(
+        type = type,
+        host = host,
+        port = portText.toIntOrNull() ?: 0,
+        username = username,
+        bypassLocal = bypassLocal,
+    ).sanitized()
+    val valid = type == ProxyType.NONE || formConfig.isEnabled
+
+    fun passwordArg(): String? = when {
+        password.isNotEmpty() -> password
+        username.isBlank() -> "" // no username: drop any saved password
+        proxyHasPassword -> null // blank keeps the saved password
+        else -> ""
+    }
+
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val types = listOf(
+                ProxyType.NONE to R.string.settings_proxy_type_none,
+                ProxyType.HTTP to R.string.settings_proxy_type_http,
+                ProxyType.SOCKS5 to R.string.settings_proxy_type_socks5,
+            )
+            types.forEach { (value, labelRes) ->
+                if (value == type) {
+                    Button(
+                        onClick = {},
+                        modifier = Modifier.testTag("settings_proxy_type_" + value.name),
+                    ) { Text(stringResource(labelRes)) }
+                } else {
+                    TextButton(
+                        onClick = {
+                            val oldDefault = type.defaultPort
+                            type = value
+                            saved = false
+                            // Prefill/swap the conventional port, keep a
+                            // port the user typed themselves.
+                            if (value != ProxyType.NONE &&
+                                (portText.isBlank() || portText.toIntOrNull() == oldDefault)
+                            ) {
+                                portText = value.defaultPort.toString()
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_proxy_type_" + value.name),
+                    ) { Text(stringResource(labelRes)) }
+                }
+            }
+        }
+        if (type != ProxyType.NONE) {
+            Spacer(Modifier.size(12.dp))
+            OutlinedTextField(
+                value = host,
+                onValueChange = { host = it; saved = false },
+                label = { Text(stringResource(R.string.settings_proxy_host)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth().testTag("settings_proxy_host"),
+            )
+            Spacer(Modifier.size(8.dp))
+            OutlinedTextField(
+                value = portText,
+                onValueChange = {
+                    portText = it.filter { ch -> ch.isDigit() }.take(5)
+                    saved = false
+                },
+                label = { Text(stringResource(R.string.settings_proxy_port)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth().testTag("settings_proxy_port"),
+            )
+            Spacer(Modifier.size(8.dp))
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it; saved = false },
+                label = { Text(stringResource(R.string.settings_proxy_username)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("settings_proxy_username"),
+            )
+            Spacer(Modifier.size(8.dp))
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it; saved = false },
+                label = { Text(stringResource(R.string.settings_proxy_password)) },
+                supportingText = if (proxyHasPassword) {
+                    { Text(stringResource(R.string.settings_proxy_password_saved)) }
+                } else {
+                    null
+                },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth().testTag("settings_proxy_password"),
+            )
+            Spacer(Modifier.size(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_proxy_bypass_local),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_proxy_bypass_local_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.size(12.dp))
+                Switch(
+                    checked = bypassLocal,
+                    onCheckedChange = { bypassLocal = it; saved = false },
+                    modifier = Modifier.testTag("settings_proxy_bypass_local"),
+                )
+            }
+            if (!valid) {
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = stringResource(R.string.settings_proxy_invalid),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    onSaveProxy(formConfig, passwordArg())
+                    password = ""
+                    saved = true
+                },
+                enabled = valid,
+                modifier = Modifier.testTag("settings_proxy_save"),
+            ) { Text(stringResource(R.string.settings_proxy_save)) }
+            if (type != ProxyType.NONE) {
+                TextButton(
+                    onClick = {
+                        lastTested = formConfig
+                        onTestProxy(formConfig, passwordArg())
+                    },
+                    enabled = valid && proxyTestState !is ProxyTestUiState.Testing,
+                    modifier = Modifier.testTag("settings_proxy_test"),
+                ) { Text(stringResource(R.string.settings_proxy_test)) }
+            }
+        }
+        if (saved) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                text = stringResource(R.string.settings_proxy_saved),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (lastTested == formConfig) {
+            when (val state = proxyTestState) {
+                ProxyTestUiState.Idle -> Unit
+                ProxyTestUiState.Testing -> {
+                    Spacer(Modifier.size(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(stringResource(R.string.settings_proxy_testing))
+                    }
+                }
+                is ProxyTestUiState.Success -> {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.settings_proxy_test_ok, state.latencyMs,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                ProxyTestUiState.Failed -> {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_proxy_test_failed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Text(
+            text = stringResource(R.string.settings_proxy_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

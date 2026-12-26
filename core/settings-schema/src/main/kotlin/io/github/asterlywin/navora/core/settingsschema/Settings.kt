@@ -23,8 +23,38 @@ enum class AppLanguage { SYSTEM, PERSIAN, ENGLISH }
 /** W5: requested screen orientation; SYSTEM follows the device. */
 enum class ScreenOrientation { SYSTEM, PORTRAIT, LANDSCAPE }
 
-/** W5: User-Agent sent for radio/stream requests. */
-enum class UserAgentChoice { NAVORA, BROWSER }
+/**
+ * W5: User-Agent sent for radio/stream requests. Applies to stream playback
+ * (radio + HTTP network playback), WebDAV and radio playlist/directory
+ * fetches. LRCLIB and the GitHub update check deliberately keep Navora's
+ * honest identifying User-Agent instead: both services ask clients to
+ * identify themselves, and a browser identity there would be a lie.
+ */
+enum class UserAgentChoice {
+    NAVORA,
+    BROWSER,
+    ;
+
+    /** The exact header value for this choice. */
+    fun headerValue(): String = when (this) {
+        NAVORA -> NAVORA_USER_AGENT
+        BROWSER -> BROWSER_USER_AGENT
+    }
+
+    companion object {
+        const val NAVORA_USER_AGENT = "Navora"
+
+        /** A common mobile browser UA, for streams that refuse players. */
+        const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+        /** Header-safe form of an arbitrary UA string; blank becomes Navora. */
+        fun sanitize(raw: String): String =
+            raw.filter { it >= ' ' && it != '\u007F' }.trim().take(256)
+                .ifBlank { NAVORA_USER_AGENT }
+    }
+}
 
 /** Ready-made phase 5 themes. SHADOW_MASK is the approved identity default. */
 enum class ReadyTheme { SHADOW_MASK, MIDNIGHT, CRIMSON, GRAPHITE, PORCELAIN }

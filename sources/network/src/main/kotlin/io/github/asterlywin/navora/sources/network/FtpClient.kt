@@ -5,7 +5,6 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
-import java.net.InetSocketAddress
 import java.net.Socket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -19,6 +18,9 @@ class FtpClient(
     override val config: NetworkSourceConfig,
     private val password: String?,
     private val timeoutMs: Int,
+    private val proxy: io.github.asterlywin.navora.core.model.ProxyConfig =
+        io.github.asterlywin.navora.core.model.ProxyConfig(),
+    private val proxyPassword: String? = null,
 ) : NetworkClient {
 
     override suspend fun list(path: String): Result<List<NetworkEntry>> = networkCall {
@@ -47,9 +49,14 @@ class FtpClient(
     }
 
     private fun connect(): Session {
-        val socket = Socket()
+        // Through the proxy tunnel when configured (bypassLocal keeps a
+        // LAN FTP server direct); FTPS then wraps TLS over the tunnel.
+        val socket = try {
+            connectViaProxy(proxy, proxyPassword, config.host, config.port, timeoutMs)
+        } catch (e: Exception) {
+            throw mapNetworkError(e)
+        }
         try {
-            socket.connect(InetSocketAddress(config.host, config.port), timeoutMs)
             socket.soTimeout = timeoutMs
             val session = Session(socket)
             session.expect(220)
@@ -210,8 +217,9 @@ class FtpClient(
         }
 
         private fun connectData(host: String, port: Int): Socket {
-            val data = Socket()
-            data.connect(InetSocketAddress(host, port), timeoutMs)
+            // Passive data port, tunnelled like the control connection;
+            // the proxy must allow CONNECT/SOCKS to that port.
+            val data = connectViaProxy(proxy, proxyPassword, host, port, timeoutMs)
             data.soTimeout = timeoutMs
             if (config.useTls && socket is SSLSocket) {
                 try {

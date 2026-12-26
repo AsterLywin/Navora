@@ -39,6 +39,7 @@ dependencies {
     implementation(project(":core:model"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.media3.datasource)
+    implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.common)
     // SMB2 client, Apache-2.0 (see NOTICE).
     implementation(libs.smbj)

@@ -16,7 +16,9 @@ import io.github.asterlywin.navora.core.lyrics.LyricsQuery
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsCandidate
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsError
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsResult
+import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.sources.network.javaProxyFor
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.ThemeFileCodec
 import io.github.asterlywin.navora.core.settingsschema.ThemeFileResult
@@ -48,12 +50,28 @@ fun interface HttpFetcher {
 class HttpException(val statusCode: Int, val retryAfterSec: Long? = null) :
     Exception("HTTP $statusCode")
 
-/** Real fetcher: HTTPS only, timeouts, size cap, honest User-Agent. */
-class UrlConnectionFetcher(private val userAgent: String) : HttpFetcher {
+/**
+ * Real fetcher: HTTPS only, timeouts, size cap, honest User-Agent.
+ * The user's proxy applies (read per request, so changes are live); the
+ * User-Agent deliberately stays Navora's own — LRCLIB/GitHub ask clients
+ * to identify themselves, unlike radio streams.
+ */
+class UrlConnectionFetcher(
+    private val userAgent: String,
+    private val proxyProvider: () -> Pair<ProxyConfig, String?> =
+        { ProxyConfig() to null },
+) : HttpFetcher {
     override suspend fun get(url: String, maxBytes: Int): String =
         withContext(Dispatchers.IO) {
             require(url.startsWith("https://")) { "HTTPS only" }
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            val target = URL(url)
+            val (proxyConfig, proxyPassword) = proxyProvider()
+            val javaProxy = proxyConfig.javaProxyFor(target.host, proxyPassword)
+            val connection = (
+                if (javaProxy == null) target.openConnection()
+                else target.openConnection(javaProxy)
+                ) as HttpURLConnection
+            connection.apply {
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 instanceFollowRedirects = true
@@ -293,6 +311,8 @@ class UpdateManager(
     private val context: Context,
     private val fetcher: HttpFetcher,
     private val currentVersionName: String,
+    private val proxyProvider: () -> Pair<ProxyConfig, String?> =
+        { ProxyConfig() to null },
 ) {
     suspend fun check(): UpdateCheckResult = try {
         val json = fetcher.get(UpdateChecker.LATEST_RELEASE_API, MAX_RELEASE_BYTES)
@@ -322,13 +342,19 @@ class UpdateManager(
             val target = File(dir, safeName)
             val temp = File(dir, "$safeName.part")
             try {
-                val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection)
-                    .apply {
-                        connectTimeout = 20_000
-                        readTimeout = 60_000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", userAgent(context))
-                    }
+                val apkTarget = URL(release.apkUrl)
+                val (proxyConfig, proxyPassword) = proxyProvider()
+                val javaProxy = proxyConfig.javaProxyFor(apkTarget.host, proxyPassword)
+                val connection = (
+                    if (javaProxy == null) apkTarget.openConnection()
+                    else apkTarget.openConnection(javaProxy)
+                    ) as HttpURLConnection
+                connection.apply {
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", userAgent(context))
+                }
                 try {
                     if (connection.responseCode !in 200..299) {
                         return@withContext UpdateDownloadResult.Failed(

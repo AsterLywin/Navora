@@ -18,6 +18,9 @@ import java.io.IOException
 class NetworkDataSource(
     private val store: NetworkSourceStore,
     private val timeoutMs: () -> Int,
+    private val userAgent: () -> String = { "Navora" },
+    private val proxy: () -> Pair<io.github.asterlywin.navora.core.model.ProxyConfig, String?> =
+        { io.github.asterlywin.navora.core.model.ProxyConfig() to null },
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var opened: OpenedStream? = null
@@ -32,7 +35,13 @@ class NetworkDataSource(
             ?: throw IOException("Invalid network locator")
         val config = store.sourceById(sourceId)
             ?: throw IOException("Network source was removed")
-        val client = networkClient(config, store.passwordFor(sourceId), timeoutMs())
+        // Read at open time: UA/proxy setting changes apply to the next
+        // stream (or reconnect) without restarting the service.
+        val (proxyConfig, proxyPassword) = proxy()
+        val client = networkClient(
+            config, store.passwordFor(sourceId), timeoutMs(),
+            userAgent(), proxyConfig, proxyPassword,
+        )
         val stream = try {
             client.openStream(path, dataSpec.position)
         } catch (e: NetworkException) {
@@ -113,7 +122,12 @@ class NetworkDataSource(
     class Factory(
         private val store: NetworkSourceStore,
         private val timeoutMs: () -> Int,
+        private val userAgent: () -> String = { "Navora" },
+        private val proxy: () -> Pair<
+            io.github.asterlywin.navora.core.model.ProxyConfig, String?,
+            > = { io.github.asterlywin.navora.core.model.ProxyConfig() to null },
     ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = NetworkDataSource(store, timeoutMs)
+        override fun createDataSource(): DataSource =
+            NetworkDataSource(store, timeoutMs, userAgent, proxy)
     }
 }

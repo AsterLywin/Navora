@@ -2,6 +2,7 @@ package io.github.asterlywin.navora.core.database
 
 import io.github.asterlywin.navora.core.domain.SmartPlaylistEngine
 import io.github.asterlywin.navora.core.model.BackupBookmark
+import io.github.asterlywin.navora.core.model.BackupQueue
 import io.github.asterlywin.navora.core.model.BackupPlaylist
 import io.github.asterlywin.navora.core.model.BackupTrackData
 import io.github.asterlywin.navora.core.model.BackupTrackRef
@@ -32,6 +33,14 @@ data class PersistedQueue(
     val smartShuffle: Boolean = true,
     /** W7: queue was suspended when persisted (audit §3-8). */
     val suspended: Boolean = false,
+)
+
+/** Everything a backup carries from the database side, one snapshot. */
+data class BackupDbData(
+    val playlists: List<BackupPlaylist>,
+    val trackData: List<BackupTrackData>,
+    val bookmarks: List<BackupBookmark>,
+    val queue: BackupQueue?,
 )
 
 /**
@@ -632,15 +641,16 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     /**
      * Snapshot everything a backup carries from the database side: playlists
-     * (with smart rules), per-track favorite/rating/statistics, bookmarks.
-     * Settings are added by the caller, which owns the settings store.
+     * (with smart rules), per-track favorite/rating/statistics, bookmarks
+     * and the persistent queue. Settings and the non-database sections
+     * (network sources, radio, themes, widgets) are added by the caller.
      */
-    suspend fun exportBackupData(): Triple<List<BackupPlaylist>, List<BackupTrackData>, List<BackupBookmark>> =
-        // One read transaction: three loose queries could snapshot a
-        // playlist whose tracks were deleted between query 1 and 2.
+    suspend fun exportBackupData(): BackupDbData =
+        // One read transaction: loose queries could snapshot a playlist
+        // whose tracks were deleted between query 1 and 2.
         db.withTransaction { exportBackupDataLocked() }
 
-    private suspend fun exportBackupDataLocked(): Triple<List<BackupPlaylist>, List<BackupTrackData>, List<BackupBookmark>> {
+    private suspend fun exportBackupDataLocked(): BackupDbData {
         val tracks = trackDao.allOnce().map { it.toTrack() }
         val byId = tracks.associateBy { it.id }
         val playlistTracks = playlistDao.allPlaylistTracksOnce()
@@ -653,6 +663,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
                     io.github.asterlywin.navora.core.model.PlaylistKind.valueOf(entity.kind)
                 }.getOrDefault(io.github.asterlywin.navora.core.model.PlaylistKind.MANUAL),
                 autoUpdate = entity.autoUpdate,
+                modifiedAtMs = entity.modifiedAtMs,
                 rules = entity.rules,
                 tracks = playlistTracks[entity.id].orEmpty()
                     .mapNotNull { byId[it] }
@@ -683,7 +694,32 @@ class LibraryRepository(private val db: NavoraDatabase) {
                 isAuto = entity.isAuto,
             )
         }
-        return Triple(playlists, trackData, bookmarks)
+        // Queue: refs in play order, originalPositions keep the
+        // pre-shuffle order. Items whose track row is gone are dropped
+        // and the current index shifts onto the survivors, exactly like
+        // loadQueue. No persisted queue exports as an empty carried
+        // queue (a restore then clears the target queue).
+        val meta = queueDao.meta()
+        val items = if (meta == null) emptyList() else queueDao.items()
+        val kept = items.mapNotNull { item ->
+            byId[item.trackId]?.let { item to it }
+        }
+        val queue = BackupQueue(
+            tracks = kept.map { BackupTrackRef.of(it.second) },
+            originalPositions = kept.map { it.first.originalPosition },
+            currentIndex = if (meta == null || kept.isEmpty()) {
+                0
+            } else {
+                kept.count { it.first.position < meta.currentIndex }
+                    .coerceIn(0, kept.lastIndex)
+            },
+            positionMs = meta?.positionMs?.coerceAtLeast(0L) ?: 0L,
+            shuffle = meta?.shuffle ?: false,
+            repeat = meta?.repeat ?: "OFF",
+            smartShuffle = meta?.smartShuffle ?: true,
+            suspended = meta?.suspended ?: false,
+        )
+        return BackupDbData(playlists, trackData, bookmarks, queue)
     }
 
     /**
@@ -704,6 +740,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
         var trackDataSkipped = 0
         var bookmarksRestored = 0
         var bookmarksSkipped = 0
+        var queueTracksRestored = 0
+        var queueTracksSkipped = 0
         db.withTransaction {
             matcher = TrackMatcher(trackDao.allOnce().map { it.toTrack() })
             playlistDao.clearAllTracks()
@@ -715,6 +753,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
                         createdAtMs = playlist.createdAtMs,
                         kind = playlist.kind.name,
                         autoUpdate = playlist.autoUpdate,
+                        modifiedAtMs = playlist.modifiedAtMs.coerceAtLeast(0L),
                         rules = if (playlist.kind ==
                             io.github.asterlywin.navora.core.model.PlaylistKind.SMART
                         ) {
@@ -765,6 +804,58 @@ class LibraryRepository(private val db: NavoraDatabase) {
                 }
             }
             restoredBookmarks.chunked(CHUNK).forEach { bookmarkDao.insertAll(it) }
+            // Queue: only when the file carries one (v2). A v1 backup
+            // leaves the current queue alone instead of wiping it.
+            backup.queue?.let { queue ->
+                val matched = queue.tracks.mapIndexedNotNull { index, ref ->
+                    val track = matcher.match(ref)
+                    if (track == null) {
+                        queueTracksSkipped++
+                        null
+                    } else {
+                        queueTracksRestored++
+                        Triple(index, track, queue.originalPositions[index])
+                    }
+                }
+                if (matched.isEmpty()) {
+                    queueDao.clear()
+                } else {
+                    // Original order = survivors sorted by their saved
+                    // pre-shuffle position; renumbered 0..n by saveQueue's
+                    // occurrence mapping.
+                    val original = matched.sortedBy { it.third }
+                        .map { it.second }
+                    val currentIndex = matched
+                        .count { it.first < queue.currentIndex }
+                        .coerceIn(0, matched.lastIndex)
+                    val items = run {
+                        val positions = HashMap<Long, ArrayDeque<Int>>()
+                        original.forEachIndexed { index, track ->
+                            positions.getOrPut(track.id) { ArrayDeque() }
+                                .addLast(index)
+                        }
+                        matched.mapIndexed { index, (_, track, _) ->
+                            QueueItemEntity(
+                                position = index,
+                                trackId = track.id,
+                                originalPosition = positions[track.id]
+                                    ?.removeFirstOrNull() ?: index,
+                            )
+                        }
+                    }
+                    queueDao.save(
+                        items,
+                        QueueMetaEntity(
+                            currentIndex = currentIndex,
+                            positionMs = queue.positionMs.coerceAtLeast(0L),
+                            shuffle = queue.shuffle,
+                            repeat = queue.repeat,
+                            smartShuffle = queue.smartShuffle,
+                            suspended = queue.suspended,
+                        ),
+                    )
+                }
+            }
         }
         refreshSmartPlaylists()
         return RestoreReport(
@@ -775,6 +866,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
             trackDataSkipped = trackDataSkipped,
             bookmarksRestored = bookmarksRestored,
             bookmarksSkipped = bookmarksSkipped,
+            queueTracksRestored = queueTracksRestored,
+            queueTracksSkipped = queueTracksSkipped,
         )
     }
 

@@ -64,13 +64,14 @@ class Phase5BackupTest {
             repo.addBookmark(2, 61_000, "اینجا")
             repo.saveAutoBookmark(3, 90_000)
 
-            val (playlists, trackData, bookmarks) = repo.exportBackupData()
+            val dbData = repo.exportBackupData()
             backup = NavoraBackup(
                 createdAtMs = 1000,
                 settings = mapOf("theme_mode" to "DARK"),
-                playlists = playlists,
-                trackData = trackData,
-                bookmarks = bookmarks,
+                playlists = dbData.playlists,
+                trackData = dbData.trackData,
+                bookmarks = dbData.bookmarks,
+                queue = dbData.queue,
             )
             assertEquals(2, backup.playlists.size)
             assertEquals(1, backup.trackData.size)
@@ -146,8 +147,11 @@ class Phase5BackupTest {
             repo.setPlaylistTracks(playlistId, listOf(1))
             repo.setFavorite(1, true)
             repo.addBookmark(1, 10_000)
-            val (playlists, trackData, bookmarks) = repo.exportBackupData()
-            val backup = NavoraBackup(0, emptyMap(), playlists, trackData, bookmarks)
+            val dbData = repo.exportBackupData()
+            val backup = NavoraBackup(
+                0, emptyMap(), dbData.playlists, dbData.trackData,
+                dbData.bookmarks, queue = dbData.queue,
+            )
 
             // The track is deleted before restore: everything is skipped,
             // nothing crashes, playlists still come back (empty).
@@ -162,6 +166,79 @@ class Phase5BackupTest {
             assertTrue(repo.observeBookmarks().first().isEmpty())
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun `queue and playlist modified time survive fresh install`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sourceDb = Room.inMemoryDatabaseBuilder(context, NavoraDatabase::class.java)
+            .allowMainThreadQueries().build()
+        val backup: NavoraBackup
+        try {
+            val repo = LibraryRepository(sourceDb)
+            val tracks = listOf(track(1, "یک"), track(2, "دو"), track(3, "سه"))
+            repo.applyScan(tracks)
+            val playlistId = repo.createPlaylist("صف")
+            repo.setPlaylistTracks(playlistId, listOf(1, 2))
+            // Shuffled play order, original order kept, mid-track pause.
+            repo.saveQueue(
+                tracks = listOf(tracks[2], tracks[0], tracks[1]),
+                originalTracks = tracks,
+                currentIndex = 1,
+                positionMs = 42_000,
+                shuffle = true,
+                repeat = "ALL",
+                smartShuffle = false,
+                suspended = true,
+            )
+            val dbData = repo.exportBackupData()
+            backup = NavoraBackup(
+                0, emptyMap(), dbData.playlists, dbData.trackData,
+                dbData.bookmarks, queue = dbData.queue,
+            )
+            assertEquals(listOf(2, 0, 1), backup.queue!!.originalPositions)
+            assertTrue(backup.playlists.first().modifiedAtMs > 0)
+        } finally {
+            sourceDb.close()
+        }
+
+        val targetDb = Room.inMemoryDatabaseBuilder(context, NavoraDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val repo = LibraryRepository(targetDb)
+            // Fresh install: different ids/URIs, one queued track missing.
+            repo.applyScan(listOf(track(101, "یک"), track(103, "سه")))
+            repo.saveQueue(
+                tracks = listOf(track(101, "یک")),
+                originalTracks = listOf(track(101, "یک")),
+                currentIndex = 0, positionMs = 0, shuffle = false,
+                repeat = "OFF",
+            )
+            val report = repo.restoreBackupData(backup)
+            assertEquals(2, report.queueTracksRestored)
+            assertEquals(1, report.queueTracksSkipped)
+
+            val queue = repo.loadQueue()!!
+            assertEquals(listOf("سه", "یک"), queue.tracks.map { it.title })
+            assertEquals(listOf("یک", "سه"), queue.originalTracks.map { it.title })
+            // Saved index pointed at یک (survived, now index 1).
+            assertEquals(1, queue.currentIndex)
+            assertEquals(42_000L, queue.positionMs)
+            assertTrue(queue.shuffle)
+            assertEquals("ALL", queue.repeat)
+            assertEquals(false, queue.smartShuffle)
+            assertTrue(queue.suspended)
+            assertEquals(
+                backup.playlists.first().modifiedAtMs,
+                repo.playlistsOnce().first().modifiedAtMs,
+            )
+
+            // A v1 backup (no queue carried) must not wipe the queue.
+            repo.restoreBackupData(backup.copy(queue = null))
+            assertEquals(2, repo.loadQueue()!!.tracks.size)
+        } finally {
+            targetDb.close()
         }
     }
 }
