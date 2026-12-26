@@ -27,6 +27,34 @@ enum class ButtonAction { NONE, PLAY_PAUSE, NEXT, PREVIOUS, SEEK_FORWARD, SEEK_B
 enum class ScreenOrientation { SYSTEM, PORTRAIT, LANDSCAPE }
 
 /**
+ * What a cold service start does with the restored queue (audit item 12).
+ * The queue and position are always restored; this only decides the
+ * first moments after that:
+ * - [RESUME]: continue exactly where playback left off, playing
+ *   (the old `resumeOnStart = true`).
+ * - [PAUSE]: restore paused at the saved position (old `false`).
+ * - [PLAY]: restart the current track from its beginning, playing.
+ * - [SHUFFLE]: turn shuffle on for the restored queue and play.
+ * An explicit command (widget play, headset, Auto) always wins over
+ * this: it is only the no-command cold-start behaviour.
+ */
+enum class StartAction { RESUME, PAUSE, PLAY, SHUFFLE }
+
+/**
+ * The start action that actually applies. The settings UI still edits
+ * the legacy [NavoraSettings.resumeOnStart] toggle, so that toggle
+ * overrides the RESUME/PAUSE pair (toggling it must never be a no-op);
+ * PLAY/SHUFFLE are explicit choices the toggle does not erase. When
+ * the UI gains a start-action picker it should write both fields.
+ */
+fun effectiveStartAction(resumeOnStart: Boolean, startAction: StartAction): StartAction =
+    when (startAction) {
+        StartAction.RESUME -> if (resumeOnStart) StartAction.RESUME else StartAction.PAUSE
+        StartAction.PAUSE -> if (resumeOnStart) StartAction.RESUME else StartAction.PAUSE
+        StartAction.PLAY, StartAction.SHUFFLE -> startAction
+    }
+
+/**
  * W5: User-Agent sent for radio/stream requests. Applies to stream playback
  * (radio + HTTP network playback), WebDAV and radio playlist/directory
  * fetches. LRCLIB and the GitHub update check deliberately keep Navora's
@@ -94,6 +122,8 @@ data class NavoraSettings(
     /** Folder paths (MediaStore relative paths) excluded from the library. */
     val excludedFolders: Set<String> = emptySet(),
     val resumeOnStart: Boolean = true,
+    /** Cold-start behaviour for the restored queue; see [StartAction]. */
+    val startAction: StartAction = StartAction.RESUME,
     val sleepTimerMinutes: Int = 0,
     // Phase 2: library / playlist / queue behaviour.
     val librarySort: TrackSort = TrackSort.TITLE,
@@ -111,6 +141,8 @@ data class NavoraSettings(
     val libraryGridColumns: Int = 3,
     /** Folder paths pinned to the top of the library folders view. */
     val pinnedFolders: Set<String> = emptySet(),
+    /** Library tabs where grouping headers are off (view sheet). */
+    val libraryGroupingOffTabs: Set<String> = emptySet(),
     /** Automatic resume bookmark per track (long audiobooks). */
     val autoBookmark: Boolean = true,
     /** Default for new smart playlists: refresh when the library changes. */
@@ -131,7 +163,31 @@ data class NavoraSettings(
     val mono: Boolean = false,
     val speed: Float = 1f,
     val pitchSemitones: Float = 0f,
+    /** Automatic (track-end) crossfade length; 0 = gapless. */
     val crossfadeMs: Long = 0L,
+    /**
+     * Manual-skip crossfade (audit item 12): when on, pressing
+     * next/previous while playing crossfades with its own length
+     * ([manualCrossfadeMs]) instead of cutting. Separate from the
+     * automatic length above; off by default so a skip stays instant
+     * unless the user asks for the blend.
+     */
+    val manualCrossfadeEnabled: Boolean = false,
+    /** Manual-skip crossfade length ms, 0..12000. */
+    val manualCrossfadeMs: Long = 3_000L,
+    /**
+     * Silence inserted between tracks on natural advance, ms
+     * 0..30000; 0 = gapless. While on, the player holds only the
+     * current track (advance is service-driven), so automatic
+     * crossfade and gapless joins do not apply.
+     */
+    val pauseBetweenTracksMs: Int = 0,
+    /**
+     * Previous button: restart the track when the position is past
+     * this many seconds, else go to the previous track. 0..30;
+     * 0 = always restart (whenever the position is past 0).
+     */
+    val previousRestartThresholdSeconds: Int = 3,
     val bitPerfect: Boolean = false,
     // Phase 4: files, tags, lyrics.
     /** Persisted SAF tree URIs the user added as music folders. */
@@ -253,6 +309,37 @@ data class NavoraSettings(
     val headsetTriplePress: ButtonAction = ButtonAction.PREVIOUS,
     /** Recent SAF copy/move destination tree URIs, newest first, max 5. */
     val recentDestinations: List<String> = emptyList(),
+    // Batch E appearance (audit 15/16): separate day/night themes, whole-UI
+    // scale, forced layout, adaptive cover tint, notification buttons.
+    /** Paint day and night slots with different themes (see Appearance.kt). */
+    val separateDayNightThemes: Boolean = false,
+    /** Ready theme for the day slot when [separateDayNightThemes] is on. */
+    val dayReadyTheme: ReadyTheme = ReadyTheme.PORCELAIN,
+    /** Ready theme for the night slot; also the schedule-night fallback. */
+    val nightReadyTheme: ReadyTheme = ReadyTheme.SHADOW_MASK,
+    /** File theme for the day slot (wins over [dayReadyTheme] when set). */
+    val dayFileThemeId: String? = null,
+    /** File theme for the night slot (wins over [nightReadyTheme] when set). */
+    val nightFileThemeId: String? = null,
+    /** Tint the theme accent/background from the current cover art. */
+    val adaptiveCoverTint: Boolean = false,
+    /** Whole-UI scale percent, 85..130 (density, not just text). */
+    val uiScalePercent: Int = 100,
+    /** Force phone/tablet layout instead of following the window width. */
+    val layoutForce: LayoutForce = LayoutForce.AUTO,
+    /** Extra notification buttons shown beside the fixed transport. */
+    val notificationButtons: Set<NotificationButton> =
+        AppearanceLogic.DEFAULT_NOTIFICATION_BUTTONS,
+    // Batch D (audit 12/18/19): auto EQ by genre, on-the-fly ReplayGain
+    // analysis for untagged local files, play-count threshold, scrobble.
+    /** Switch the EQ preset automatically from the track's genre tag. */
+    val eqAutoByGenre: Boolean = false,
+    /** Analyze untagged local files for ReplayGain while they play. */
+    val replayGainAnalyze: Boolean = false,
+    /** Seconds of listening that count as one play, 1..600 (AIMP-style). */
+    val playCountThresholdSeconds: Int = 30,
+    /** Broadcast scrobble intents for Last.fm scrobbler apps. */
+    val scrobbleEnabled: Boolean = false,
 ) {
     /** The phase-3 DSP aggregate, sanitized. */
     val dsp: DspSettings
@@ -275,6 +362,8 @@ data class NavoraSettings(
             pitchSemitones = pitchSemitones,
             crossfadeMs = crossfadeMs,
             bitPerfect = bitPerfect,
+            eqAutoByGenre = eqAutoByGenre,
+            replayGainAnalyze = replayGainAnalyze,
         ).sanitized()
 
     /** Applies a DSP-page edit back into the stored fields. */
@@ -298,6 +387,8 @@ data class NavoraSettings(
             pitchSemitones = safe.pitchSemitones,
             crossfadeMs = safe.crossfadeMs,
             bitPerfect = safe.bitPerfect,
+            eqAutoByGenre = safe.eqAutoByGenre,
+            replayGainAnalyze = safe.replayGainAnalyze,
         )
     }
 
@@ -326,7 +417,11 @@ data class NavoraSettings(
         put(KEY_RG_PREAMP, replayGainPreampDb.toString())
         put(KEY_RG_CLIP, replayGainPreventClipping.toString())
         put(KEY_EXCLUDED_FOLDERS, excludedFolders.joinToString("\n"))
-        put(KEY_RESUME, resumeOnStart.toString())
+        // The legacy key mirrors the effective action so an older
+        // build reading this map still resumes/pauses correctly.
+        put(KEY_RESUME, (effectiveStartAction(resumeOnStart, startAction) !=
+            StartAction.PAUSE).toString())
+        put(KEY_START_ACTION, startAction.name)
         put(KEY_SLEEP_MINUTES, sleepTimerMinutes.toString())
         put(KEY_LIBRARY_SORT, librarySort.name)
         put(KEY_LIBRARY_SORT_ASC, librarySortAscending.toString())
@@ -335,6 +430,7 @@ data class NavoraSettings(
         put(KEY_LIBRARY_LAYOUT, libraryLayout.name)
         put(KEY_LIBRARY_GRID_COLUMNS, libraryGridColumns.coerceIn(2, 6).toString())
         put(KEY_PINNED_FOLDERS, pinnedFolders.joinToString("\n"))
+        put(KEY_LIBRARY_GROUPING_OFF, libraryGroupingOffTabs.joinToString("\n"))
         put(KEY_AUTO_BOOKMARK, autoBookmark.toString())
         put(KEY_SMART_AUTO_UPDATE, smartPlaylistAutoUpdate.toString())
         put(KEY_SMART_SHUFFLE, smartShuffle.toString())
@@ -351,6 +447,13 @@ data class NavoraSettings(
         put(KEY_SPEED, speed.toString())
         put(KEY_PITCH, pitchSemitones.toString())
         put(KEY_CROSSFADE_MS, crossfadeMs.toString())
+        put(KEY_MANUAL_CROSSFADE_ENABLED, manualCrossfadeEnabled.toString())
+        put(KEY_MANUAL_CROSSFADE_MS, manualCrossfadeMs.coerceIn(0L, 12_000L).toString())
+        put(KEY_PAUSE_BETWEEN_TRACKS_MS, pauseBetweenTracksMs.coerceIn(0, 30_000).toString())
+        put(
+            KEY_PREVIOUS_RESTART_THRESHOLD_SECONDS,
+            previousRestartThresholdSeconds.coerceIn(0, 30).toString(),
+        )
         put(KEY_BIT_PERFECT, bitPerfect.toString())
         put(KEY_SAF_ROOTS, safRoots.joinToString("\n"))
         put(KEY_AUTO_SCAN_SAF, autoScanSaf.toString())
@@ -412,6 +515,19 @@ data class NavoraSettings(
         put(KEY_HEADSET_DOUBLE, headsetDoublePress.name)
         put(KEY_HEADSET_TRIPLE, headsetTriplePress.name)
         put(KEY_RECENT_DESTINATIONS, recentDestinations.take(5).joinToString("\n"))
+        put(KEY_SEPARATE_DAY_NIGHT, separateDayNightThemes.toString())
+        put(KEY_DAY_READY_THEME, dayReadyTheme.name)
+        put(KEY_NIGHT_READY_THEME, nightReadyTheme.name)
+        dayFileThemeId?.let { put(KEY_DAY_FILE_THEME, it) }
+        nightFileThemeId?.let { put(KEY_NIGHT_FILE_THEME, it) }
+        put(KEY_ADAPTIVE_COVER_TINT, adaptiveCoverTint.toString())
+        put(KEY_UI_SCALE, AppearanceLogic.sanitizeUiScalePercent(uiScalePercent).toString())
+        put(KEY_LAYOUT_FORCE, layoutForce.name)
+        put(KEY_NOTIFICATION_BUTTONS, AppearanceLogic.encodeNotificationButtons(notificationButtons))
+        put(KEY_EQ_AUTO_BY_GENRE, eqAutoByGenre.toString())
+        put(KEY_RG_ANALYZE, replayGainAnalyze.toString())
+        put(KEY_PLAY_COUNT_THRESHOLD_SECONDS, playCountThresholdSeconds.coerceIn(1, 600).toString())
+        put(KEY_SCROBBLE_ENABLED, scrobbleEnabled.toString())
     }
 
     companion object {
@@ -426,6 +542,7 @@ data class NavoraSettings(
         const val KEY_RG_CLIP = "replaygain_prevent_clipping"
         const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
         const val KEY_RESUME = "resume_on_start"
+        const val KEY_START_ACTION = "start_action"
         const val KEY_SLEEP_MINUTES = "sleep_timer_minutes"
         const val KEY_LIBRARY_SORT = "library_sort"
         const val KEY_LIBRARY_SORT_ASC = "library_sort_ascending"
@@ -434,6 +551,7 @@ data class NavoraSettings(
         const val KEY_LIBRARY_LAYOUT = "library_layout"
         const val KEY_LIBRARY_GRID_COLUMNS = "library_grid_columns"
         const val KEY_PINNED_FOLDERS = "pinned_folders"
+        const val KEY_LIBRARY_GROUPING_OFF = "library_grouping_off_tabs"
         const val KEY_AUTO_BOOKMARK = "auto_bookmark"
         const val KEY_SMART_AUTO_UPDATE = "smart_playlist_auto_update"
         const val KEY_SMART_SHUFFLE = "smart_shuffle"
@@ -450,6 +568,11 @@ data class NavoraSettings(
         const val KEY_SPEED = "speed"
         const val KEY_PITCH = "pitch_semitones"
         const val KEY_CROSSFADE_MS = "crossfade_ms"
+        const val KEY_MANUAL_CROSSFADE_ENABLED = "manual_crossfade_enabled"
+        const val KEY_MANUAL_CROSSFADE_MS = "manual_crossfade_ms"
+        const val KEY_PAUSE_BETWEEN_TRACKS_MS = "pause_between_tracks_ms"
+        const val KEY_PREVIOUS_RESTART_THRESHOLD_SECONDS =
+            "previous_restart_threshold_seconds"
         const val KEY_BIT_PERFECT = "bit_perfect"
         const val KEY_SAF_ROOTS = "saf_roots"
         const val KEY_AUTO_SCAN_SAF = "auto_scan_saf"
@@ -511,6 +634,19 @@ data class NavoraSettings(
         const val KEY_HEADSET_DOUBLE = "headset_double_press"
         const val KEY_HEADSET_TRIPLE = "headset_triple_press"
         const val KEY_RECENT_DESTINATIONS = "recent_destinations"
+        const val KEY_SEPARATE_DAY_NIGHT = "separate_day_night_themes"
+        const val KEY_DAY_READY_THEME = "day_ready_theme"
+        const val KEY_NIGHT_READY_THEME = "night_ready_theme"
+        const val KEY_DAY_FILE_THEME = "day_file_theme_id"
+        const val KEY_NIGHT_FILE_THEME = "night_file_theme_id"
+        const val KEY_ADAPTIVE_COVER_TINT = "adaptive_cover_tint"
+        const val KEY_UI_SCALE = "ui_scale_percent"
+        const val KEY_LAYOUT_FORCE = "layout_force"
+        const val KEY_NOTIFICATION_BUTTONS = "notification_buttons"
+        const val KEY_EQ_AUTO_BY_GENRE = "eq_auto_by_genre"
+        const val KEY_RG_ANALYZE = "replaygain_analyze"
+        const val KEY_PLAY_COUNT_THRESHOLD_SECONDS = "play_count_threshold_seconds"
+        const val KEY_SCROBBLE_ENABLED = "scrobble_enabled"
 
         /** Tolerant reader: unknown or broken values fall back to defaults, never crash. */
         fun fromMap(map: Map<String, String>): NavoraSettings {
@@ -558,6 +694,19 @@ data class NavoraSettings(
                     ?.filter { it.isNotEmpty() }?.take(1_000)?.toSet()
                     ?: defaults.excludedFolders,
                 resumeOnStart = map[KEY_RESUME]?.toBooleanStrictOrNull() ?: defaults.resumeOnStart,
+                // Migration: a map from before start_action derives it
+                // from the legacy toggle, so behaviour is unchanged.
+                startAction = if (map[KEY_START_ACTION] == null) {
+                    if (map[KEY_RESUME]?.toBooleanStrictOrNull()
+                        ?: defaults.resumeOnStart
+                    ) {
+                        StartAction.RESUME
+                    } else {
+                        StartAction.PAUSE
+                    }
+                } else {
+                    enumOrDefault(map[KEY_START_ACTION], defaults.startAction)
+                },
                 sleepTimerMinutes = map[KEY_SLEEP_MINUTES]?.toIntOrNull()
                     ?.coerceIn(0, 24 * 60) ?: defaults.sleepTimerMinutes,
                 librarySort = enumOrDefault(map[KEY_LIBRARY_SORT], defaults.librarySort),
@@ -572,6 +721,10 @@ data class NavoraSettings(
                     ?.split("\n")?.asSequence()?.map { it.trim().take(2_048) }
                     ?.filter { it.isNotEmpty() }?.take(1_000)?.toSet()
                     ?: defaults.pinnedFolders,
+                libraryGroupingOffTabs = map[KEY_LIBRARY_GROUPING_OFF]
+                    ?.split("\n")?.asSequence()?.map { it.trim().take(64) }
+                    ?.filter { it.isNotEmpty() }?.take(16)?.toSet()
+                    ?: defaults.libraryGroupingOffTabs,
                 autoBookmark = map[KEY_AUTO_BOOKMARK]?.toBooleanStrictOrNull()
                     ?: defaults.autoBookmark,
                 smartPlaylistAutoUpdate = map[KEY_SMART_AUTO_UPDATE]?.toBooleanStrictOrNull()
@@ -603,6 +756,15 @@ data class NavoraSettings(
                 ),
                 crossfadeMs = (map[KEY_CROSSFADE_MS]?.toLongOrNull() ?: defaults.crossfadeMs)
                     .coerceIn(0L, 12_000L),
+                manualCrossfadeEnabled = map[KEY_MANUAL_CROSSFADE_ENABLED]
+                    ?.toBooleanStrictOrNull() ?: defaults.manualCrossfadeEnabled,
+                manualCrossfadeMs = (map[KEY_MANUAL_CROSSFADE_MS]?.toLongOrNull()
+                    ?: defaults.manualCrossfadeMs).coerceIn(0L, 12_000L),
+                pauseBetweenTracksMs = (map[KEY_PAUSE_BETWEEN_TRACKS_MS]?.toIntOrNull()
+                    ?: defaults.pauseBetweenTracksMs).coerceIn(0, 30_000),
+                previousRestartThresholdSeconds =
+                    (map[KEY_PREVIOUS_RESTART_THRESHOLD_SECONDS]?.toIntOrNull()
+                        ?: defaults.previousRestartThresholdSeconds).coerceIn(0, 30),
                 bitPerfect = map[KEY_BIT_PERFECT]?.toBooleanStrictOrNull()
                     ?: defaults.bitPerfect,
                 safRoots = map[KEY_SAF_ROOTS]
@@ -727,6 +889,37 @@ data class NavoraSettings(
                     ?.filter { it.startsWith("content://") }
                     ?.distinct()?.take(5)?.toList()
                     ?: defaults.recentDestinations,
+                separateDayNightThemes = map[KEY_SEPARATE_DAY_NIGHT]
+                    ?.toBooleanStrictOrNull() ?: defaults.separateDayNightThemes,
+                dayReadyTheme = enumOrDefault(map[KEY_DAY_READY_THEME], defaults.dayReadyTheme),
+                nightReadyTheme = enumOrDefault(
+                    map[KEY_NIGHT_READY_THEME], defaults.nightReadyTheme,
+                ),
+                // Theme ids are slugs, same rule as the legacy active id.
+                dayFileThemeId = map[KEY_DAY_FILE_THEME]
+                    ?.trim()?.take(48)
+                    ?.takeIf { it.matches(Regex("[a-z0-9][a-z0-9-]*")) },
+                nightFileThemeId = map[KEY_NIGHT_FILE_THEME]
+                    ?.trim()?.take(48)
+                    ?.takeIf { it.matches(Regex("[a-z0-9][a-z0-9-]*")) },
+                adaptiveCoverTint = map[KEY_ADAPTIVE_COVER_TINT]
+                    ?.toBooleanStrictOrNull() ?: defaults.adaptiveCoverTint,
+                uiScalePercent = AppearanceLogic.sanitizeUiScalePercent(
+                    map[KEY_UI_SCALE]?.toIntOrNull() ?: defaults.uiScalePercent,
+                ),
+                layoutForce = enumOrDefault(map[KEY_LAYOUT_FORCE], defaults.layoutForce),
+                notificationButtons = AppearanceLogic.decodeNotificationButtons(
+                    map[KEY_NOTIFICATION_BUTTONS],
+                ),
+                eqAutoByGenre = map[KEY_EQ_AUTO_BY_GENRE]
+                    ?.toBooleanStrictOrNull() ?: defaults.eqAutoByGenre,
+                replayGainAnalyze = map[KEY_RG_ANALYZE]
+                    ?.toBooleanStrictOrNull() ?: defaults.replayGainAnalyze,
+                playCountThresholdSeconds =
+                    (map[KEY_PLAY_COUNT_THRESHOLD_SECONDS]?.toIntOrNull()
+                        ?: defaults.playCountThresholdSeconds).coerceIn(1, 600),
+                scrobbleEnabled = map[KEY_SCROBBLE_ENABLED]
+                    ?.toBooleanStrictOrNull() ?: defaults.scrobbleEnabled,
             )
             // Preamp/quality/user-preset live in their own keys; fold them
             // back into the equalizer value so round trips are exact.

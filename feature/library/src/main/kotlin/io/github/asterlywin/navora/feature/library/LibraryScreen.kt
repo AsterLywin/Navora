@@ -9,7 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,35 +29,41 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,13 +72,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,20 +91,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.core.domain.LibraryStatistics
+import io.github.asterlywin.navora.core.domain.LibrarySubViews
 import io.github.asterlywin.navora.core.domain.LibraryStats
 import io.github.asterlywin.navora.core.domain.TrackSorting
 import io.github.asterlywin.navora.core.domain.TrackSubView
@@ -107,18 +122,24 @@ import io.github.asterlywin.navora.core.model.PlayedState
 import io.github.asterlywin.navora.core.model.TrackFilter
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
 import io.github.asterlywin.navora.core.ui.NavoraDialog
+import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
+import io.github.asterlywin.navora.core.ui.SelectionHeader
+import io.github.asterlywin.navora.core.ui.SelectionToolbarState
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.TrackActionCallbacks
 import io.github.asterlywin.navora.core.ui.TrackListMode
 import io.github.asterlywin.navora.core.ui.TrackMenuActions
 import io.github.asterlywin.navora.core.ui.TrackSelection
 import io.github.asterlywin.navora.player.api.PlaybackController
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /** One library group (album/artist/genre/year/folder) in any layout. */
@@ -130,6 +151,8 @@ private data class GroupItem(
     val trackIds: List<Long>,
     val icon: ImageVector? = null,
     val folderPath: String? = null,
+    /** Currently-playing group (genre of the playing track): red tint row. */
+    val highlighted: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -152,6 +175,27 @@ fun LibraryScreen(
      */
     goToRequest: GoToTarget? = null,
     onGoToHandled: () -> Unit = {},
+    /**
+     * Shell contract: the host shell owns the top tabs
+     * (Folders/Genres/Tracks/Albums/Artists) and the bottom toolbar.
+     * [requestedTab] syncs the view-model tab (drawer favorites and the
+     * overflow years entry also land here); every tab change is reported
+     * back through [onTabChanged]. [shellAction] is one of
+     * "add" / "select" / "sort" / "search" / "overflow" / "stats" /
+     * "refresh" / "view", consumed once
+     * and cleared host-side via [onShellActionHandled].
+     */
+    requestedTab: LibraryTab? = null,
+    onTabChanged: (LibraryTab) -> Unit = {},
+    shellAction: String? = null,
+    onShellActionHandled: () -> Unit = {},
+    /**
+     * Multi-select shell bridge: when supplied, the visible track list
+     * publishes its selection here and the host shell swaps its top
+     * bar / bottom toolbar for the selection header / toolbar (AIMP).
+     * Without it the list renders its own header + bottom bar.
+     */
+    selectionToolbar: SelectionToolbarState? = null,
     modifier: Modifier = Modifier,
 ) {
     val refreshScope = rememberCoroutineScope()
@@ -171,8 +215,31 @@ fun LibraryScreen(
     }.collectAsStateWithLifecycle(initialValue = null)
     var sortFilterOpen by remember { mutableStateOf(false) }
     var missingFilesOpen by remember { mutableStateOf(false) }
-    var layoutMenuOpen by remember { mutableStateOf(false) }
-    var statsOpen by remember { mutableStateOf(false) }
+    var addMenuOpen by remember { mutableStateOf(false) }
+    var overflowMenuOpen by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    var statsSheetOpen by remember { mutableStateOf(false) }
+    var refreshSheetOpen by remember { mutableStateOf(false) }
+    var viewSheetOpen by remember { mutableStateOf(false) }
+    // Last sort-sheet row picked: several AIMP rows map to one TrackSort
+    // chain (album vs album/track), so the sheet remembers the exact row.
+    var sortSheetChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    // Search field is collapsed (AIMP keeps search in the bottom toolbar);
+    // it expands on the shell "search" action or while a query is present.
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchFocusPending by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    // Monotonic counter handed to the visible track list: a bump enters
+    // multi-select there (group tabs have no track list to select in).
+    var selectRequest by remember { mutableStateOf(0) }
+    // True while the visible track list is in multi-select: the page
+    // headers (detail / sub-view / favorites / search) hide so the
+    // selection header is the only header, as in the reference.
+    var trackSelecting by remember { mutableStateOf(false) }
+    // Songs tab landing is the sub-view row list; tapping a row opens its
+    // track list, back returns to the rows.
+    var songsListOpen by rememberSaveable { mutableStateOf(false) }
+    var detailIsFolder by rememberSaveable { mutableStateOf(false) }
     var detailTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var detailSubtitle by rememberSaveable { mutableStateOf("") }
     var detailArtwork by rememberSaveable { mutableStateOf<String?>(null) }
@@ -200,6 +267,24 @@ fun LibraryScreen(
             }
         }
     }
+    // Genre row subtitle (AIMP rule): artist count when the genre spans
+    // several artists, track count otherwise. Only on the genres tab.
+    val genreArtistCounts = remember(state.allTracks, state.tab) {
+        if (state.tab != LibraryTab.GENRES) {
+            emptyMap()
+        } else {
+            state.allTracks
+                .groupBy { it.genre?.trim().orEmpty() }
+                .mapValues { (_, genreTracks) ->
+                    genreTracks.map { it.artistDisplay }.distinct().size
+                }
+        }
+    }
+    // Genre of the currently playing track: its row is highlighted.
+    val currentGenre = remember(currentTrackId, state.allTracks) {
+        state.allTracks.firstOrNull { it.id == currentTrackId }
+            ?.genre?.trim().orEmpty()
+    }
     var groupStats by remember { mutableStateOf<Pair<String, LibraryStats>?>(null) }
     val context = LocalContext.current
     val voicePrompt = stringResource(R.string.library_voice_prompt)
@@ -216,9 +301,10 @@ fun LibraryScreen(
 
     fun openGroup(group: GroupItem) {
         detailTitle = group.title
-        detailSubtitle = group.subtitle
+        detailSubtitle = group.folderPath ?: group.subtitle
         detailArtwork = group.artworkUri
         detailIds = group.trackIds
+        detailIsFolder = group.folderPath != null
     }
     fun tracksOf(group: GroupItem): List<Track> {
         val byId = state.allTracks.associateBy { it.id }
@@ -280,6 +366,49 @@ fun LibraryScreen(
         onGoToHandled()
     }
 
+    // Shell tab sync: a requested tab wins over whatever is showing
+    // (an open group detail closes so the tab is actually visible).
+    LaunchedEffect(requestedTab) {
+        val tab = requestedTab ?: return@LaunchedEffect
+        detailTitle = null
+        if (tab == LibraryTab.SONGS) {
+            songsListOpen = false
+            viewModel.setSubView(TrackSubView.ALL)
+        }
+        viewModel.setTab(tab)
+    }
+    LaunchedEffect(state.tab) { onTabChanged(state.tab) }
+
+    LaunchedEffect(shellAction) {
+        when (shellAction) {
+            null -> return@LaunchedEffect
+            "add" -> addMenuOpen = true
+            "select" -> {
+                val hasTrackList = detailTitle != null ||
+                    state.tab == LibraryTab.FAVORITES ||
+                    (state.tab == LibraryTab.SONGS &&
+                        (songsListOpen || state.query.isNotEmpty()))
+                if (hasTrackList) selectRequest++
+            }
+            "sort" -> sortSheetOpen = true
+            "stats" -> statsSheetOpen = true
+            "refresh" -> refreshSheetOpen = true
+            "view" -> viewSheetOpen = true
+            "search" -> {
+                searchExpanded = true
+                searchFocusPending = true
+            }
+            "overflow" -> overflowMenuOpen = true
+        }
+        onShellActionHandled()
+    }
+    LaunchedEffect(searchExpanded, searchFocusPending, detailTitle) {
+        if (searchExpanded && searchFocusPending && detailTitle == null) {
+            runCatching { searchFocusRequester.requestFocus() }
+                .onSuccess { searchFocusPending = false }
+        }
+    }
+
     if (missingFilesOpen) {
         MissingFilesDialog(
             repository = viewModel.repository,
@@ -297,36 +426,248 @@ fun LibraryScreen(
         controller.playQueue(tracks, 0)
         onTrackPlayed()
     }
-
-    if (statsOpen) {
-        StatisticsDialog(
-            title = stringResource(R.string.library_statistics),
-            stats = state.stats,
-            onDismiss = { statsOpen = false },
-        )
+    /** Home icon: library root = Tracks sub-view list. */
+    fun goHome() {
+        detailTitle = null
+        songsListOpen = false
+        viewModel.setSubView(TrackSubView.ALL)
+        viewModel.setTab(LibraryTab.SONGS)
     }
+
     groupStats?.let { (title, stats) ->
         StatisticsDialog(title = title, stats = stats, onDismiss = { groupStats = null })
     }
+    if (sortFilterOpen) {
+        SortFilterDialog(
+            state = state,
+            onDismiss = { sortFilterOpen = false },
+            onApply = { sort, ascending, filter ->
+                viewModel.setSort(sort)
+                viewModel.setSortAscending(ascending)
+                viewModel.setFilter(filter)
+                sortFilterOpen = false
+            },
+            onClearFilter = { viewModel.clearFilter() },
+        )
+    }
+    if (sortSheetOpen) {
+        SortSheet(
+            currentSort = state.sort,
+            ascending = state.sortAscending,
+            defaultSort = LibraryViewModel.DEFAULT_TAB_SORTS
+                .getValue(state.tab.name).first,
+            lastChoiceId = sortSheetChoice,
+            onDismiss = { sortSheetOpen = false },
+            onConfirm = { choiceId, sort, ascending ->
+                sortSheetChoice = choiceId
+                viewModel.setSort(sort)
+                viewModel.setSortAscending(ascending)
+                sortSheetOpen = false
+            },
+            onOpenAdvanced = {
+                sortSheetOpen = false
+                sortFilterOpen = true
+            },
+        )
+    }
+    if (statsSheetOpen) {
+        MyMusicStatsSheet(
+            tracks = state.allTracks,
+            onDismiss = { statsSheetOpen = false },
+        )
+    }
+    if (refreshSheetOpen) {
+        RefreshSheet(
+            enabled = onRefresh != null && !refreshing,
+            onDismiss = { refreshSheetOpen = false },
+            onExecute = { reloadArtwork ->
+                refreshSheetOpen = false
+                if (onRefresh != null && !refreshing) {
+                    refreshScope.launch {
+                        if (reloadArtwork) {
+                            withContext(Dispatchers.IO) {
+                                clearArtworkCache(context)
+                            }
+                        }
+                        onRefresh()
+                    }
+                }
+            },
+        )
+    }
+    if (viewSheetOpen) {
+        ViewSheet(
+            layout = state.layout,
+            groupingEnabled = state.groupingEnabled,
+            onDismiss = { viewSheetOpen = false },
+            onConfirm = { layout, grouping ->
+                // Thumbnails is the grid family too: confirming the card
+                // radio must not silently downgrade it to cards.
+                if (!(layout == LibraryLayout.CARDS &&
+                        state.layout == LibraryLayout.THUMBNAILS)
+                ) {
+                    viewModel.setLayout(layout)
+                }
+                viewModel.setGroupingEnabled(state.tab, grouping)
+                viewSheetOpen = false
+            },
+        )
+    }
 
     Column(modifier.fillMaxSize()) {
+        // Shell "+" / overflow menus. The toolbar itself lives in the
+        // shell; these 1dp anchors only position the dropdowns.
+        Box(Modifier.fillMaxWidth().height(1.dp)) {
+            Box(Modifier.align(Alignment.TopStart).size(1.dp)) {
+                DropdownMenu(
+                    expanded = addMenuOpen,
+                    onDismissRequest = { addMenuOpen = false },
+                ) {
+                    Text(
+                        text = stringResource(R.string.library_add),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.library_rescan)) },
+                        onClick = { addMenuOpen = false; pullRefresh() },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                        },
+                        enabled = onRefresh != null && !refreshing,
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.missing_title)) },
+                        onClick = { addMenuOpen = false; missingFilesOpen = true },
+                        leadingIcon = {
+                            Icon(Icons.Filled.SearchOff, contentDescription = null)
+                        },
+                    )
+                    HorizontalDivider()
+                    LayoutMenuItems(
+                        layout = state.layout,
+                        columns = state.gridColumns,
+                        onLayout = { viewModel.setLayout(it); addMenuOpen = false },
+                        onColumns = {
+                            viewModel.setGridColumns(it); addMenuOpen = false
+                        },
+                    )
+                }
+            }
+            Box(Modifier.align(Alignment.TopEnd).size(1.dp)) {
+                DropdownMenu(
+                    expanded = overflowMenuOpen,
+                    onDismissRequest = { overflowMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.library_sort_by)) },
+                        onClick = { overflowMenuOpen = false; sortSheetOpen = true },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Tune, contentDescription = null)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.library_statistics)) },
+                        onClick = { overflowMenuOpen = false; statsSheetOpen = true },
+                        leadingIcon = {
+                            Icon(Icons.Filled.BarChart, contentDescription = null)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(R.string.library_refresh_content))
+                        },
+                        onClick = {
+                            overflowMenuOpen = false; refreshSheetOpen = true
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(R.string.library_view_settings))
+                        },
+                        onClick = { overflowMenuOpen = false; viewSheetOpen = true },
+                        leadingIcon = {
+                            Icon(Icons.Filled.GridView, contentDescription = null)
+                        },
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.missing_title)) },
+                        onClick = {
+                            overflowMenuOpen = false; missingFilesOpen = true
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.SearchOff, contentDescription = null)
+                        },
+                    )
+                    // Years/favorites have no shell top tab: reachable here
+                    // (favorites also from the shell drawer).
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.tab_years)) },
+                        onClick = {
+                            overflowMenuOpen = false
+                            detailTitle = null
+                            viewModel.setTab(LibraryTab.YEARS)
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.CalendarMonth, contentDescription = null)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(R.string.library_tab_favorites))
+                        },
+                        onClick = {
+                            overflowMenuOpen = false
+                            detailTitle = null
+                            viewModel.setTab(LibraryTab.FAVORITES)
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Favorite, contentDescription = null)
+                        },
+                    )
+                }
+            }
+        }
         if (detailTitle != null) {
             BackHandler { detailTitle = null }
-            // Group summary header (audit: 100dp summary, 86.7dp cover).
+            if (!trackSelecting) {
+            // Drill header (AIMP folder page): big emblem in a circle,
+            // name, path/subtitle, mono count / duration / size line,
+            // play + shuffle at the end side.
             Row(
-                Modifier.fillMaxWidth().height(100.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = { detailTitle = null }) {
                     Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
+                        Icons.Filled.ArrowUpward,
                         contentDescription = stringResource(R.string.library_back),
                     )
                 }
-                Artwork(detailArtwork, null, Modifier.size(86.7.dp), requestSizePx = 256)
-                Spacer(Modifier.width(10.dp))
+                if (detailIsFolder) {
+                    Box(
+                        Modifier.size(88.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(44.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Artwork(detailArtwork, null, Modifier.size(88.dp), requestSizePx = 256)
+                }
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = detailTitle.orEmpty(),
@@ -337,7 +678,13 @@ fun LibraryScreen(
                     if (detailSubtitle.isNotBlank()) {
                         Text(
                             text = detailSubtitle,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = if (detailIsFolder) {
+                                    FontFamily.Monospace
+                                } else {
+                                    FontFamily.Default
+                                },
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -347,11 +694,9 @@ fun LibraryScreen(
                         LibraryStatistics.of(detailTracks)
                     }
                     Text(
-                        text = pluralStringResource(
-                            R.plurals.library_track_count,
-                            groupStat.trackCount,
-                            groupStat.trackCount,
-                        ) + " • " + formatDuration(groupStat.totalDurationMs),
+                        text = groupStat.trackCount.toString() + " / " +
+                            formatDuration(groupStat.totalDurationMs) + " / " +
+                            formatSize(groupStat.totalSizeBytes),
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = FontFamily.Monospace,
                         ),
@@ -359,25 +704,35 @@ fun LibraryScreen(
                         maxLines = 1,
                     )
                 }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = {
-                    playAll(detailTracks)
-                }) {
+                IconButton(onClick = { playAll(detailTracks) }) {
                     Icon(
                         Icons.Filled.PlayArrow,
                         contentDescription = stringResource(R.string.library_play_all),
+                        modifier = Modifier.size(34.dp),
+                        tint = NavoraIdentity.LiveRed,
                     )
                 }
                 IconButton(onClick = { playShuffled(detailTracks) }) {
                     Icon(
                         Icons.Filled.Shuffle,
-                        contentDescription = stringResource(R.string.library_play_shuffled),
+                        contentDescription = stringResource(
+                            R.string.library_play_shuffled,
+                        ),
+                        modifier = Modifier.size(28.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+                IconButton(onClick = { goHome() }) {
+                    Icon(
+                        Icons.Filled.Home,
+                        contentDescription = stringResource(R.string.library_home),
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 IconButton(onClick = { controller.addAllToQueue(detailTracks) }) {
                     Icon(
                         Icons.AutoMirrored.Filled.QueueMusic,
@@ -402,6 +757,7 @@ fun LibraryScreen(
                 }
             }
             HorizontalDivider()
+            }
             NavoraPullToRefresh(
                 isRefreshing = refreshing,
                 onRefresh = pullRefresh,
@@ -419,178 +775,157 @@ fun LibraryScreen(
                     trackActions = trackActions,
                     onTrackPlayed = onTrackPlayed,
                     showHeaderActions = false,
+                    selectRequest = selectRequest,
                     onGoTo = { openGoTo(it) },
+                    onHome = { goHome() },
+                    selectionToolbar = selectionToolbar,
+                    onSelectionActiveChanged = { trackSelecting = it },
                 )
             }
             }
             return@Column
         }
 
-        // Compact header: title + live counts/stats (audit page menu Statistics).
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // No internal title/stats header and no tab row: the shell owns
+        // the top tabs and bottom toolbar (AIMP structure). Library
+        // statistics live in the overflow menu, keeping the page clean.
+        // Years/favorites have no shell tab, so they get a compact
+        // header with a way back to Songs.
+        if (!trackSelecting &&
+            (state.tab == LibraryTab.YEARS || state.tab == LibraryTab.FAVORITES)
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.library_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                )
-                Text(
-                    text = stringResource(
-                        R.string.library_stats_line,
-                        state.stats.trackCount,
-                        state.stats.albumCount,
-                        state.stats.artistCount,
-                        formatDuration(state.stats.totalDurationMs),
-                    ),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box {
-                IconButton(onClick = { layoutMenuOpen = true }) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { viewModel.setTab(LibraryTab.SONGS) }) {
                     Icon(
-                        Icons.Filled.GridView,
-                        contentDescription = stringResource(R.string.library_layout),
+                        Icons.Filled.ArrowUpward,
+                        contentDescription = stringResource(R.string.library_back),
                     )
                 }
-                DropdownMenu(
-                    expanded = layoutMenuOpen,
-                    onDismissRequest = { layoutMenuOpen = false },
-                ) {
-                    LayoutItem(R.string.library_layout_rows, LibraryLayout.ROWS, state.layout) {
-                        viewModel.setLayout(it); layoutMenuOpen = false
-                    }
-                    LayoutItem(R.string.library_layout_cards, LibraryLayout.CARDS, state.layout) {
-                        viewModel.setLayout(it); layoutMenuOpen = false
-                    }
-                    LayoutItem(
-                        R.string.library_layout_thumbnails,
-                        LibraryLayout.THUMBNAILS,
-                        state.layout,
-                    ) {
-                        viewModel.setLayout(it); layoutMenuOpen = false
-                    }
-                    if (state.layout != LibraryLayout.ROWS) {
-                        HorizontalDivider()
-                        (2..6).forEach { columns ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.library_grid_columns, columns))
-                                },
-                                onClick = {
-                                    viewModel.setGridColumns(columns)
-                                    layoutMenuOpen = false
-                                },
-                                trailingIcon = {
-                                    if (columns == state.gridColumns) {
-                                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                                    }
-                                },
-                            )
-                        }
-                    }
+                Text(
+                    text = stringResource(
+                        if (state.tab == LibraryTab.YEARS) {
+                            R.string.tab_years
+                        } else {
+                            R.string.library_tab_favorites
+                        },
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { goHome() }) {
+                    Icon(
+                        Icons.Filled.Home,
+                        contentDescription = stringResource(R.string.library_home),
+                    )
                 }
-            }
-            IconButton(onClick = { missingFilesOpen = true }) {
-                Icon(
-                    Icons.Filled.SearchOff,
-                    contentDescription = stringResource(R.string.missing_title),
-                )
-            }
-            IconButton(onClick = { statsOpen = true }) {
-                Icon(
-                    Icons.Filled.BarChart,
-                    contentDescription = stringResource(R.string.library_statistics),
-                )
             }
         }
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = viewModel::setQuery,
-                placeholder = {
-                    Text(
-                        stringResource(R.string.library_search_hint),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (state.query.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.setQuery("") }) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.library_clear_search),
-                            )
+        // Collapsed search: hidden until the shell "search" action (or a
+        // live query). Voice + sort/filter stay in the expanded row.
+        if (!trackSelecting && (searchExpanded || state.query.isNotEmpty())) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = state.query,
+                    onValueChange = viewModel::setQuery,
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.library_search_hint),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (state.query.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.setQuery("") }) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = stringResource(
+                                        R.string.library_clear_search,
+                                    ),
+                                )
+                            }
                         }
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = {
-                runCatching {
-                    voiceLauncher.launch(
-                        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(
-                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                            )
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, voicePrompt)
-                        },
-                    )
-                }.onFailure { Log.e("LibraryScreen", "Voice search launch failed", it) }
-            }) {
-                Icon(
-                    Icons.Filled.Mic,
-                    contentDescription = stringResource(R.string.library_voice_search),
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                        .focusRequester(searchFocusRequester),
                 )
-            }
-            Box {
-                IconButton(onClick = { sortFilterOpen = true }) {
+                IconButton(onClick = {
+                    runCatching {
+                        voiceLauncher.launch(
+                            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(
+                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                                )
+                                putExtra(
+                                    RecognizerIntent.EXTRA_LANGUAGE,
+                                    Locale.getDefault(),
+                                )
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, voicePrompt)
+                            },
+                        )
+                    }.onFailure {
+                        Log.e("LibraryScreen", "Voice search launch failed", it)
+                    }
+                }) {
                     Icon(
-                        Icons.Filled.Tune,
+                        Icons.Filled.Mic,
                         contentDescription = stringResource(
-                            R.string.library_sort_filter,
+                            R.string.library_voice_search,
                         ),
                     )
                 }
-                if (state.filter.isActive) {
-                    // Active-filter badge: count of constrained arms.
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .background(
-                                MaterialTheme.colorScheme.error,
-                                RoundedCornerShape(50),
+                Box {
+                    IconButton(onClick = { sortFilterOpen = true }) {
+                        Icon(
+                            Icons.Filled.Tune,
+                            contentDescription = stringResource(
+                                R.string.library_sort_filter,
+                            ),
+                        )
+                    }
+                    if (state.filter.isActive) {
+                        // Active-filter badge: count of constrained arms.
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .background(
+                                    MaterialTheme.colorScheme.error,
+                                    RoundedCornerShape(50),
+                                )
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = state.filter.activeCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onError,
                             )
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    ) {
-                        Text(
-                            text = state.filter.activeCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onError,
+                        }
+                    }
+                }
+                if (state.query.isEmpty()) {
+                    IconButton(onClick = { searchExpanded = false }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.library_close),
                         )
                     }
                 }
             }
         }
 
-        if (state.filter.isActive) {
+        if (!trackSelecting && state.filter.isActive) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -612,89 +947,6 @@ fun LibraryScreen(
                 }
             }
         }
-        if (sortFilterOpen) {
-            SortFilterDialog(
-                state = state,
-                onDismiss = { sortFilterOpen = false },
-                onApply = { sort, ascending, filter ->
-                    viewModel.setSort(sort)
-                    viewModel.setSortAscending(ascending)
-                    viewModel.setFilter(filter)
-                    sortFilterOpen = false
-                },
-                onClearFilter = { viewModel.clearFilter() },
-            )
-        }
-
-        PrimaryScrollableTabRow(selectedTabIndex = state.tab.ordinal, edgePadding = 8.dp) {
-            Tab(
-                selected = state.tab == LibraryTab.SONGS,
-                onClick = { viewModel.setTab(LibraryTab.SONGS) },
-                text = { Text(stringResource(R.string.library_tab_songs)) },
-                icon = { Icon(Icons.Filled.LibraryMusic, contentDescription = null) },
-            )
-            Tab(
-                selected = state.tab == LibraryTab.ALBUMS,
-                onClick = { viewModel.setTab(LibraryTab.ALBUMS) },
-                text = { Text(stringResource(R.string.library_tab_albums)) },
-                icon = { Icon(Icons.Filled.Album, contentDescription = null) },
-            )
-            Tab(
-                selected = state.tab == LibraryTab.ARTISTS,
-                onClick = { viewModel.setTab(LibraryTab.ARTISTS) },
-                text = { Text(stringResource(R.string.library_tab_artists)) },
-                icon = { Icon(Icons.Filled.Person, contentDescription = null) },
-            )
-            Tab(
-                selected = state.tab == LibraryTab.GENRES,
-                onClick = { viewModel.setTab(LibraryTab.GENRES) },
-                text = { Text(stringResource(R.string.tab_genres)) },
-                icon = { Icon(Icons.Filled.TheaterComedy, contentDescription = null) },
-            )
-            Tab(
-                selected = state.tab == LibraryTab.YEARS,
-                onClick = { viewModel.setTab(LibraryTab.YEARS) },
-                text = { Text(stringResource(R.string.tab_years)) },
-                icon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
-            )
-            Tab(
-                selected = state.tab == LibraryTab.FOLDERS,
-                onClick = { viewModel.setTab(LibraryTab.FOLDERS) },
-                text = { Text(stringResource(R.string.tab_folders)) },
-                icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
-            )
-            Tab(
-                selected = state.tab == LibraryTab.FAVORITES,
-                onClick = { viewModel.setTab(LibraryTab.FAVORITES) },
-                text = { Text(stringResource(R.string.library_tab_favorites)) },
-                icon = { Icon(Icons.Filled.Favorite, contentDescription = null) },
-            )
-        }
-
-        if (state.tab == LibraryTab.SONGS) {
-            // Tracks sub-views (audit §3-6) with live counts.
-            Row(
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TrackSubView.entries.forEach { view ->
-                    FilterChip(
-                        selected = state.subView == view,
-                        onClick = { viewModel.setSubView(view) },
-                        label = {
-                            Text(
-                                stringResource(subViewLabel(view)) +
-                                    " · " + (state.subViewCounts[view] ?: 0),
-                                maxLines = 1,
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
         val groupActions = GroupActions(
             onOpen = ::openGroup,
             onPlay = { group -> playAll(tracksOf(group)) },
@@ -717,31 +969,149 @@ fun LibraryScreen(
         ) {
         when (state.tab) {
             LibraryTab.SONGS -> {
-                if (state.tracks.isEmpty()) {
-                    EmptyLibrary(
-                        searching = state.query.isNotEmpty(),
-                        subView = state.subView != TrackSubView.ALL &&
-                            state.query.isEmpty(),
-                        textRes = if (state.filter.isActive &&
-                            state.query.isEmpty()
-                        ) {
-                            R.string.library_empty_filter
-                        } else {
-                            null
-                        },
-                    )
+                if (!songsListOpen && state.query.isEmpty()) {
+                    // AIMP Tracks landing: sub-view rows with counts, in
+                    // screenshot order. Menu actions resolve the sub-view
+                    // tracks on demand, never during composition.
+                    fun subViewTracks(view: TrackSubView): List<Track> =
+                        LibrarySubViews.tracks(
+                            state.allTracks,
+                            view,
+                            System.currentTimeMillis(),
+                        )
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        listItems(
+                            SUB_VIEW_ORDER,
+                            key = { it.name },
+                        ) { view ->
+                            SubViewRow(
+                                title = stringResource(subViewLabel(view)),
+                                count = state.subViewCounts[view] ?: 0,
+                                onOpen = {
+                                    viewModel.setSubView(view)
+                                    songsListOpen = true
+                                },
+                                onPlay = { playAll(subViewTracks(view)) },
+                                onPlayShuffled = {
+                                    playShuffled(subViewTracks(view))
+                                },
+                                onAddToQueue = {
+                                    controller.addAllToQueue(subViewTracks(view))
+                                },
+                                onSendToPlaylists = {
+                                    onAddToPlaylist(subViewTracks(view))
+                                },
+                                onStatistics = { title ->
+                                    groupStats = title to LibraryStatistics.of(
+                                        subViewTracks(view),
+                                    )
+                                },
+                            )
+                        }
+                    }
                 } else {
-                    TrackList(
-                        tracks = state.tracks,
-                        currentTrackId = currentTrackId,
-                        controller = controller,
-                        viewModel = viewModel,
-                        onAddToPlaylist = onAddToPlaylist,
-                        trackActions = trackActions,
-                        onTrackPlayed = onTrackPlayed,
-                        sectionLabel = sectionLabelFor(state.sort, state.subView),
-                        onGoTo = { openGoTo(it) },
-                    )
+                    BackHandler(
+                        enabled = songsListOpen && state.query.isEmpty(),
+                    ) {
+                        songsListOpen = false
+                        viewModel.setSubView(TrackSubView.ALL)
+                    }
+                    Column(Modifier.fillMaxSize()) {
+                        if (!trackSelecting && state.query.isEmpty()) {
+                            // Drill header: up to the sub-view rows,
+                            // title + mono count / duration / size,
+                            // home to the library root at the end side.
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(onClick = {
+                                    songsListOpen = false
+                                    viewModel.setSubView(TrackSubView.ALL)
+                                }) {
+                                    Icon(
+                                        Icons.Filled.ArrowUpward,
+                                        contentDescription = stringResource(
+                                            R.string.library_back,
+                                        ),
+                                    )
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(
+                                            subViewLabel(state.subView),
+                                        ),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val summary = remember(state.tracks) {
+                                        LibraryStatistics.of(state.tracks)
+                                    }
+                                    Text(
+                                        text = summary.trackCount.toString() +
+                                            " / " +
+                                            formatDuration(
+                                                summary.totalDurationMs,
+                                            ) + " / " +
+                                            formatSize(summary.totalSizeBytes),
+                                        style = MaterialTheme.typography.bodySmall
+                                            .copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                IconButton(onClick = { goHome() }) {
+                                    Icon(
+                                        Icons.Filled.Home,
+                                        contentDescription = stringResource(
+                                            R.string.library_home,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            if (state.tracks.isEmpty()) {
+                                EmptyLibrary(
+                                    searching = state.query.isNotEmpty(),
+                                    subView = state.subView != TrackSubView.ALL &&
+                                        state.query.isEmpty(),
+                                    textRes = if (state.filter.isActive &&
+                                        state.query.isEmpty()
+                                    ) {
+                                        R.string.library_empty_filter
+                                    } else {
+                                        null
+                                    },
+                                )
+                            } else {
+                                TrackList(
+                                    tracks = state.tracks,
+                                    currentTrackId = currentTrackId,
+                                    controller = controller,
+                                    viewModel = viewModel,
+                                    onAddToPlaylist = onAddToPlaylist,
+                                    trackActions = trackActions,
+                                    onTrackPlayed = onTrackPlayed,
+                                    sectionLabel = if (state.groupingEnabled) {
+                                        sectionLabelFor(state.sort, state.subView)
+                                    } else {
+                                        null
+                                    },
+                                    selectRequest = selectRequest,
+                                    onGoTo = { openGoTo(it) },
+                                    onHome = { goHome() },
+                                    selectionToolbar = selectionToolbar,
+                                    onSelectionActiveChanged = {
+                                        trackSelecting = it
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
             LibraryTab.FAVORITES -> {
@@ -756,8 +1126,16 @@ fun LibraryScreen(
                         onAddToPlaylist = onAddToPlaylist,
                         trackActions = trackActions,
                         onTrackPlayed = onTrackPlayed,
-                        sectionLabel = sectionLabelFor(state.sort, TrackSubView.ALL),
+                        sectionLabel = if (state.groupingEnabled) {
+                            sectionLabelFor(state.sort, TrackSubView.ALL)
+                        } else {
+                            null
+                        },
+                        selectRequest = selectRequest,
                         onGoTo = { openGoTo(it) },
+                        onHome = { goHome() },
+                        selectionToolbar = selectionToolbar,
+                        onSelectionActiveChanged = { trackSelecting = it },
                     )
                 }
             }
@@ -765,22 +1143,23 @@ fun LibraryScreen(
                 groups = state.albums.map { album ->
                     GroupItem(
                         key = "album:${album.title}|${album.artist}",
-                        title = album.title,
-                        subtitle = listOf(
-                            album.artist,
-                            if (album.year > 0) album.year.toString() else "",
-                            pluralStringResource(
-                                R.plurals.library_track_count,
-                                album.trackCount,
-                                album.trackCount,
-                            ),
-                        ).filter { it.isNotBlank() }.joinToString(" • "),
+                        title = album.title.ifBlank {
+                            stringResource(R.string.unknown_album)
+                        },
+                        subtitle = album.artist.ifBlank {
+                            stringResource(R.string.unknown_artist)
+                        },
                         artworkUri = album.artworkUri,
                         trackIds = album.trackIds,
                     )
                 },
+                // Albums are a cover grid out of the box (AIMP screenshot):
+                // the rows layout is ignored on this tab, gridColumns
+                // (default 3) decides the column count. Cards/thumbnails
+                // still shape the other group tabs.
                 layout = state.layout,
                 columns = state.gridColumns,
+                forceGrid = true,
                 actions = groupActions,
                 emptyTextRes = if (state.query.isNotEmpty()) {
                     R.string.library_empty_search
@@ -788,45 +1167,77 @@ fun LibraryScreen(
                     R.string.library_empty_albums
                 },
             )
-            LibraryTab.ARTISTS -> GroupList(
-                groups = state.artists.map { artist ->
+            LibraryTab.ARTISTS -> {
+                val artistGroups = state.artists.map { artist ->
                     GroupItem(
                         key = "artist:${artist.name}",
-                        title = artist.name,
-                        subtitle = pluralStringResource(
-                            R.plurals.library_track_count,
-                            artist.trackCount,
+                        title = artist.name.ifBlank {
+                            stringResource(R.string.unknown_artist)
+                        },
+                        subtitle = stringResource(
+                            R.string.library_songs_count,
                             artist.trackCount,
                         ),
                         artworkUri = artistArtwork[artist.name],
                         trackIds = artist.trackIds,
                         icon = Icons.Filled.Person,
                     )
-                },
-                layout = state.layout,
-                columns = state.gridColumns,
-                actions = groupActions,
-                emptyTextRes = if (state.query.isNotEmpty()) {
-                    R.string.library_empty_search
+                }
+                val nameSorted = state.sort == TrackSort.ARTIST ||
+                    state.sort == TrackSort.ALBUM_ARTIST ||
+                    state.sort == TrackSort.TITLE
+                if (state.layout == LibraryLayout.ROWS && nameSorted &&
+                    state.groupingEnabled
+                ) {
+                    ArtistLetterList(
+                        groups = artistGroups,
+                        actions = groupActions,
+                        emptyTextRes = if (state.query.isNotEmpty()) {
+                            R.string.library_empty_search
+                        } else {
+                            R.string.library_empty_artists
+                        },
+                    )
                 } else {
-                    R.string.library_empty_artists
-                },
-            )
+                    GroupList(
+                        groups = artistGroups,
+                        layout = state.layout,
+                        columns = state.gridColumns,
+                        actions = groupActions,
+                        emptyTextRes = if (state.query.isNotEmpty()) {
+                            R.string.library_empty_search
+                        } else {
+                            R.string.library_empty_artists
+                        },
+                    )
+                }
+            }
             LibraryTab.GENRES -> GroupList(
                 groups = state.genres.map { genre ->
+                    val artistCount = genreArtistCounts[genre.name] ?: 0
                     GroupItem(
                         key = "genre:${genre.name}",
                         title = genre.name.ifBlank {
                             stringResource(R.string.unknown_genre)
                         },
-                        subtitle = pluralStringResource(
-                            R.plurals.library_track_count,
-                            genre.trackCount,
-                            genre.trackCount,
-                        ),
-                        artworkUri = genre.artworkUri,
+                        subtitle = if (artistCount > 1) {
+                            stringResource(
+                                R.string.library_artists_count,
+                                artistCount,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.library_songs_count,
+                                genre.trackCount,
+                            )
+                        },
+                        // AIMP genre rows always show the note emblem,
+                        // never a stray cover.
+                        artworkUri = null,
                         trackIds = genre.trackIds,
-                        icon = Icons.Filled.TheaterComedy,
+                        icon = Icons.Filled.MusicNote,
+                        highlighted = currentTrackId != null &&
+                            genre.name == currentGenre,
                     )
                 },
                 layout = state.layout,
@@ -843,9 +1254,8 @@ fun LibraryScreen(
                         } else {
                             stringResource(R.string.unknown_year)
                         },
-                        subtitle = pluralStringResource(
-                            R.plurals.library_track_count,
-                            yearGroup.trackCount,
+                        subtitle = stringResource(
+                            R.string.library_songs_count,
                             yearGroup.trackCount,
                         ),
                         artworkUri = yearGroup.artworkUri,
@@ -863,18 +1273,17 @@ fun LibraryScreen(
                     val pinned = folder.path in state.pinnedFolders
                     GroupItem(
                         key = "folder:${folder.path}",
-                        title = folder.path.ifBlank {
-                            stringResource(R.string.root_folder)
-                        },
+                        title = folder.path.trimEnd('/')
+                            .substringAfterLast('/')
+                            .ifBlank { stringResource(R.string.root_folder) },
                         subtitle = listOf(
                             if (pinned) stringResource(R.string.library_pinned) else "",
-                            pluralStringResource(
-                                R.plurals.library_track_count,
-                                folder.trackCount,
+                            stringResource(
+                                R.string.library_songs_count,
                                 folder.trackCount,
                             ),
                         ).filter { it.isNotBlank() }.joinToString(" • "),
-                        artworkUri = folder.artworkUri,
+                        artworkUri = null,
                         trackIds = folder.trackIds,
                         icon = Icons.Filled.Folder,
                         folderPath = folder.path,
@@ -897,6 +1306,220 @@ private fun subViewLabel(view: TrackSubView): Int = when (view) {
     TrackSubView.RECENTLY_PLAYED -> R.string.library_subview_recent
     TrackSubView.FORGOTTEN -> R.string.library_subview_forgotten
     TrackSubView.TOP_100 -> R.string.library_subview_top
+}
+
+/** AIMP Tracks landing order (screenshot), not enum order. */
+private val SUB_VIEW_ORDER = listOf(
+    TrackSubView.ALL,
+    TrackSubView.NEW,
+    TrackSubView.RECENTLY_PLAYED,
+    TrackSubView.NOT_PLAYED,
+    TrackSubView.FORGOTTEN,
+    TrackSubView.TOP_100,
+)
+
+/** One Tracks sub-view row: name, count line, overflow menu. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SubViewRow(
+    title: String,
+    count: Int,
+    onOpen: () -> Unit,
+    onPlay: () -> Unit,
+    onPlayShuffled: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onSendToPlaylists: () -> Unit,
+    onStatistics: (String) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().height(64.dp)
+                .combinedClickable(
+                    onClick = onOpen,
+                    onLongClick = { menuOpen = true },
+                )
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.library_songs_count, count),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(
+                    Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.library_group_menu),
+                )
+            }
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.library_group_open)) },
+                onClick = { menuOpen = false; onOpen() },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.library_play_all)) },
+                onClick = { menuOpen = false; onPlay() },
+                leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.library_play_shuffled)) },
+                onClick = { menuOpen = false; onPlayShuffled() },
+                leadingIcon = { Icon(Icons.Filled.Shuffle, contentDescription = null) },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.library_add_to_queue)) },
+                onClick = { menuOpen = false; onAddToQueue() },
+                leadingIcon = {
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.library_add_to_playlist)) },
+                onClick = { menuOpen = false; onSendToPlaylists() },
+                leadingIcon = {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null,
+                    )
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.library_statistics)) },
+                onClick = { menuOpen = false; onStatistics(title) },
+                leadingIcon = { Icon(Icons.Filled.BarChart, contentDescription = null) },
+            )
+        }
+    }
+}
+
+/**
+ * Artists with letter section headers (AIMP): letter, count and a
+ * collapse chevron per section. Only used for name sorts in rows layout.
+ */
+@Composable
+private fun ArtistLetterList(
+    groups: List<GroupItem>,
+    actions: GroupActions,
+    emptyTextRes: Int,
+) {
+    if (groups.isEmpty()) {
+        EmptyLibrary(searching = false, textRes = emptyTextRes)
+        return
+    }
+    var collapsed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val sections = remember(groups) {
+        groups.groupBy { group ->
+            val first = group.title.trim().firstOrNull()
+            if (first != null && first.isLetter()) {
+                first.uppercaseChar().toString()
+            } else {
+                "#"
+            }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        sections.forEach { (letter, artists) ->
+            item(key = "letter:$letter") {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            collapsed = if (letter in collapsed) {
+                                collapsed - letter
+                            } else {
+                                collapsed + letter
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = letter,
+                        fontSize = 17.sp,
+                        color = NavoraIdentity.LiveRed,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = artists.size.toString(),
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Icon(
+                        if (letter in collapsed) {
+                            Icons.Filled.ExpandMore
+                        } else {
+                            Icons.Filled.ExpandLess
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (letter !in collapsed) {
+                listItems(artists, key = { it.key }) { group ->
+                    GroupRow(group, actions)
+                }
+            }
+        }
+    }
+}
+
+/** Layout rows/cards/thumbnails + grid columns, shared by both menus. */
+@Composable
+private fun LayoutMenuItems(
+    layout: LibraryLayout,
+    columns: Int,
+    onLayout: (LibraryLayout) -> Unit,
+    onColumns: (Int) -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.library_layout),
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+    LayoutItem(R.string.library_layout_rows, LibraryLayout.ROWS, layout, onLayout)
+    LayoutItem(R.string.library_layout_cards, LibraryLayout.CARDS, layout, onLayout)
+    LayoutItem(
+        R.string.library_layout_thumbnails,
+        LibraryLayout.THUMBNAILS,
+        layout,
+        onLayout,
+    )
+    if (layout != LibraryLayout.ROWS) {
+        HorizontalDivider()
+        (2..6).forEach { columnCount ->
+            DropdownMenuItem(
+                text = {
+                    Text(stringResource(R.string.library_grid_columns, columnCount))
+                },
+                onClick = { onColumns(columnCount) },
+                trailingIcon = {
+                    if (columnCount == columns) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    }
+                },
+            )
+        }
+    }
 }
 
 /**
@@ -948,13 +1571,29 @@ private fun GroupList(
     columns: Int,
     actions: GroupActions,
     emptyTextRes: Int,
+    /** Albums: cover grid even when the shared layout is rows. */
+    forceGrid: Boolean = false,
 ) {
     if (groups.isEmpty()) {
         EmptyLibrary(searching = false, textRes = emptyTextRes)
         return
     }
+    if (forceGrid) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns.coerceIn(2, 6)),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(groups, key = { it.key }) { group ->
+                GroupCard(group = group, compact = columns >= 4, actions = actions)
+            }
+        }
+        return
+    }
     when (layout) {
-        LibraryLayout.ROWS -> androidx.compose.foundation.lazy.LazyColumn(
+        LibraryLayout.ROWS -> LazyColumn(
             Modifier.fillMaxSize(),
         ) {
             listItems(groups, key = { it.key }) { group ->
@@ -987,14 +1626,25 @@ private fun GroupList(
 }
 
 
-/** Dense group row: 46.7dp (audit group row), long-press / ⋮ = group menu. */
+/**
+ * Group row (AIMP): cover, or the group emblem in a silver circle when
+ * there is no cover (genre note, artist person, folder). The
+ * currently-playing group gets a spare red tint, never orange.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GroupRow(group: GroupItem, actions: GroupActions) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
         Row(
-            Modifier.fillMaxWidth().height(46.7.dp)
+            Modifier.fillMaxWidth().height(62.dp)
+                .background(
+                    if (group.highlighted) {
+                        NavoraIdentity.LiveRed.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.background
+                    },
+                )
                 .combinedClickable(
                     onClick = { actions.onOpen(group) },
                     onLongClick = { menuOpen = true },
@@ -1003,15 +1653,34 @@ private fun GroupRow(group: GroupItem, actions: GroupActions) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (group.artworkUri != null) {
-                Artwork(group.artworkUri, null, Modifier.size(42.7.dp), requestSizePx = 128)
+                Artwork(group.artworkUri, null, Modifier.size(48.dp), requestSizePx = 128)
             } else if (group.icon != null) {
-                Box(Modifier.size(42.7.dp), contentAlignment = Alignment.Center) {
-                    Icon(group.icon, contentDescription = null)
+                Box(
+                    Modifier.size(48.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (group.highlighted) {
+                                NavoraIdentity.LiveRed.copy(alpha = 0.28f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        group.icon,
+                        contentDescription = null,
+                        tint = if (group.highlighted) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 }
             } else {
-                Artwork(null, null, Modifier.size(42.7.dp), requestSizePx = 128)
+                Artwork(null, null, Modifier.size(48.dp), requestSizePx = 128)
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = group.title,
@@ -1036,7 +1705,7 @@ private fun GroupRow(group: GroupItem, actions: GroupActions) {
         }
         GroupMenu(group, actions, menuOpen) { menuOpen = false }
     }
-    HorizontalDivider(Modifier.padding(start = 64.dp))
+    HorizontalDivider(Modifier.padding(start = 72.dp))
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1046,35 +1715,51 @@ private fun GroupCard(group: GroupItem, compact: Boolean, actions: GroupActions)
     Box {
         Column(
             Modifier.fillMaxWidth()
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.outline,
-                    RoundedCornerShape(6.dp),
-                )
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
                 .combinedClickable(
                     onClick = { actions.onOpen(group) },
                     onLongClick = { menuOpen = true },
-                )
-                .padding(6.dp),
+                ),
         ) {
-            if (group.artworkUri != null || group.icon == null) {
-                Artwork(
-                    group.artworkUri,
-                    null,
-                    Modifier.fillMaxWidth().aspectRatio(1f),
-                    requestSizePx = 512,
-                )
-            } else {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(1f)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
+            Box(Modifier.fillMaxWidth()) {
+                if (group.artworkUri != null || group.icon == null) {
+                    Artwork(
+                        group.artworkUri,
+                        null,
+                        Modifier.fillMaxWidth().aspectRatio(1f),
+                        requestSizePx = 512,
+                    )
+                } else {
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(1f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            group.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(44.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
                 ) {
                     Icon(
-                        group.icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(40.dp),
+                        Icons.Filled.MoreVert,
+                        contentDescription = stringResource(
+                            R.string.library_group_menu,
+                        ),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .background(
+                                MaterialTheme.colorScheme.background.copy(
+                                    alpha = 0.45f,
+                                ),
+                                CircleShape,
+                            )
+                            .padding(2.dp),
                     )
                 }
             }
@@ -1294,6 +1979,412 @@ internal fun trackSortLabelRes(sort: TrackSort): Int = when (sort) {
     TrackSort.LAST_PLAYED -> R.string.sort_last_played
     TrackSort.SIZE -> R.string.sort_size
     TrackSort.TRACK_NUMBER -> R.string.sort_track_number
+    TrackSort.DATE_MODIFIED -> R.string.sort_date_modified
+    TrackSort.DATE_ADDED_TO_PLAYLIST -> R.string.sort_date_added_to_playlist
+}
+
+/**
+ * AIMP bottom sheets (overflow menu): sort by, my-music statistics,
+ * refresh content, view settings. Identity colours only: silver text,
+ * spare red for the selected radio / switch track, sharp top corners.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibrarySheet(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = NavoraIdentity.LiveRed,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SheetButtons(
+    confirmText: String,
+    confirmEnabled: Boolean = true,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 16.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onCancel) {
+            Text(stringResource(R.string.library_cancel))
+        }
+        TextButton(onClick = onConfirm, enabled = confirmEnabled) {
+            Text(confirmText, color = NavoraIdentity.LiveRed)
+        }
+    }
+}
+
+private data class SortSheetOption(
+    val id: String,
+    val labelRes: Int,
+    /** Null = the tab's default sort. */
+    val sort: TrackSort?,
+)
+
+/**
+ * AIMP "Sort by" rows mapped onto the existing TrackSort chains.
+ * "Last modified date" is real since Room v6 stored the file mtime.
+ * Album vs
+ * album/track (and the year/artist variants) share one chain each —
+ * those chains already end in disc/track number.
+ */
+private val SORT_SHEET_OPTIONS = listOf(
+    SortSheetOption("default", R.string.library_sort_default, null),
+    SortSheetOption("album", R.string.library_sort_album, TrackSort.ALBUM),
+    SortSheetOption("album_track", R.string.library_sort_album_track, TrackSort.ALBUM),
+    SortSheetOption("title", R.string.library_sort_title_option, TrackSort.TITLE),
+    SortSheetOption(
+        "date_added",
+        R.string.library_sort_date_added_option,
+        TrackSort.DATE_ADDED,
+    ),
+    SortSheetOption("play_date", R.string.library_sort_play_date, TrackSort.LAST_PLAYED),
+    SortSheetOption(
+        "play_count",
+        R.string.library_sort_play_count_option,
+        TrackSort.PLAY_COUNT,
+    ),
+    SortSheetOption("file_name", R.string.sort_file_name, TrackSort.FILE_NAME),
+    SortSheetOption(
+        "date_modified",
+        R.string.sort_date_modified,
+        TrackSort.DATE_MODIFIED,
+    ),
+    SortSheetOption(
+        "folder_displayed",
+        R.string.library_sort_folder_displayed,
+        TrackSort.FOLDER,
+    ),
+    SortSheetOption("year_album", R.string.library_sort_year_album, TrackSort.YEAR),
+    SortSheetOption(
+        "year_album_track",
+        R.string.library_sort_year_album_track,
+        TrackSort.YEAR,
+    ),
+    SortSheetOption(
+        "artist_year_album",
+        R.string.library_sort_artist_year_album,
+        TrackSort.ALBUM_ARTIST,
+    ),
+    SortSheetOption(
+        "artist_year_album_track",
+        R.string.library_sort_artist_year_album_track,
+        TrackSort.ALBUM_ARTIST,
+    ),
+)
+
+@Composable
+private fun SortSheet(
+    currentSort: TrackSort,
+    ascending: Boolean,
+    defaultSort: TrackSort,
+    lastChoiceId: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String, TrackSort, Boolean) -> Unit,
+    onOpenAdvanced: () -> Unit,
+) {
+    fun resolved(option: SortSheetOption): TrackSort = option.sort ?: defaultSort
+    var draftId by remember {
+        mutableStateOf(
+            SORT_SHEET_OPTIONS.firstOrNull {
+                it.id == lastChoiceId && resolved(it) == currentSort
+            }?.id ?: SORT_SHEET_OPTIONS.firstOrNull {
+                resolved(it) == currentSort
+            }?.id ?: "default",
+        )
+    }
+    var reverse by remember { mutableStateOf(!ascending) }
+    LibrarySheet(
+        title = stringResource(R.string.library_sort_by),
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            Modifier.heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            SORT_SHEET_OPTIONS.forEach { option ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { draftId = option.id }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(option.labelRes),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RadioButton(
+                        selected = draftId == option.id,
+                        onClick = { draftId = option.id },
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { reverse = !reverse }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.library_sort_reverse),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Checkbox(checked = reverse, onCheckedChange = { reverse = it })
+            }
+            // The full sort/filter capabilities stay reachable from here.
+            TextButton(onClick = onOpenAdvanced) {
+                Text(stringResource(R.string.library_sort_filter))
+            }
+        }
+        SheetButtons(
+            confirmText = stringResource(R.string.library_confirm),
+            onConfirm = {
+                val option = SORT_SHEET_OPTIONS.first { it.id == draftId }
+                onConfirm(option.id, resolved(option), !reverse)
+            },
+            onCancel = onDismiss,
+        )
+    }
+}
+
+/** AIMP "My music" statistics sheet, wired to real track data. */
+@Composable
+private fun MyMusicStatsSheet(tracks: List<Track>, onDismiss: () -> Unit) {
+    val stats = remember(tracks) { LibraryStatistics.of(tracks) }
+    val lastPlayedMs = remember(tracks) {
+        tracks.maxOfOrNull { it.lastPlayedAtMs } ?: 0L
+    }
+    val addedSec = remember(tracks) {
+        tracks.map { it.dateAddedSec }.filter { it > 0 }.minOrNull() ?: 0L
+    }
+    LibrarySheet(
+        title = stringResource(R.string.library_my_music),
+        onDismiss = onDismiss,
+    ) {
+        StatSheetRow(
+            R.string.library_stats_tracks,
+            stats.trackCount.toString(),
+        )
+        StatSheetRow(R.string.library_stats_plays, stats.totalPlays.toString())
+        StatSheetRow(
+            R.string.library_stats_listened,
+            "~" + formatDuration(stats.totalListenedMs),
+        )
+        if (lastPlayedMs > 0) {
+            StatSheetRow(
+                R.string.library_stats_last_played,
+                formatDateTime(lastPlayedMs),
+            )
+        }
+        if (addedSec > 0) {
+            StatSheetRow(
+                R.string.library_stats_added,
+                formatDateTime(addedSec * 1000),
+            )
+        }
+        // No "modified" row: Track stores no file mtime to report.
+        SheetButtons(
+            confirmText = stringResource(R.string.library_close),
+            onConfirm = onDismiss,
+            onCancel = onDismiss,
+        )
+    }
+}
+
+@Composable
+private fun StatSheetRow(labelRes: Int, value: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(labelRes) + ":",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontFamily = FontFamily.Monospace,
+            ),
+        )
+    }
+}
+
+internal fun formatDateTime(ms: Long): String =
+    SimpleDateFormat("yyyy.MM.dd HH:mm:ss", Locale.getDefault())
+        .format(Date(ms))
+
+/**
+ * AIMP "Refresh content": the rescan is one full MediaStore scan with a
+ * diff upsert, so finding new files and reloading tags are the same real
+ * operation; reloading artwork additionally clears the Coil cache first.
+ */
+@Composable
+private fun RefreshSheet(
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onExecute: (reloadArtwork: Boolean) -> Unit,
+) {
+    var findNew by remember { mutableStateOf(true) }
+    var reloadTags by remember { mutableStateOf(true) }
+    var reloadArtwork by remember { mutableStateOf(true) }
+    LibrarySheet(
+        title = stringResource(R.string.library_refresh_content),
+        onDismiss = onDismiss,
+    ) {
+        RefreshToggleRow(
+            labelRes = R.string.library_refresh_find_new,
+            checked = findNew,
+            onCheckedChange = { findNew = it },
+        )
+        RefreshToggleRow(
+            labelRes = R.string.library_refresh_reload_tags,
+            checked = reloadTags,
+            onCheckedChange = { reloadTags = it },
+        )
+        RefreshToggleRow(
+            labelRes = R.string.library_refresh_reload_artwork,
+            checked = reloadArtwork,
+            onCheckedChange = { reloadArtwork = it },
+        )
+        Text(
+            text = stringResource(R.string.library_refresh_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        SheetButtons(
+            confirmText = stringResource(R.string.library_run),
+            confirmEnabled = enabled && (findNew || reloadTags || reloadArtwork),
+            onConfirm = { onExecute(reloadArtwork) },
+            onCancel = onDismiss,
+        )
+    }
+}
+
+@Composable
+private fun RefreshToggleRow(
+    labelRes: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** AIMP "View settings": rows / card view + grouping checkbox. */
+@Composable
+private fun ViewSheet(
+    layout: LibraryLayout,
+    groupingEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (LibraryLayout, Boolean) -> Unit,
+) {
+    var draftLayout by remember {
+        mutableStateOf(
+            if (layout == LibraryLayout.ROWS) {
+                LibraryLayout.ROWS
+            } else {
+                LibraryLayout.CARDS
+            },
+        )
+    }
+    var draftGrouping by remember { mutableStateOf(groupingEnabled) }
+    LibrarySheet(
+        title = stringResource(R.string.library_view_settings),
+        onDismiss = onDismiss,
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { draftLayout = LibraryLayout.ROWS }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.library_view_rows),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            RadioButton(
+                selected = draftLayout == LibraryLayout.ROWS,
+                onClick = { draftLayout = LibraryLayout.ROWS },
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { draftLayout = LibraryLayout.CARDS }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.library_view_cards),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            RadioButton(
+                selected = draftLayout == LibraryLayout.CARDS,
+                onClick = { draftLayout = LibraryLayout.CARDS },
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { draftGrouping = !draftGrouping }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.library_view_grouping),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Checkbox(
+                checked = draftGrouping,
+                onCheckedChange = { draftGrouping = it },
+            )
+        }
+        SheetButtons(
+            confirmText = stringResource(R.string.library_confirm),
+            onConfirm = { onConfirm(draftLayout, draftGrouping) },
+            onCancel = onDismiss,
+        )
+    }
 }
 
 /**
@@ -1397,13 +2488,14 @@ private fun SortFilterDialog(
                     label = { Text(stringResource(R.string.sort_descending)) },
                 )
             }
-            TrackSort.entries.forEach { sort ->
-                NavoraChoiceRow(
-                    label = stringResource(trackSortLabelRes(sort)),
-                    selected = sort == draftSort,
-                    onClick = { draftSort = sort },
-                )
-            }
+            TrackSort.entries.filter { it != TrackSort.DATE_ADDED_TO_PLAYLIST }
+                .forEach { sort ->
+                    NavoraChoiceRow(
+                        label = stringResource(trackSortLabelRes(sort)),
+                        selected = sort == draftSort,
+                        onClick = { draftSort = sort },
+                    )
+                }
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
             Text(
                 text = stringResource(R.string.library_filter),
@@ -1662,8 +2754,15 @@ private fun TrackList(
     /** Songs/Favorites header: play-all / shuffle / enqueue (group detail
      *  already has its own header row, so it turns this off). */
     showHeaderActions: Boolean = true,
+    /** Shell "select" action counter; a bump enters multi-select. */
+    selectRequest: Int = 0,
     sectionLabel: ((Track) -> String)? = null,
     onGoTo: (GoToTarget) -> Unit = {},
+    /** Selection-header home: exit selection, library root (host). */
+    onHome: () -> Unit = {},
+    /** Shell bridge; null = this list renders its own header/bar. */
+    selectionToolbar: SelectionToolbarState? = null,
+    onSelectionActiveChanged: (Boolean) -> Unit = {},
 ) {
     fun playAt(index: Int) {
         val track = tracks.getOrNull(index) ?: return
@@ -1682,8 +2781,147 @@ private fun TrackList(
         modeName = value.name
     }
     val selection = remember { TrackSelection() }
+    // Only a bump after this list first composed counts: a stale counter
+    // must not drop a freshly opened list straight into selection.
+    val initialSelectRequest = remember { selectRequest }
+    LaunchedEffect(selectRequest) {
+        if (selectRequest > initialSelectRequest) {
+            setMode(TrackListMode.SELECTION)
+        }
+    }
+    val selecting = mode == TrackListMode.SELECTION
+    fun exitSelection() {
+        selection.clear()
+        setMode(TrackListMode.NORMAL)
+    }
+    // Live summary over the selected occurrences (duplicates kept).
+    val selectedTracks = if (selecting) {
+        selection.selectedTracks(tracks)
+    } else {
+        emptyList()
+    }
+    val selectedDurationMs = selectedTracks.sumOf { it.durationMs }
+    val selectedSizeBytes = selectedTracks.sumOf { it.sizeBytes }
+    /**
+     * Batch actions for the selection overflow, all through the
+     * existing single-track callbacks with the whole selection.
+     * One-shot sends (queue/playlist/share/copy/move/bookmark/delete)
+     * exit selection like the old bar did; favorite/rating stay in
+     * selection so the header summary remains visible while applying.
+     * Play/file-info/ringtone/go-to are single-track only: absent.
+     */
+    fun batchActions(): TrackMenuActions {
+        val selected = selection.selectedTracks(tracks)
+        return TrackMenuActions(
+            addBookmark = trackActions?.let { actions ->
+                { actions.onAddBookmark(selected); exitSelection() }
+            },
+            addToQueue = {
+                controller.addAllToQueue(selected); exitSelection()
+            },
+            insertAfterPlaying = {
+                controller.playNextAll(selected); exitSelection()
+            },
+            queueManager = trackActions?.let { actions ->
+                { exitSelection(); actions.onOpenQueue() }
+            },
+            addToQueueBeginning = {
+                controller.addToQueueBeginning(selected); exitSelection()
+            },
+            removeFromQueue = {
+                val ids = selected.map { it.id }.toSet()
+                val queue = controller.state.value.queue
+                queue.indices.reversed()
+                    .filter { queue[it].id in ids }
+                    .forEach { controller.removeFromQueue(it) }
+                exitSelection()
+            },
+            share = trackActions?.let { actions ->
+                { actions.onShare(selected); exitSelection() }
+            },
+            copyTo = trackActions?.let { actions ->
+                { actions.onCopyTo(selected); exitSelection() }
+            },
+            moveTo = trackActions?.let { actions ->
+                { actions.onMoveTo(selected); exitSelection() }
+            },
+            sendToPlaylists = {
+                onAddToPlaylist(selected); exitSelection()
+            },
+            removeFromDevice = trackActions?.let { actions ->
+                { actions.onRemoveFromDevice(selected); exitSelection() }
+            },
+            toggleFavorite = {
+                // Favorite the whole batch, or unfavorite it when it
+                // already is all-favorite; only tracks that change
+                // are toggled (mixed batches never invert).
+                val target = selected.any { !it.isFavorite }
+                selected.filter { it.isFavorite != target }
+                    .forEach { viewModel.toggleFavorite(it) }
+            },
+            isFavorite = selected.isNotEmpty() && selected.all { it.isFavorite },
+            rating = selected.map { it.rating }.distinct()
+                .singleOrNull() ?: 0,
+            onSetRating = { stars ->
+                selected.forEach { track ->
+                    viewModel.setRating(track, stars)
+                    controller.onTrackRated(track.id, stars)
+                }
+            },
+        )
+    }
+    // Publish to the shell bridge (header + bottom toolbar swap) and
+    // report the mode up so page headers hide. Back exits selection
+    // first via ProfessionalTrackList's BackHandler.
+    LaunchedEffect(selecting) { onSelectionActiveChanged(selecting) }
+    SideEffect {
+        if (selectionToolbar != null) {
+            if (selecting) {
+                selectionToolbar.publish(
+                    count = selection.count,
+                    totalCount = tracks.size,
+                    durationMs = selectedDurationMs,
+                    sizeBytes = selectedSizeBytes,
+                    onExit = { exitSelection() },
+                    onHome = { exitSelection(); onHome() },
+                    onSelectAll = {
+                        selection.selectAll(tracks.map { it.id })
+                    },
+                    onInvert = { selection.invert(tracks.map { it.id }) },
+                    onAddToQueue = {
+                        controller.addAllToQueue(
+                            selection.selectedTracks(tracks),
+                        )
+                        exitSelection()
+                    },
+                    onSendToPlaylists = {
+                        onAddToPlaylist(selection.selectedTracks(tracks))
+                        exitSelection()
+                    },
+                    batchActionsProvider = { batchActions() },
+                )
+            } else {
+                selectionToolbar.clear()
+            }
+        }
+    }
+    DisposableEffect(selectionToolbar) {
+        onDispose {
+            selectionToolbar?.clear()
+            onSelectionActiveChanged(false)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
+            if (selecting && selectionToolbar == null) {
+                SelectionHeader(
+                    count = selection.count,
+                    durationMs = selectedDurationMs,
+                    sizeBytes = selectedSizeBytes,
+                    onExit = { exitSelection() },
+                    onHome = { exitSelection(); onHome() },
+                )
+            }
             if (mode == TrackListMode.NORMAL) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -1831,32 +3069,22 @@ private fun TrackList(
                 modifier = Modifier.weight(1f),
             )
         }
-        if (mode == TrackListMode.SELECTION) {
+        if (selecting && selectionToolbar == null) {
             SelectionActionBar(
                 count = selection.count,
-                onClose = {
-                    selection.clear()
-                    setMode(TrackListMode.NORMAL)
-                },
+                totalCount = tracks.size,
+                onClose = { exitSelection() },
                 onSelectAll = { selection.selectAll(tracks.map { it.id }) },
                 onInvert = { selection.invert(tracks.map { it.id }) },
                 onAddToQueue = {
                     controller.addAllToQueue(selection.selectedTracks(tracks))
-                    selection.clear()
-                    setMode(TrackListMode.NORMAL)
+                    exitSelection()
                 },
                 onSendToPlaylists = {
                     onAddToPlaylist(selection.selectedTracks(tracks))
-                    selection.clear()
-                    setMode(TrackListMode.NORMAL)
+                    exitSelection()
                 },
-                onDelete = trackActions?.let { actions ->
-                    {
-                        actions.onRemoveFromDevice(selection.selectedTracks(tracks))
-                        selection.clear()
-                        setMode(TrackListMode.NORMAL)
-                    }
-                },
+                batchActions = batchActions(),
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

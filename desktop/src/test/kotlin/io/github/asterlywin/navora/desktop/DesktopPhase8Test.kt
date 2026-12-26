@@ -163,7 +163,8 @@ class DesktopPhase8Test {
         store.exportPlaylist(xspf, playlist)
         assertEquals(1, store.readPlaylistFile(xspf, library).tracks.size)
 
-        // Hostile entries: remote URL and non-audio path are dropped.
+        // Hostile entries: non-audio path is dropped; the remote URL is
+        // kept as a radio track (streamed on play, never fetched here).
         val hostile = File(tmp.root, "hostile.m3u8").apply {
             writeText(
                 "#EXTM3U\nhttps://example.com/evil.mp3\n" +
@@ -171,7 +172,11 @@ class DesktopPhase8Test {
             )
         }
         val cleaned = store.readPlaylistFile(hostile, library)
-        assertEquals(1, cleaned.tracks.size)
+        assertEquals(2, cleaned.tracks.size)
+        assertEquals(
+            io.github.asterlywin.navora.core.model.TrackSource.RADIO,
+            cleaned.tracks[0].source,
+        )
     }
 
     @Test

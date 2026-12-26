@@ -3,7 +3,9 @@ package io.github.asterlywin.navora.core.database
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.github.asterlywin.navora.core.model.FolderExclusions
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackSource
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -175,4 +177,57 @@ class LibraryRepositoryTest {
         assertEquals(1, repository.search("love !!!").first().size)
     }
 
+    @Test
+    fun `folders include saf keys distinct from mediastore paths`() =
+        runBlocking {
+            val root =
+                "content://com.android.externalstorage.documents/tree/primary%3AMusic"
+            repository.applyScan(listOf(track(1, "MS").copy(folderPath = "Music")))
+            repository.applySafScan(
+                root,
+                listOf(
+                    track(2, "SAF").copy(
+                        source = TrackSource.SAF,
+                        folderPath = "Music",
+                        sourceRoot = root,
+                    ),
+                ),
+            )
+            val folders = repository.observeFolders().first()
+            assertTrue("Music" in folders)
+            assertTrue(FolderExclusions.safKey(root, "Music") in folders)
+            assertEquals(2, folders.size)
+        }
+
+    @Test
+    fun `excluded folders hide from auto snapshot not manual playlist`() =
+        runBlocking {
+            repository.applyScan(
+                listOf(
+                    track(1, "Keep").copy(folderPath = "Music"),
+                    track(2, "Hidden").copy(folderPath = "Music/Trash"),
+                ),
+            )
+            val playlistId = repository.createPlaylist("Mine")
+            repository.setPlaylistTracks(playlistId, listOf(1, 2))
+            repository.excludedFoldersProvider = { setOf("Music/Trash") }
+
+            val (autoTracks, autoPlaylists, autoContents) =
+                repository.libraryWithPlaylistsOnce()
+            assertEquals(listOf(1L), autoTracks.map { it.id })
+            assertEquals(
+                listOf(1L),
+                autoContents[playlistId]?.map { it.id },
+            )
+            assertEquals(
+                1,
+                autoPlaylists.single { it.id == playlistId }.trackCount,
+            )
+
+            // The manual playlist itself keeps both members (explicit adds),
+            // with membership stamps for date-added-to-list sorting.
+            val manual = repository.playlistTracksOnce(playlistId)
+            assertEquals(listOf(1L, 2L), manual.map { it.id })
+            assertTrue(manual.all { it.playlistAddedAtMs > 0 })
+        }
 }

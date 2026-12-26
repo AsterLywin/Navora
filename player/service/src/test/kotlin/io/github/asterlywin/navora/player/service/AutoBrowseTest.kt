@@ -142,4 +142,78 @@ class AutoBrowseTest {
             ).isEmpty(),
         )
     }
+
+    // -- Visibility gates (audit item 6) --------------------------------
+
+    private val allHidden = AutoBrowse.Visibility(
+        showLibrary = false, showFavorites = false, showFolders = false,
+    )
+    private val favoritesOnly = AutoBrowse.Visibility(
+        showLibrary = false, showFavorites = true, showFolders = false,
+    )
+
+    @Test
+    fun `search respects visibility instead of bypassing it`() {
+        assertTrue(AutoBrowse.search("دارمت", tracks, allHidden).isEmpty())
+        // Track 1 is the favorite; track 3 is not.
+        assertEquals(
+            listOf("track:1"),
+            AutoBrowse.search("دارمت", tracks, favoritesOnly).map { it.mediaId },
+        )
+        assertTrue(AutoBrowse.search("دیگر", tracks, favoritesOnly).isEmpty())
+    }
+
+    @Test
+    fun `stale track id does not resolve or expand when hidden`() {
+        assertNull(
+            AutoBrowse.item("track:1", tracks, playlists, playlistTracks, titles, allHidden),
+        )
+        assertNull(
+            AutoBrowse.expandForPlayback(
+                "track:1", tracks, playlists, playlistTracks, titles, allHidden,
+            ),
+        )
+        // Favorites-only: the favorite expands, the non-favorite does not.
+        assertTrue(
+            AutoBrowse.item(
+                "track:1", tracks, playlists, playlistTracks, titles, favoritesOnly,
+            ) != null,
+        )
+        assertNull(
+            AutoBrowse.expandForPlayback(
+                "track:3", tracks, playlists, playlistTracks, titles, favoritesOnly,
+            ),
+        )
+    }
+
+    @Test
+    fun `folders visibility reaches tracks that live in a folder`() {
+        val inFolder = tracks[2].copy(folderPath = "Music/Rock")
+        val foldersOnly = AutoBrowse.Visibility(
+            showLibrary = false, showFavorites = false, showFolders = true,
+        )
+        assertTrue(foldersOnly.canSee(inFolder))
+        // No folder path: not reachable through folders alone.
+        assertTrue(!foldersOnly.canSee(tracks[2]))
+        assertEquals(
+            listOf("track:3"),
+            AutoBrowse.search("دیگر", listOf(inFolder), foldersOnly).map { it.mediaId },
+        )
+    }
+
+    @Test
+    fun `resumption is gated when every category is hidden`() {
+        assertTrue(!AutoBrowse.canResume(allHidden))
+        assertTrue(AutoBrowse.canResume(favoritesOnly))
+        assertTrue(AutoBrowse.canResume(AutoBrowse.Visibility()))
+    }
+
+    @Test
+    fun `browse ids are recognised for the drop-hidden rule`() {
+        assertTrue(AutoBrowse.isBrowseId("track:1"))
+        assertTrue(AutoBrowse.isBrowseId("album:x|y"))
+        assertTrue(AutoBrowse.isBrowseId(AutoBrowse.SONGS_ID))
+        assertTrue(!AutoBrowse.isBrowseId("42"))
+        assertTrue(!AutoBrowse.isBrowseId("content://media/42"))
+    }
 }

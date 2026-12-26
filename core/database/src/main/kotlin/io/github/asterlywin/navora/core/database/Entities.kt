@@ -48,6 +48,10 @@ data class TrackEntity(
     val cueEndMs: Long = 0L,
     val sourceRoot: String = "",
     val lyricsUri: String? = null,
+    /** v6: real file name (DISPLAY_NAME/document name); "" until rescanned. */
+    val fileName: String = "",
+    /** v6: file last-modified ms; 0 = unknown. */
+    val dateModifiedMs: Long = 0L,
 ) {
     fun toTrack(): Track = Track(
         id = id,
@@ -80,6 +84,8 @@ data class TrackEntity(
         cueEndMs = cueEndMs.coerceAtLeast(0L),
         sourceRoot = sourceRoot,
         lyricsUri = lyricsUri,
+        fileName = fileName,
+        dateModifiedMs = dateModifiedMs.coerceAtLeast(0L),
     )
 
     companion object {
@@ -114,6 +120,8 @@ data class TrackEntity(
             cueEndMs = track.cueEndMs.coerceAtLeast(0L),
             sourceRoot = track.sourceRoot,
             lyricsUri = track.lyricsUri,
+            fileName = track.fileName,
+            dateModifiedMs = track.dateModifiedMs.coerceAtLeast(0L),
         )
     }
 }
@@ -148,6 +156,8 @@ data class PlaylistEntity(
     val resumeTrackId: Long? = null,
     val resumePositionMs: Long = 0L,
     val resumeIndex: Int = -1,
+    /** Per-playlist shuffle (v7): playing this playlist shuffles it. */
+    val shuffle: Boolean = false,
 )
 
 @Entity(
@@ -161,6 +171,12 @@ data class PlaylistTrackEntity(
     val playlistId: Long,
     val position: Int,
     val trackId: Long,
+    /**
+     * v6: when this membership was added (ms). 0 = added before v6 (or by
+     * a restore that did not carry it); date-added-to-list sort puts
+     * those last instead of inventing a time.
+     */
+    val addedAtMs: Long = 0L,
 )
 
 /** One row per queued track, in play order. [originalPosition] keeps the pre-shuffle order. */

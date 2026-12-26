@@ -17,10 +17,14 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession as Media3Session
 import androidx.media3.session.SessionCommand
 import com.google.common.collect.ImmutableList
+import io.github.asterlywin.navora.core.settingsschema.AppearanceLogic
+import io.github.asterlywin.navora.core.settingsschema.NotificationButton
 import io.github.asterlywin.navora.player.api.ControlCommand
+import io.github.asterlywin.navora.player.api.RepeatMode
 
 /**
  * Navora's media notification: Media3's default provider (cover, chronometer,
@@ -29,9 +33,14 @@ import io.github.asterlywin.navora.player.api.ControlCommand
  * - Same notification ID and channel as the service's own foreground
  *   notification, so Media3 replaces that one in place instead of stacking
  *   a second notification next to it.
- * - Favorite (state-aware heart) and stop ride the existing custom session
- *   commands ([PlaybackService.COMMAND_PREFIX] + [ControlCommand] name),
- *   which `onCustomCommand` already runs.
+ * - The extra actions are the user's notification-button set
+ *   (settings, batch E): favorite (state-aware heart), stop, shuffle
+ *   and repeat ride the existing custom session commands
+ *   ([PlaybackService.COMMAND_PREFIX] + [ControlCommand] name), which
+ *   `onCustomCommand` already runs. The set reaches the service
+ *   through [PersistedSettings], so a cold start honours it too.
+ * - The notification color is the theme accent mirrored into the
+ *   `navora_widget` prefs by Theme.kt (`theme_accent_argb`).
  * - Content text is "artist — album", not the default artist-only line.
  */
 internal class NavoraMediaNotificationProvider(
@@ -39,6 +48,12 @@ internal class NavoraMediaNotificationProvider(
     notificationId: Int,
     channelId: String,
     private val isCurrentFavorite: () -> Boolean,
+    private val notificationButtons: () -> Set<NotificationButton> = {
+        PersistedSettings.settings.value?.notificationButtons
+            ?: AppearanceLogic.DEFAULT_NOTIFICATION_BUTTONS
+    },
+    private val isShuffleOn: () -> Boolean = { false },
+    private val repeatMode: () -> RepeatMode = { RepeatMode.OFF },
 ) : DefaultMediaNotificationProvider(
     context,
     { notificationId },
@@ -75,7 +90,33 @@ internal class NavoraMediaNotificationProvider(
                     },
                 ),
                 stopLabel = appContext.getString(R.string.notification_stop),
+                buttons = notificationButtons(),
+                shuffleOn = isShuffleOn(),
+                repeat = repeatMode(),
+                shuffleLabel = appContext.getString(
+                    R.string.notification_shuffle,
+                ),
+                repeatLabel = appContext.getString(
+                    R.string.notification_repeat,
+                ),
             ),
+        )
+    }
+
+    // createNotification is final in the default provider; this is
+    // the builder hook it calls while assembling the notification.
+    override fun addNotificationActions(
+        session: Media3Session,
+        mediaButtons: ImmutableList<CommandButton>,
+        builder: NotificationCompat.Builder,
+        actionFactory: MediaNotification.ActionFactory,
+    ): IntArray {
+        // Theme accent (mirrored by Theme.kt); 0 = never mirrored,
+        // leave the system default color then.
+        val accent = mirroredAccentArgb(appContext)
+        if (accent != 0) builder.setColor(accent)
+        return super.addNotificationActions(
+            session, mediaButtons, builder, actionFactory,
         )
     }
 
@@ -93,45 +134,101 @@ internal class NavoraMediaNotificationProvider(
 }
 
 /**
- * Favorite + the default prev/play/next + stop. The default buttons keep
- * their BACK/CENTRAL/FORWARD slots, which is what Media3 uses to pick the
- * compact-view actions, so compact stays prev/play/next; favorite/stop sit
- * in the secondary slots and only show in the expanded notification.
+ * The selected extra buttons around the default prev/play/next.
+ * Favorite/shuffle sit before the transport, stop/repeat after it,
+ * each group in [AppearanceLogic.orderedNotificationButtons] order —
+ * so the default set (favorite + stop) keeps its old positions. The
+ * default buttons keep their BACK/CENTRAL/FORWARD slots, which is
+ * what Media3 uses to pick the compact-view actions, so compact
+ * stays prev/play/next; extras sit in the secondary slots and only
+ * show in the expanded notification.
  */
 internal fun navoraMediaButtons(
     base: List<CommandButton>,
     favorite: Boolean,
     favoriteLabel: String,
     stopLabel: String,
+    buttons: Set<NotificationButton> =
+        AppearanceLogic.DEFAULT_NOTIFICATION_BUTTONS,
+    shuffleOn: Boolean = false,
+    repeat: RepeatMode = RepeatMode.OFF,
+    shuffleLabel: String = "",
+    repeatLabel: String = "",
 ): List<CommandButton> {
-    val favoriteButton = CommandButton.Builder(
-        if (favorite) {
-            CommandButton.ICON_HEART_FILLED
-        } else {
-            CommandButton.ICON_HEART_UNFILLED
-        },
-    )
-        .setSessionCommand(
-            SessionCommand(
-                PlaybackService.COMMAND_PREFIX + ControlCommand.TOGGLE_FAVORITE.name,
-                Bundle.EMPTY,
-            ),
-        )
-        .setDisplayName(favoriteLabel)
-        .setSlots(CommandButton.SLOT_BACK_SECONDARY)
-        .build()
-    val stopButton = CommandButton.Builder(CommandButton.ICON_STOP)
-        .setSessionCommand(
-            SessionCommand(
-                PlaybackService.COMMAND_PREFIX + ControlCommand.STOP.name,
-                Bundle.EMPTY,
-            ),
-        )
-        .setDisplayName(stopLabel)
-        .setSlots(CommandButton.SLOT_FORWARD_SECONDARY)
-        .build()
-    return listOf(favoriteButton) + base + stopButton
+    fun extra(button: NotificationButton): CommandButton {
+        val (icon, command, label, slot) = when (button) {
+            NotificationButton.FAVORITE -> ExtraSpec(
+                if (favorite) {
+                    CommandButton.ICON_HEART_FILLED
+                } else {
+                    CommandButton.ICON_HEART_UNFILLED
+                },
+                ControlCommand.TOGGLE_FAVORITE,
+                favoriteLabel,
+                CommandButton.SLOT_BACK_SECONDARY,
+            )
+            NotificationButton.SHUFFLE -> ExtraSpec(
+                if (shuffleOn) {
+                    CommandButton.ICON_SHUFFLE_ON
+                } else {
+                    CommandButton.ICON_SHUFFLE_OFF
+                },
+                ControlCommand.TOGGLE_SHUFFLE,
+                shuffleLabel,
+                CommandButton.SLOT_BACK_SECONDARY,
+            )
+            NotificationButton.STOP -> ExtraSpec(
+                CommandButton.ICON_STOP,
+                ControlCommand.STOP,
+                stopLabel,
+                CommandButton.SLOT_FORWARD_SECONDARY,
+            )
+            NotificationButton.REPEAT -> ExtraSpec(
+                when (repeat) {
+                    RepeatMode.OFF -> CommandButton.ICON_REPEAT_OFF
+                    RepeatMode.ALL -> CommandButton.ICON_REPEAT_ALL
+                    RepeatMode.ONE -> CommandButton.ICON_REPEAT_ONE
+                },
+                ControlCommand.CYCLE_REPEAT,
+                repeatLabel,
+                CommandButton.SLOT_FORWARD_SECONDARY,
+            )
+        }
+        return CommandButton.Builder(icon)
+            .setSessionCommand(
+                SessionCommand(
+                    PlaybackService.COMMAND_PREFIX + command.name,
+                    Bundle.EMPTY,
+                ),
+            )
+            .setDisplayName(label)
+            .setSlots(slot)
+            .build()
+    }
+    val ordered = AppearanceLogic.orderedNotificationButtons(buttons)
+    val before = ordered.filter {
+        it == NotificationButton.FAVORITE || it == NotificationButton.SHUFFLE
+    }.map(::extra)
+    val after = ordered.filter {
+        it == NotificationButton.STOP || it == NotificationButton.REPEAT
+    }.map(::extra)
+    return before + base + after
 }
+
+private data class ExtraSpec(
+    val icon: Int,
+    val command: ControlCommand,
+    val label: String,
+    val slot: Int,
+)
+
+/**
+ * Theme accent mirrored by Theme.kt into the widget prefs (the same
+ * value Surfaces.kt paints the widget from); 0 when never mirrored.
+ */
+internal fun mirroredAccentArgb(context: Context): Int =
+    context.getSharedPreferences("navora_widget", Context.MODE_PRIVATE)
+        .getInt("theme_accent_argb", 0)
 
 /** Notification title: the track title, or the app name when untitled. */
 internal fun notificationContentTitle(title: String?, appName: String): String =
@@ -179,6 +276,10 @@ internal fun buildOwnMediaNotification(
         .apply { largeIcon?.let { setLargeIcon(it) } }
         .setContentIntent(contentIntent)
         .setDeleteIntent(deleteIntent)
+        .apply {
+            val accent = mirroredAccentArgb(context)
+            if (accent != 0) setColor(accent)
+        }
         .setOnlyAlertOnce(true)
         .setShowWhen(false)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

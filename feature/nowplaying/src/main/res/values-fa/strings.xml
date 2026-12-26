@@ -50,6 +50,9 @@
   <string name="nowplaying_queue_position">%1$d / %2$d</string>
   <string name="nowplaying_speed">سرعت پخش</string>
   <string name="nowplaying_seek">جابه‌جایی در آهنگ</string>
+  <string name="nowplaying_waveform_zoom_in">بزرگ‌نمایی موج‌نما</string>
+  <string name="nowplaying_waveform_zoom_out">کوچک‌نمایی موج‌نما</string>
+  <string name="nowplaying_waveform_zoom_reset">بازنشانی بزرگ‌نمایی موج‌نما</string>
     <string name="queue_manager_title">مدیر صف</string>
     <string name="queue_suspended_warning">[!] صف تعلیق شده است</string>
     <string name="queue_suspend">تعلیق صف</string>

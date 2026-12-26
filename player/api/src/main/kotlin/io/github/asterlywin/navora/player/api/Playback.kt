@@ -4,6 +4,9 @@ import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.dspmath.LevelReading
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.settingsschema.ButtonAction
+import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
+import io.github.asterlywin.navora.core.settingsschema.StartAction
+import io.github.asterlywin.navora.core.settingsschema.effectiveStartAction
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -154,6 +157,8 @@ interface PlaybackController {
     fun previousAlbum() {}
     /** Toggle favorite on the current track. */
     fun toggleFavoriteCurrent() {}
+    /** Bookmark the current track at the current position. */
+    fun addBookmarkCurrent() {}
     /** Stop playback and clear the queue (the "exit" command). */
     fun stopAndClear() {}
     /**
@@ -161,6 +166,13 @@ interface PlaybackController {
      * now-playing/queue surfaces show it without rebuilding the queue.
      */
     fun onTrackRated(trackId: Long, rating: Int) {}
+
+    /**
+     * ReplayGain analysis finished for [trackId] and was persisted;
+     * refresh queued copies and apply the gain live when it is the
+     * current track, instead of waiting for the next queue load.
+     */
+    fun onAnalyzedReplayGain(trackId: Long, gainDb: Float, peak: Float) {}
 }
 
 /** Every extended command a remote surface (widget, Tile, Auto, headset,
@@ -169,6 +181,8 @@ enum class ControlCommand {
     PLAY, PAUSE, TOGGLE, NEXT, PREVIOUS, STOP, STOP_AND_CLEAR,
     SEEK_FORWARD, SEEK_BACKWARD, TOGGLE_SHUFFLE, CYCLE_REPEAT,
     NEXT_ALBUM, PREVIOUS_ALBUM, TOGGLE_FAVORITE,
+    /** Bookmark the current track at the current position (remote). */
+    ADD_BOOKMARK,
 }
 
 /**
@@ -218,6 +232,27 @@ data class ControlSettings(
     val headsetSinglePress: ButtonAction = ButtonAction.PLAY_PAUSE,
     val headsetDoublePress: ButtonAction = ButtonAction.NEXT,
     val headsetTriplePress: ButtonAction = ButtonAction.PREVIOUS,
+    // Cold-start batch: these used to reach the service only through
+    // the Activity (autoBookmark/smartShuffle) or not at all (shake).
+    // They ride the same mirror now, so a service started by the
+    // widget/headset/Android Auto behaves like one started by the UI.
+    /** Automatic resume bookmarks on/off (NavoraSettings.autoBookmark). */
+    val autoBookmarkEnabled: Boolean = true,
+    /** Anti-repeat shuffle preference (NavoraSettings.smartShuffle). */
+    val smartShuffle: Boolean = true,
+    /** Shake-for-next, service-level (NavoraSettings.shakeEnabled). */
+    val shakeEnabled: Boolean = false,
+    /** Shake sensitivity 1..10 (NavoraSettings.shakeSensitivity). */
+    val shakeSensitivity: Int = 5,
+    /** Effective cold-start action (see StartAction). */
+    val startAction: StartAction = StartAction.PAUSE,
+    /** Manual-skip crossfade on/off + its own length (audit item 12). */
+    val manualCrossfadeEnabled: Boolean = false,
+    val manualCrossfadeMs: Long = 3_000L,
+    /** Silence between tracks on natural advance, ms; 0 = gapless. */
+    val pauseBetweenTracksMs: Int = 0,
+    /** Previous-button restart threshold, seconds (see schema). */
+    val previousRestartThresholdSeconds: Int = 3,
 ) {
     fun sanitized(): ControlSettings = copy(
         playPauseFadeMs = playPauseFadeMs.coerceIn(0, PlayPauseFade.MAX_FADE_MS),
@@ -225,8 +260,62 @@ data class ControlSettings(
         autoBookmarkThresholdSeconds = autoBookmarkThresholdSeconds.coerceIn(0, 24 * 60 * 60),
         autoCloseIdleMinutes = autoCloseIdleMinutes.coerceIn(0, 24 * 60),
         sleepTimerMinutes = sleepTimerMinutes.coerceIn(0, 24 * 60),
+        shakeSensitivity = shakeSensitivity.coerceIn(1, 10),
+        manualCrossfadeMs = manualCrossfadeMs.coerceIn(0L, 12_000L),
+        pauseBetweenTracksMs = pauseBetweenTracksMs.coerceIn(0, 30_000),
+        previousRestartThresholdSeconds =
+            previousRestartThresholdSeconds.coerceIn(0, 30),
     )
 }
+
+/**
+ * The one settings -> service mirror. Both writers use it: the app's
+ * SettingsStore on every live change, and the service's own persisted
+ * load on a cold start (widget/headset/Auto before any Activity).
+ * Keeping a single mapping is what makes cold and warm behaviour
+ * identical by construction instead of by two lists staying in sync.
+ */
+fun NavoraSettings.toControlSettings(): ControlSettings = ControlSettings(
+    resumeOnHeadsetConnect = resumeOnHeadsetConnect,
+    pauseOnHeadsetDisconnect = pauseOnHeadsetDisconnect,
+    resumeOnBluetoothConnect = resumeOnBluetoothConnect,
+    pauseOnBluetoothDisconnect = pauseOnBluetoothDisconnect,
+    headsetDoublePressNext = headsetDoublePressNext,
+    seekStepSeconds = seekStepSeconds,
+    pauseOnMute = pauseOnMute,
+    playOnUnmute = playOnUnmute,
+    headsetTriplePressPrev = headsetTriplePressPrev,
+    jumpBackAfterLongPause = jumpBackAfterLongPause,
+    autoBookmarkThresholdSeconds = autoBookmarkThresholdSeconds,
+    autoCloseIdleMinutes = autoCloseIdleMinutes,
+    showLibraryInAuto = showLibraryInAuto,
+    showFavoritesInAuto = showFavoritesInAuto,
+    showFoldersInAuto = showFoldersInAuto,
+    resumeOnStart = resumeOnStart,
+    sleepTimerMinutes = sleepTimerMinutes,
+    playPauseFadeMs = playPauseFadeMs,
+    headsetSinglePress = headsetSinglePress,
+    headsetDoublePress = headsetDoublePress,
+    headsetTriplePress = headsetTriplePress,
+    autoBookmarkEnabled = autoBookmark,
+    smartShuffle = smartShuffle,
+    shakeEnabled = shakeEnabled,
+    shakeSensitivity = shakeSensitivity,
+    startAction = effectiveStartAction(resumeOnStart, startAction),
+    manualCrossfadeEnabled = manualCrossfadeEnabled,
+    manualCrossfadeMs = manualCrossfadeMs,
+    pauseBetweenTracksMs = pauseBetweenTracksMs,
+    previousRestartThresholdSeconds = previousRestartThresholdSeconds,
+).sanitized()
+
+/** The stream half of the same mirror (see [toControlSettings]). */
+fun NavoraSettings.toStreamSettings(): StreamSettings = StreamSettings(
+    bufferSeconds = streamBufferSeconds,
+    reconnect = streamReconnect,
+    reconnectAttempts = streamReconnectAttempts,
+    networkTimeoutSeconds = networkTimeoutSeconds,
+    userAgent = userAgent.headerValue(),
+).sanitized()
 
 object ControlBus {
     val settings = MutableStateFlow(ControlSettings())
@@ -241,6 +330,12 @@ object DspBus {
     val settings = MutableStateFlow(DspSettings())
     val level = MutableStateFlow(LevelReading())
     val output = MutableStateFlow(OutputReport())
+
+    /**
+     * The player's real audio session id (MusicFX panel target),
+     * published by the service; 0 = no player yet (global panel).
+     */
+    val audioSessionId = MutableStateFlow(0)
 }
 
 /** Why bit-perfect is or is not engaged right now. */

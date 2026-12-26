@@ -88,22 +88,32 @@ object LibraryScanner {
         canonicalPath: String = file.canonicalPath,
         folderPath: String? = null,
     ): Track {
-        val tags = if (Formats.extensionOf(file) == "mp3") Id3Tags.read(file) else Id3Tags.EMPTY
+        // Pure-Kotlin header tags for every listed format (MP3/FLAC/OGG/
+        // M4A/WAV/AIFF/AU) incl. duration + ReplayGain before first play.
+        val tags = TagReader.read(file)
         val fallbackTitle = file.nameWithoutExtension.ifBlank { file.name }
         return Track(
             id = stableId(canonicalPath),
             title = tags.title?.ifBlank { null } ?: fallbackTitle,
             artist = tags.artist ?: "",
             album = tags.album ?: (file.parentFile?.name ?: ""),
+            albumArtist = tags.albumArtist ?: tags.artist ?: "",
             genre = tags.genre,
             year = tags.year,
+            durationMs = tags.durationMs,
             trackNumber = tags.trackNumber,
+            discNumber = tags.discNumber,
             uri = canonicalPath,
             folderPath = folderPath ?: file.parentFile?.canonicalPath ?: "",
             dateAddedSec = runCatching { file.lastModified() / 1000 }.getOrDefault(0L),
             sizeBytes = runCatching { file.length() }.getOrDefault(0L),
             mimeType = Formats.extensionOf(file),
             source = TrackSource.EXTERNAL,
+            replayGainTrackDb = tags.replayGainTrackDb,
+            replayGainAlbumDb = tags.replayGainAlbumDb,
+            replayGainTrackPeak = tags.replayGainTrackPeak,
+            replayGainAlbumPeak = tags.replayGainAlbumPeak,
+            lyricsUri = TagReader.sidecarLyrics(file)?.canonicalPath,
         )
     }
 

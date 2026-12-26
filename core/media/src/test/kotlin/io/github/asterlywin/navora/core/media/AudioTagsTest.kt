@@ -189,7 +189,28 @@ class AudioTagsTest {
             fakeFlacAudio
     }
 
-    private fun oggPage(packet: ByteArray, granule: Long, sequence: Int): ByteArray {
+    private fun oggCrc(bytes: ByteArray): Long {
+        var crc = 0L
+        for (b in bytes) {
+            crc = crc xor ((b.toLong() and 0xFF) shl 24)
+            repeat(8) {
+                crc = if (crc and 0x8000_0000L != 0L) {
+                    ((crc shl 1) xor 0x04C1_1DB7L) and 0xFFFF_FFFFL
+                } else {
+                    (crc shl 1) and 0xFFFF_FFFFL
+                }
+            }
+        }
+        return crc
+    }
+
+    private fun oggPage(
+        packet: ByteArray,
+        granule: Long,
+        sequence: Int,
+        headerType: Int = if (sequence == 0) 0x02 else 0,
+        serial: Long = 42,
+    ): ByteArray {
         val segments = ArrayList<Int>()
         var remaining = packet.size
         while (remaining >= 255) {
@@ -200,15 +221,48 @@ class AudioTagsTest {
         val out = ByteArrayOutputStream()
         out.write("OggS".toByteArray(Charsets.US_ASCII))
         out.write(0)
-        out.write(0)
+        out.write(headerType)
         for (i in 0 until 8) out.write(((granule ushr (8 * i)) and 0xFF).toInt())
-        out.le32(42)
+        out.le32(serial)
         out.le32(sequence.toLong())
-        out.le32(0) // CRC (parser must not depend on it here)
+        out.le32(0) // CRC placeholder, patched below
         out.write(segments.size)
         segments.forEach { out.write(it) }
         out.write(packet)
-        return out.toByteArray()
+        val page = out.toByteArray()
+        val crc = oggCrc(page)
+        for (i in 0 until 4) {
+            page[22 + i] = ((crc ushr (8 * i)) and 0xFF).toByte()
+        }
+        return page
+    }
+
+    /** Validates page tiling, sequence and CRCs of a written Ogg file. */
+    private fun assertOggChainValid(bytes: ByteArray) {
+        var offset = 0
+        var sequence = 0
+        while (offset < bytes.size) {
+            assertEquals("OggS", String(bytes, offset, 4, Charsets.US_ASCII))
+            val segmentCount = bytes[offset + 26].toInt() and 0xFF
+            var dataSize = 0
+            for (i in 0 until segmentCount) {
+                dataSize += bytes[offset + 27 + i].toInt() and 0xFF
+            }
+            val pageSize = 27 + segmentCount + dataSize
+            val page = bytes.copyOfRange(offset, offset + pageSize)
+            val stored = (0 until 4).fold(0L) { acc, i ->
+                acc or ((page[22 + i].toLong() and 0xFF) shl (8 * i))
+            }
+            for (i in 0 until 4) page[22 + i] = 0
+            assertEquals("page $sequence CRC", stored, oggCrc(page))
+            val seq = (0 until 4).fold(0L) { acc, i ->
+                acc or ((bytes[offset + 18 + i].toLong() and 0xFF) shl (8 * i))
+            }
+            assertEquals(sequence.toLong(), seq)
+            offset += pageSize
+            sequence++
+        }
+        assertEquals(bytes.size, offset)
     }
 
     private fun vorbisCommentPacket(entries: List<String>): ByteArray {
@@ -243,7 +297,7 @@ class AudioTagsTest {
         )
         return oggPage(id.toByteArray(), 0, 0) +
             oggPage(comment, 0, 1) +
-            oggPage(ByteArray(0), 44100L * 60, 2)
+            oggPage(ByteArray(0), 44100L * 60, 2, headerType = 0x04)
     }
 
     private fun sampleOggOpus(): ByteArray {
@@ -269,7 +323,7 @@ class AudioTagsTest {
         }
         return oggPage(head.toByteArray(), 0, 0) +
             oggPage(tags.toByteArray(), 0, 1) +
-            oggPage(ByteArray(0), 48000L * 30 + 312, 2)
+            oggPage(ByteArray(0), 48000L * 30 + 312, 2, headerType = 0x04)
     }
 
     private fun mp4Box(type: ByteArray, content: ByteArray): ByteArray {
@@ -542,48 +596,193 @@ class AudioTagsTest {
     // ------------------------------------------------------------- Ogg / MP4
 
     @Test
-    fun `reads ogg vorbis and opus write unsupported`() {
-        val vorbis = AudioTagCodec.read(sampleOggVorbis())
-        assertEquals(AudioTagFormat.OGG_VORBIS, vorbis.format)
-        assertFalse(vorbis.editable)
-        assertEquals("آهنگ آگ", vorbis.title)
-        assertEquals(2022, vorbis.year)
-        assertEquals(7, vorbis.trackNumber)
-        assertEquals(60000L, vorbis.durationMs)
+    fun `ogg vorbis tag lyrics lyricist artwork roundtrip`() {
+        val before = AudioTagCodec.read(sampleOggVorbis())
+        assertEquals(AudioTagFormat.OGG_VORBIS, before.format)
+        assertTrue(before.editable)
+        assertEquals("آهنگ آگ", before.title)
+        assertEquals(2022, before.year)
+        assertEquals(7, before.trackNumber)
+        assertEquals(60000L, before.durationMs)
+        assertEquals(44100, before.sampleRateHz)
+        assertEquals(2, before.channels)
 
-        val opus = AudioTagCodec.read(sampleOggOpus())
-        assertEquals(AudioTagFormat.OGG_OPUS, opus.format)
-        assertEquals("Opus Song", opus.title)
-        assertEquals(30000L, opus.durationMs)
-
-        assertEquals(
-            TagWriteResult.Unsupported(AudioTagFormat.OGG_VORBIS),
-            AudioTagCodec.write(sampleOggVorbis(), TagChanges(title = "x")),
+        val output = successBytes(
+            AudioTagCodec.write(
+                sampleOggVorbis(),
+                TagChanges(
+                    title = "عنوان تازه",
+                    lyrics = "متن ترانه",
+                    composer = "آهنگساز",
+                    lyricist = "ترانه‌سرا",
+                    artwork = fakeJpeg,
+                    artworkMimeType = "image/jpeg",
+                ),
+            ),
         )
-        assertEquals(
-            TagWriteResult.Unsupported(AudioTagFormat.OGG_OPUS),
-            AudioTagCodec.write(sampleOggOpus(), TagChanges(title = "x")),
+        assertOggChainValid(output)
+        val tags = AudioTagCodec.read(output)
+        assertEquals("عنوان تازه", tags.title)
+        assertEquals("Artist", tags.artist)
+        assertEquals("متن ترانه", tags.lyrics)
+        assertEquals("آهنگساز", tags.composer)
+        assertEquals("ترانه‌سرا", tags.lyricist)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertEquals(60000L, tags.durationMs)
+    }
+
+    @Test
+    fun `ogg opus tag roundtrip and large comment repaginates`() {
+        val before = AudioTagCodec.read(sampleOggOpus())
+        assertEquals(AudioTagFormat.OGG_OPUS, before.format)
+        assertTrue(before.editable)
+        assertEquals(48000, before.sampleRateHz)
+        assertEquals(30000L, before.durationMs)
+
+        // ~80 KB of lyrics forces a multi-page comment and shifts the
+        // audio page sequence; the chain must stay valid.
+        val bigLyrics = "خط ترانه ".repeat(6_000)
+        val output = successBytes(
+            AudioTagCodec.write(
+                sampleOggOpus(),
+                TagChanges(title = "Opus تازه", lyrics = bigLyrics),
+            ),
+        )
+        assertOggChainValid(output)
+        val tags = AudioTagCodec.read(output)
+        assertEquals("Opus تازه", tags.title)
+        assertEquals(bigLyrics.trim(), tags.lyrics.trim())
+        assertEquals(30000L, tags.durationMs)
+    }
+
+    @Test
+    fun `ogg chained stream and bad crc are refused`() {
+        val chained = sampleOggVorbis() +
+            oggPage(ByteArray(4), 0, 0, headerType = 0x02, serial = 99)
+        assertTrue(
+            AudioTagCodec.write(chained, TagChanges(title = "x"))
+                is TagWriteResult.Invalid,
+        )
+        val corrupt = sampleOggVorbis()
+        // Flip a byte inside the comment packet: header CRC now fails.
+        corrupt[corrupt.size / 2] =
+            (corrupt[corrupt.size / 2].toInt() xor 0xFF).toByte()
+        assertTrue(
+            AudioTagCodec.write(corrupt, TagChanges(title = "x"))
+                is TagWriteResult.Invalid,
         )
     }
 
     @Test
-    fun `reads mp4 atoms write unsupported`() {
-        val tags = AudioTagCodec.read(sampleMp4())
-        assertEquals(AudioTagFormat.MP4, tags.format)
-        assertFalse(tags.editable)
-        assertEquals("آهنگ ام‌پی‌فور", tags.title)
+    fun `mp4 tag lyrics lyricist composer artwork roundtrip`() {
+        val before = AudioTagCodec.read(sampleMp4())
+        assertEquals(AudioTagFormat.MP4, before.format)
+        assertTrue(before.editable)
+        assertEquals("آهنگ ام‌پی‌فور", before.title)
+        assertEquals(2021, before.year)
+        assertEquals(9, before.trackNumber)
+        assertEquals(123000L, before.durationMs)
+
+        val output = successBytes(
+            AudioTagCodec.write(
+                sampleMp4(),
+                TagChanges(
+                    title = "عنوان ام‌پی‌فور",
+                    lyrics = "متن تازه",
+                    composer = "آهنگساز",
+                    lyricist = "ترانه‌سرا",
+                    trackNumber = 3,
+                ),
+            ),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("عنوان ام‌پی‌فور", tags.title)
         assertEquals("Artist", tags.artist)
-        assertEquals("Album Artist", tags.albumArtist)
         assertEquals("Album", tags.album)
-        assertEquals(2021, tags.year)
-        assertEquals(9, tags.trackNumber)
-        assertEquals("متن", tags.lyrics)
+        assertEquals("متن تازه", tags.lyrics)
+        assertEquals("آهنگساز", tags.composer)
+        assertEquals("ترانه‌سرا", tags.lyricist)
+        assertEquals(3, tags.trackNumber)
         assertArrayEquals(fakeJpeg, tags.artwork)
         assertEquals(123000L, tags.durationMs)
+        // mdat payload survives verbatim.
+        assertTrue(output.containsSubsequence(ByteArray(128)))
+    }
 
+    @Test
+    fun `mp4 stco after moov shifts and before moov stays`() {
+        // moov with an stco pointing into mdat after it; growing the
+        // title must shift that entry by the moov size delta.
+        fun build(stcoEntry: Long, title: String): ByteArray {
+            val ftyp = mp4Box(
+                "ftyp",
+                "M4A ".toByteArray(Charsets.US_ASCII) + ByteArray(8),
+            )
+            val stcoContent = ByteArrayOutputStream()
+            stcoContent.be32(0)
+            stcoContent.be32(1)
+            stcoContent.be32(stcoEntry)
+            val trak = mp4Box(
+                "trak",
+                mp4Box(
+                    "mdia",
+                    mp4Box(
+                        "minf",
+                        mp4Box("stbl", mp4Box("stco", stcoContent.toByteArray())),
+                    ),
+                ),
+            )
+            val ilst = mp4Box(
+                "ilst",
+                mp4TextItem(
+                    byteArrayOf(0xA9.toByte()) +
+                        "nam".toByteArray(Charsets.US_ASCII),
+                    title,
+                ),
+            )
+            val moov = mp4Box(
+                "moov",
+                trak + mp4Box("udta", mp4Box("meta", ByteArray(4) + ilst)),
+            )
+            return ftyp + moov + mp4Box("mdat", ByteArray(64))
+        }
+        val probe = build(0, "x")
+        val mdatAt = probe.size - 64
+        val original = build(mdatAt.toLong(), "x")
+        val output = successBytes(
+            AudioTagCodec.write(
+                original,
+                TagChanges(title = "عنوان بسیار طولانی‌تر از قبل برای رشد موو"),
+            ),
+        )
+        val delta = output.size - original.size
+        assertTrue(delta > 0)
+        // The stco entry now points at the shifted mdat payload.
+        val needle = ByteArrayOutputStream()
+        needle.be32((mdatAt + delta).toLong())
+        assertTrue(output.containsSubsequence(needle.toByteArray()))
         assertEquals(
-            TagWriteResult.Unsupported(AudioTagFormat.MP4),
-            AudioTagCodec.write(sampleMp4(), TagChanges(title = "x")),
+            "عنوان بسیار طولانی‌تر از قبل برای رشد موو",
+            AudioTagCodec.read(output).title,
+        )
+    }
+
+    @Test
+    fun `mp4 fragmented and non jpeg png artwork refused`() {
+        val fragmented = sampleMp4() + mp4Box("moof", ByteArray(16))
+        assertFalse(AudioTagCodec.read(fragmented).editable)
+        assertTrue(
+            AudioTagCodec.write(fragmented, TagChanges(title = "x"))
+                is TagWriteResult.Invalid,
+        )
+        assertTrue(
+            AudioTagCodec.write(
+                sampleMp4(),
+                TagChanges(
+                    artwork = byteArrayOf(1, 2, 3),
+                    artworkMimeType = "image/webp",
+                ),
+            ) is TagWriteResult.Invalid,
         )
     }
 
@@ -839,6 +1038,94 @@ class AudioTagsTest {
         assertEquals(syncedLrc, AudioTagCodec.read(output).lyrics)
         assertEquals("آهنگ ویو", AudioTagCodec.read(output).title)
         assertTrue(output.containsSubsequence(fakeWavData))
+    }
+
+    // --------------------------------------------------------------- AIFF
+
+    private fun aiffChunk(id: String, payload: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(id.toByteArray(Charsets.US_ASCII))
+        out.be32(payload.size.toLong())
+        out.write(payload)
+        if (payload.size % 2 == 1) out.write(0)
+        return out.toByteArray()
+    }
+
+    private fun extended80(value: Int): ByteArray {
+        val out = ByteArray(10)
+        var exponent = 0
+        var v = value
+        while (v > 1) {
+            v = v ushr 1
+            exponent++
+        }
+        val biased = exponent + 16383
+        out[0] = ((biased ushr 8) and 0x7F).toByte()
+        out[1] = (biased and 0xFF).toByte()
+        val mantissa = value.toLong() shl (63 - exponent)
+        for (i in 0 until 8) {
+            out[2 + i] = ((mantissa ushr (56 - 8 * i)) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private fun sampleAiff(extraChunks: ByteArray): ByteArray {
+        val comm = ByteArrayOutputStream()
+        comm.write(0); comm.write(2) // channels
+        comm.be32(44100L) // sample frames = 1s at 44.1k
+        comm.write(0); comm.write(16) // sample size
+        comm.write(extended80(44100))
+        val ssnd = ByteArrayOutputStream()
+        ssnd.be32(0); ssnd.be32(0)
+        ssnd.write(ByteArray(16))
+        val body = aiffChunk("COMM", comm.toByteArray()) + extraChunks +
+            aiffChunk("SSND", ssnd.toByteArray())
+        val out = ByteArrayOutputStream()
+        out.write("FORM".toByteArray(Charsets.US_ASCII))
+        out.be32((4 + body.size).toLong())
+        out.write("AIFF".toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `aiff id3 chunk tags are read`() {
+        val id3 = id3Tag(
+            textFrame("TIT2", "آهنگ ایف") +
+                textFrame("TPE1", "خواننده") +
+                textFrame("TALB", "آلبوم") +
+                apicFrame(fakeJpeg),
+        )
+        val tags = AudioTagCodec.read(
+            sampleAiff(aiffChunk("ID3 ", id3)),
+            "song.aiff",
+            "audio/aiff",
+        )
+        assertEquals(AudioTagFormat.AIFF, tags.format)
+        assertEquals("آهنگ ایف", tags.title)
+        assertEquals("خواننده", tags.artist)
+        assertEquals("آلبوم", tags.album)
+        assertArrayEquals(fakeJpeg, tags.artwork)
+        assertEquals(1000L, tags.durationMs)
+        assertFalse(tags.editable)
+    }
+
+    @Test
+    fun `aiff name auth chunks fill gaps and write is unsupported`() {
+        val bytes = sampleAiff(
+            aiffChunk("NAME", "نام آهنگ".toByteArray(Charsets.UTF_8)) +
+                aiffChunk("AUTH", "نویسنده".toByteArray(Charsets.UTF_8)),
+        )
+        val tags = AudioTagCodec.read(bytes)
+        assertEquals(AudioTagFormat.AIFF, tags.format)
+        assertEquals("نام آهنگ", tags.title)
+        assertEquals("نویسنده", tags.artist)
+        val result = AudioTagCodec.write(bytes, TagChanges(title = "x"))
+        assertTrue(result is TagWriteResult.Unsupported)
+        assertEquals(
+            AudioTagFormat.AIFF,
+            (result as TagWriteResult.Unsupported).format,
+        )
     }
 
     @Test

@@ -4,6 +4,12 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
+import io.github.asterlywin.navora.core.media.ArtworkChoice
+import io.github.asterlywin.navora.core.media.ArtworkReloadSignal
+import io.github.asterlywin.navora.core.media.EmbeddedArtworkCache
+import io.github.asterlywin.navora.core.media.EmbeddedArtworkExtractor
+import io.github.asterlywin.navora.core.media.AudioTagCodec
+import io.github.asterlywin.navora.core.model.ScanRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import java.io.ByteArrayOutputStream
@@ -55,9 +61,12 @@ data class SafScanResult(
  * provider comes back as [Result.failure] (or a counted error inside a scan),
  * never as a crash. Coroutine cancellation is always rethrown, never swallowed.
  *
- * Tags are read with [MediaMetadataRetriever]; embedded artwork is deliberately
- * not extracted here ([Track.artworkUri] stays null — the tag layer reads the
- * cover later). A `.cue` sheet next to an audio file (same base name, or named
+ * Tags are read with [MediaMetadataRetriever]. Cover art is per-track like
+ * AIMP ("Find in tags", then "Find in file folder"): the embedded picture
+ * is extracted once per file version into [EmbeddedArtworkCache] and stored
+ * as [Track.artworkUri], with a cover image in the same folder
+ * (cover.jpg / folder.jpg / …) as fallback; no MediaStore albumart exists
+ * for SAF trees. A `.cue` sheet next to an audio file (same base name, or named
  * by its `FILE` line) splits that file into one [Track] per cue track, and a
  * same-named `.lrc` / `.txt` next to a song is attached as [Track.lyricsUri].
  */
@@ -67,6 +76,13 @@ class SafLibrary(context: Context) {
     private val context: Context = context.applicationContext
 
     private val resolver get() = context.contentResolver
+
+    private val artworkExtractor = EmbeddedArtworkExtractor(context.contentResolver)
+
+    // Last ArtworkReloadSignal generation honoured; a newer generation
+    // ("reload album artwork") forces embedded-cover re-extraction.
+    @Volatile
+    private var honouredReloadGeneration: Long = ArtworkReloadSignal.currentGeneration()
 
     /**
      * True when a persisted read grant covers [rootUri] — i.e. the tree the user
@@ -138,6 +154,11 @@ class SafLibrary(context: Context) {
         rootUri: String,
         includeSubfolders: Boolean = true,
         maxFiles: Int = 20_000,
+        forceArtworkReload: Boolean = false,
+        /** W5 hidden folders: false never descends into dot-folders. */
+        showHiddenFolders: Boolean = true,
+        /** W5 skip-short: known-short tracks are dropped; 0 = keep all. */
+        skipShortTracksSeconds: Int = 0,
     ): Result<SafScanResult> = withContext(Dispatchers.IO) {
         try {
             val tree = normalizeTreeUri(rootUri)
@@ -152,6 +173,8 @@ class SafLibrary(context: Context) {
             // "folder/base-name" (lowercase) -> lyrics URI; .lrc wins over .txt.
             val lyricsByKey = mutableMapOf<String, String>()
             val lyricsIsLrc = mutableMapOf<String, Boolean>()
+            // folderPath -> (rank, uri) of the best folder cover image.
+            val folderCovers = mutableMapOf<String, Pair<Int, String>>()
             var skipped = 0
             var errors = 0
             var visited = 0
@@ -192,6 +215,10 @@ class SafLibrary(context: Context) {
                     if (entry.isDirectory) {
                         when {
                             !includeSubfolders -> Unit // excluded by the caller, not "skipped"
+                            // The picked root itself is always scanned;
+                            // dot-subfolders only when the setting allows.
+                            !showHiddenFolders &&
+                                ScanRules.isHiddenName(entry.name) -> skipped++
                             task.depth >= MAX_DEPTH -> skipped++
                             else -> subfolders += FolderTask(
                                 documentId = documentIdOf(Uri.parse(entry.uri)) ?: entry.uri,
@@ -199,6 +226,10 @@ class SafLibrary(context: Context) {
                                 depth = task.depth + 1,
                             )
                         }
+                        continue
+                    }
+                    if (!showHiddenFolders && ScanRules.isHiddenName(entry.name)) {
+                        skipped++
                         continue
                     }
                     val extension = extensionOf(entry.name)
@@ -210,6 +241,13 @@ class SafLibrary(context: Context) {
                             if (key !in lyricsByKey || (isLrc && lyricsIsLrc[key] != true)) {
                                 lyricsByKey[key] = entry.uri
                                 lyricsIsLrc[key] = isLrc
+                            }
+                        }
+                        ArtworkChoice.folderCoverRank(entry.name) != null -> {
+                            val rank = ArtworkChoice.folderCoverRank(entry.name)!!
+                            val existing = folderCovers[task.relativePath]
+                            if (existing == null || rank < existing.first) {
+                                folderCovers[task.relativePath] = rank to entry.uri
                             }
                         }
                         isAudio(entry, extension) -> {
@@ -247,6 +285,57 @@ class SafLibrary(context: Context) {
                     metadataCache.putAll(probed)
                 }
             }
+            // Embedded covers, same bounded parallelism as metadata.
+            // Cache hits / known-none markers make rescans cheap; only
+            // new or changed files (or a forced reload) are re-parsed.
+            val generation = ArtworkReloadSignal.currentGeneration()
+            val forceArtwork = forceArtworkReload ||
+                generation != honouredReloadGeneration
+            honouredReloadGeneration = generation
+            // One cache bucket per root: scanning root A must not prune
+            // root B's covers.
+            val artworkCache = EmbeddedArtworkCache(
+                java.io.File(
+                    EmbeddedArtworkCache.dirIn(context.cacheDir, "saf"),
+                    MessageDigest.getInstance("SHA-256")
+                        .digest(rootUri.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                        .take(16),
+                ),
+            )
+            val artworkByUri = mutableMapOf<String, String?>()
+            run {
+                val gate = Semaphore(METADATA_WORKERS)
+                for (chunk in audio.chunked(256)) {
+                    currentCoroutineContext().ensureActive()
+                    val resolved = coroutineScope {
+                        chunk.map { file ->
+                            async {
+                                gate.withPermit {
+                                    file.entry.uri to resolveArtworkUri(
+                                        cache = artworkCache,
+                                        file = file,
+                                        folderCoverUri =
+                                            folderCovers[file.folderPath]?.second,
+                                        force = forceArtwork,
+                                    )
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    artworkByUri.putAll(resolved)
+                }
+            }
+            artworkCache.prune(
+                audio.mapTo(HashSet()) { file ->
+                    artworkCache.key(
+                        file.entry.uri,
+                        file.entry.lastModifiedMs,
+                        file.entry.sizeBytes,
+                    )
+                },
+            )
+
             suspend fun metadataFor(file: CollectedFile): FileMetadata {
                 currentCoroutineContext().ensureActive()
                 return metadataCache.getOrPut(file.entry.uri) { readMetadata(file.entry) }
@@ -300,6 +389,7 @@ class SafLibrary(context: Context) {
                         sheet = sheet,
                         section = section,
                         lyricsUri = lyricsFor(target, cue),
+                        artworkUri = artworkByUri[target.entry.uri],
                     )
                     appliedHere = true
                 }
@@ -318,14 +408,29 @@ class SafLibrary(context: Context) {
                         file = file,
                         metadata = metadataFor(file),
                         lyricsUri = lyricsFor(file, null),
+                        artworkUri = artworkByUri[file.entry.uri],
                     )
                 }
             }
 
+            // Skip-short applies to the built tracks (cue segments carry
+            // their own durations); unknown duration is always kept.
+            val keptTracks = if (skipShortTracksSeconds > 0) {
+                tracks.filter {
+                    ScanRules.keepScanned(
+                        it,
+                        showHiddenFolders = true,
+                        skipShortTracksSeconds = skipShortTracksSeconds,
+                    )
+                }
+            } else {
+                tracks
+            }
+            skipped += tracks.size - keptTracks.size
             Result.success(
                 SafScanResult(
                     rootUri = rootUri,
-                    tracks = tracks,
+                    tracks = keptTracks,
                     cueSheets = appliedCueSheets,
                     skipped = skipped,
                     errors = errors,
@@ -359,6 +464,89 @@ class SafLibrary(context: Context) {
                         IllegalStateException("Provider returned no stream for $uri"),
                     )
                 Result.success(decodeText(bytes))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    /**
+     * Creates a folder inside [parentDocumentUri] (null = tree root).
+     * Needs a write grant on the tree; providers that refuse come back as
+     * [Result.failure], never a crash. The name is validated here so the
+     * UI cannot create "."/".." or path separators.
+     */
+    suspend fun createDirectory(
+        treeUri: String,
+        parentDocumentUri: String?,
+        name: String,
+    ): Result<SafEntry> = withContext(Dispatchers.IO) {
+        try {
+            val clean = name.trim().take(200)
+            if (clean.isEmpty() || clean == "." || clean == ".." ||
+                clean.contains('/') || clean.contains('\\') ||
+                clean.any { it.code < 0x20 }
+            ) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Bad folder name: $name"),
+                )
+            }
+            val tree = normalizeTreeUri(treeUri)
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("Not a SAF tree URI: $treeUri"),
+                )
+            val parentUri = if (parentDocumentUri == null) {
+                DocumentsContract.buildDocumentUriUsingTree(
+                    tree,
+                    DocumentsContract.getTreeDocumentId(tree),
+                )
+            } else {
+                parseContentUri(parentDocumentUri)
+                    ?.takeIf { it.authority == tree.authority }
+                    ?: return@withContext Result.failure(
+                        IllegalArgumentException(
+                            "Not a document of this tree: $parentDocumentUri",
+                        ),
+                    )
+            }
+            val created = DocumentsContract.createDocument(
+                resolver,
+                parentUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                clean,
+            ) ?: return@withContext Result.failure(
+                IllegalStateException("Provider refused to create folder"),
+            )
+            Result.success(
+                SafEntry(
+                    uri = created.toString(),
+                    name = clean,
+                    isDirectory = true,
+                    mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Deletes one document (file or folder) through the provider.
+     * Folder deletion is provider-defined (usually recursive) — callers
+     * confirm with the user first. False/failure when the grant is
+     * read-only or the provider refuses.
+     */
+    suspend fun deleteDocument(documentUri: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            try {
+                val uri = parseContentUri(documentUri)
+                    ?: return@withContext Result.failure(
+                        IllegalArgumentException("Not a content URI: $documentUri"),
+                    )
+                Result.success(DocumentsContract.deleteDocument(resolver, uri))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -474,7 +662,55 @@ class SafLibrary(context: Context) {
      * is not probed at all, and any retriever failure yields empty metadata so
      * the track is still built from its file name.
      */
-    private fun readMetadata(entry: SafEntry): FileMetadata {
+    private suspend fun readMetadata(entry: SafEntry): FileMetadata {
+        val probed = readMetadataRetriever(entry)
+        // MediaMetadataRetriever has no AIFF parser on most devices: fall
+        // back to the tag codec (ID3 chunk / NAME / AUTH + COMM duration)
+        // so AIFF tracks scan with real titles instead of file names.
+        val extension = extensionOf(entry.name)
+        if ((extension == "aiff" || extension == "aif") &&
+            (probed.title == null || probed.durationMs == 0L) &&
+            entry.sizeBytes in 1..MAX_METADATA_BYTES
+        ) {
+            val bytes = try {
+                readBytesCapped(entry.uri, MAX_AIFF_TAG_BYTES)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (bytes != null && bytes.isNotEmpty()) {
+                val tags = AudioTagCodec.read(bytes, entry.name, entry.mimeType)
+                return FileMetadata(
+                    title = probed.title ?: tags.title.takeIf { it.isNotBlank() },
+                    artist = probed.artist ?: tags.artist.takeIf { it.isNotBlank() },
+                    albumArtist = probed.albumArtist
+                        ?: tags.albumArtist.takeIf { it.isNotBlank() },
+                    album = probed.album ?: tags.album.takeIf { it.isNotBlank() },
+                    genre = probed.genre ?: tags.genre.takeIf { it.isNotBlank() },
+                    year = if (probed.year > 0) probed.year else tags.year,
+                    trackNumber = if (probed.trackNumber > 0) {
+                        probed.trackNumber
+                    } else {
+                        tags.trackNumber
+                    },
+                    discNumber = if (probed.discNumber > 0) {
+                        probed.discNumber
+                    } else {
+                        tags.discNumber
+                    },
+                    durationMs = if (probed.durationMs > 0) {
+                        probed.durationMs
+                    } else {
+                        tags.durationMs
+                    },
+                )
+            }
+        }
+        return probed
+    }
+
+    private fun readMetadataRetriever(entry: SafEntry): FileMetadata {
         if (entry.sizeBytes <= 0L || entry.sizeBytes > MAX_METADATA_BYTES) return FileMetadata()
         val retriever = MediaMetadataRetriever()
         try {
@@ -511,11 +747,64 @@ class SafLibrary(context: Context) {
         }
     }
 
+    /**
+     * Embedded picture first (cached per file version), then the folder
+     * cover; SAF has no MediaStore albumart fallback. See [ArtworkChoice].
+     */
+    private fun resolveArtworkUri(
+        cache: EmbeddedArtworkCache,
+        file: CollectedFile,
+        folderCoverUri: String?,
+        force: Boolean,
+    ): String? {
+        val entry = file.entry
+        val embeddedUri = try {
+            when (val lookup = if (force) {
+                EmbeddedArtworkCache.Lookup.Unknown
+            } else {
+                cache.lookup(entry.uri, entry.lastModifiedMs, entry.sizeBytes)
+            }) {
+                is EmbeddedArtworkCache.Lookup.Hit ->
+                    Uri.fromFile(lookup.file).toString()
+                EmbeddedArtworkCache.Lookup.KnownNone -> null
+                EmbeddedArtworkCache.Lookup.Unknown -> {
+                    val bytes = artworkExtractor.extract(
+                        Uri.parse(entry.uri),
+                        entry.sizeBytes,
+                        effectiveMime(entry),
+                    )
+                    val stored = bytes?.let {
+                        cache.store(
+                            entry.uri,
+                            entry.lastModifiedMs,
+                            entry.sizeBytes,
+                            it,
+                        )
+                    }
+                    if (stored == null) {
+                        cache.storeNone(
+                            entry.uri,
+                            entry.lastModifiedMs,
+                            entry.sizeBytes,
+                        )
+                    }
+                    stored?.let { Uri.fromFile(it).toString() }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        return ArtworkChoice.choose(embeddedUri, null, folderCoverUri)
+    }
+
     private fun buildTrack(
         rootUri: String,
         file: CollectedFile,
         metadata: FileMetadata,
         lyricsUri: String?,
+        artworkUri: String?,
     ): Track {
         val entry = file.entry
         val artist = metadata.artist.orEmpty()
@@ -531,7 +820,7 @@ class SafLibrary(context: Context) {
             trackNumber = metadata.trackNumber,
             discNumber = metadata.discNumber,
             uri = entry.uri,
-            artworkUri = null,
+            artworkUri = artworkUri,
             folderPath = file.folderPath,
             dateAddedSec = if (entry.lastModifiedMs > 0) entry.lastModifiedMs / 1000 else 0L,
             sizeBytes = entry.sizeBytes,
@@ -541,6 +830,8 @@ class SafLibrary(context: Context) {
             cueEndMs = 0L,
             sourceRoot = rootUri,
             lyricsUri = lyricsUri,
+            fileName = entry.name,
+            dateModifiedMs = entry.lastModifiedMs.coerceAtLeast(0L),
         )
     }
 
@@ -551,6 +842,7 @@ class SafLibrary(context: Context) {
         sheet: CueParser.Sheet,
         section: CueParser.FileSection,
         lyricsUri: String?,
+        artworkUri: String?,
     ): List<Track> {
         val entry = file.entry
         val cueTracks = section.tracks
@@ -576,7 +868,7 @@ class SafLibrary(context: Context) {
                 trackNumber = cueTrack.number,
                 discNumber = metadata.discNumber,
                 uri = entry.uri,
-                artworkUri = null,
+                artworkUri = artworkUri,
                 folderPath = file.folderPath,
                 dateAddedSec = if (entry.lastModifiedMs > 0) entry.lastModifiedMs / 1000 else 0L,
                 sizeBytes = entry.sizeBytes,
@@ -586,6 +878,8 @@ class SafLibrary(context: Context) {
                 cueEndMs = endMs,
                 sourceRoot = rootUri,
                 lyricsUri = lyricsUri,
+                fileName = entry.name,
+                dateModifiedMs = entry.lastModifiedMs.coerceAtLeast(0L),
             )
         }
     }
@@ -824,6 +1118,9 @@ class SafLibrary(context: Context) {
 
         /** Files larger than this are not probed for tags; the track is still built. */
         const val MAX_METADATA_BYTES = 1_073_741_824L // 1 GiB
+
+        /** AIFF tag fallback reads at most this much of the file head. */
+        const val MAX_AIFF_TAG_BYTES = 8 * 1024 * 1024
 
         val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus",

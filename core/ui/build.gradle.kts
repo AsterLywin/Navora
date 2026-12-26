@@ -41,6 +41,7 @@ kotlin {
 
 dependencies {
     api(project(":core:model"))
+    implementation(project(":core:media"))
     api(project(":core:settings-schema"))
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)

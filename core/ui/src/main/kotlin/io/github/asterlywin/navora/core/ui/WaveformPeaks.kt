@@ -34,10 +34,21 @@ import kotlinx.coroutines.withContext
  * Real waveform peaks for the seek bar (gap item 8). A local file is
  * decoded off the main thread with MediaExtractor/MediaCodec, reduced to
  * [BUCKET_COUNT] peak buckets, and cached in memory and on disk keyed by
- * uri + size + mtime, so reopening now-playing is instant. Streams,
- * network files, unknown durations and any decode failure return null and
- * the bar keeps its seeded shape — the placeholder is shown first and
- * swapped when real peaks land, so opening the screen never waits.
+ * uri + size + mtime, so reopening now-playing is instant.
+ *
+ * Batch E (audit item 17): a finite HTTP(S) stream / network file (a
+ * podcast episode, a WebDAV file played over HTTP) is decoded the same
+ * way through MediaExtractor's HTTP source — window-sampled on long
+ * files, wall-clock budgeted, and cached by uri + duration + size, so
+ * the partial decode happens once. Two honest limits: a live radio
+ * stream (unknown duration) has no whole-track shape to decode and
+ * opening a second connection could break single-connection servers, so
+ * it keeps the seeded shape; and `navora-net://` locators need the
+ * player's credential resolution, which core/ui must not reach into, so
+ * SMB/FTP files keep the seeded shape until the player exposes a
+ * resolved byte source. Unknown durations and any decode failure return
+ * null — the placeholder is shown first and swapped when real peaks
+ * land, so opening the screen never waits.
  *
  * Work is capped three ways: tracks longer than [FULL_DECODE_MAX_MS] are
  * sampled in short windows at each bucket instead of decoded whole, the
@@ -59,6 +70,19 @@ object WaveformPeaks {
 
     const val MEMORY_CACHE_MAX = 24
     const val DISK_CACHE_MAX_FILES = 96
+
+    /** Remote decode gets a shorter leash: it spends the user's data. */
+    const val REMOTE_DECODE_BUDGET_MS = 20_000L
+
+    /**
+     * Whether [uri]/[source]/[durationMs] can yield real peaks remotely:
+     * HTTP(S) with a known finite duration. Pure, unit-tested.
+     */
+    fun isRemoteDecodable(uri: String, source: TrackSource, durationMs: Long): Boolean {
+        if (durationMs <= 0L) return false
+        val lower = uri.lowercase()
+        return lower.startsWith("http://") || lower.startsWith("https://")
+    }
 
     private const val CACHE_VERSION: Byte = 1
 
@@ -181,9 +205,9 @@ private val memoryCache = object : LinkedHashMap<String, FloatArray>(
 
 /**
  * Real peaks for [track], or null while loading / when unavailable
- * (stream, network source, decode failure). Re-keyed on track identity,
- * so a track change cancels the in-flight decode and resets to the
- * seeded placeholder instead of showing the previous track's shape.
+ * (live stream, navora-net locator, decode failure). Re-keyed on track
+ * identity, so a track change cancels the in-flight decode and resets
+ * to the seeded placeholder instead of showing the previous track's shape.
  */
 @Composable
 fun rememberWaveformPeaks(track: Track): FloatArray? {
@@ -197,14 +221,17 @@ fun rememberWaveformPeaks(track: Track): FloatArray? {
 
 /** Loads (cache-first) or decodes peaks; null = keep the seeded shape. */
 suspend fun loadWaveformPeaks(context: Context, track: Track): FloatArray? {
-    if (track.source == TrackSource.RADIO || track.source == TrackSource.NETWORK) {
-        return null
-    }
     val uri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return null
-    if (uri.scheme != "content" && uri.scheme != "file") return null
+    val remote = WaveformPeaks.isRemoteDecodable(track.uri, track.source, track.durationMs)
+    if (!remote && uri.scheme != "content" && uri.scheme != "file") return null
     return withContext(Dispatchers.IO) {
         try {
-            val (sizeBytes, modifiedMs) = fileVersion(context, uri, track.sizeBytes)
+            val (sizeBytes, modifiedMs) = if (remote) {
+                // No mtime over HTTP; duration+size identify the episode.
+                track.sizeBytes to track.durationMs
+            } else {
+                fileVersion(context, uri, track.sizeBytes)
+            }
             val key = WaveformPeaks.cacheKey(track.uri, sizeBytes, modifiedMs)
             synchronized(memoryCache) { memoryCache[key] }?.let { return@withContext it }
             val cacheFile = File(File(context.cacheDir, "waveform-peaks"), "$key.bin")
@@ -212,7 +239,8 @@ suspend fun loadWaveformPeaks(context: Context, track: Track): FloatArray? {
                 synchronized(memoryCache) { memoryCache[key] = cached }
                 return@withContext cached
             }
-            val decoded = decodePeaks(context, uri, track) ?: return@withContext null
+            val decoded = decodePeaks(context, uri, track, remote)
+                ?: return@withContext null
             synchronized(memoryCache) { memoryCache[key] = decoded }
             writeDiskCache(cacheFile, decoded)
             decoded
@@ -279,14 +307,19 @@ private fun writeDiskCache(file: File, peaks: FloatArray) {
     }
 }
 
-private suspend fun decodePeaks(context: Context, uri: Uri, track: Track): FloatArray? {
+private suspend fun decodePeaks(
+    context: Context,
+    uri: Uri,
+    track: Track,
+    remote: Boolean = false,
+): FloatArray? {
     val extractor = MediaExtractor()
     var codec: MediaCodec? = null
     try {
-        if (uri.scheme == "file") {
-            extractor.setDataSource(uri.path ?: return null)
-        } else {
-            extractor.setDataSource(context, uri, null)
+        when {
+            remote -> extractor.setDataSource(track.uri, emptyMap())
+            uri.scheme == "file" -> extractor.setDataSource(uri.path ?: return null)
+            else -> extractor.setDataSource(context, uri, null)
         }
         var trackIndex = -1
         var format: MediaFormat? = null
@@ -332,9 +365,21 @@ private suspend fun decodePeaks(context: Context, uri: Uri, track: Track): Float
         codec.start()
 
         val accumulator = PeakAccumulator()
-        val deadlineMs = System.currentTimeMillis() + WaveformPeaks.DECODE_BUDGET_MS
+        val deadlineMs = System.currentTimeMillis() + if (remote) {
+            WaveformPeaks.REMOTE_DECODE_BUDGET_MS
+        } else {
+            WaveformPeaks.DECODE_BUDGET_MS
+        }
         val segmentMs = (segmentEndUs - segmentStartUs) / 1_000L
-        if (segmentMs <= WaveformPeaks.FULL_DECODE_MAX_MS) {
+        // Remote files are always window-sampled past a few minutes: a
+        // full progressive decode would download the whole episode just
+        // to draw bars. Windows use range seeks where the server allows.
+        val fullDecodeMaxMs = if (remote) {
+            REMOTE_FULL_DECODE_MAX_MS
+        } else {
+            WaveformPeaks.FULL_DECODE_MAX_MS
+        }
+        if (segmentMs <= fullDecodeMaxMs) {
             if (segmentStartUs > 0) {
                 extractor.seekTo(segmentStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             }
@@ -498,5 +543,6 @@ private fun accumulateBuffer(
 }
 
 private const val TIMEOUT_US = 10_000L
+private const val REMOTE_FULL_DECODE_MAX_MS = 3 * 60_000L
 private const val WINDOW_MAX_US = 250_000L
 private const val TAG = "WaveformPeaks"

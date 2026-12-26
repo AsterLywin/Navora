@@ -169,9 +169,18 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
     ): Track? {
         val location = entry.location.trim()
         if (location.isEmpty() || location.contains('\u0000')) return null
-        // Remote entries are not desktop-library tracks; never fetch them here.
-        if (location.startsWith("http://", true) || location.startsWith("https://", true)) {
-            return null
+        // Remote entries become radio tracks (streamed on play, never
+        // fetched during import).
+        if (Streams.isStreamUrl(location)) {
+            return Track(
+                id = LibraryScanner.stableId("radio:$location"),
+                title = entry.title?.ifBlank { null } ?: location,
+                artist = entry.artist ?: "",
+                album = "",
+                uri = location,
+                mimeType = Formats.extensionOfName(location).ifBlank { "mp3" },
+                source = io.github.asterlywin.navora.core.model.TrackSource.RADIO,
+            )
         }
         val candidate = runCatching {
             val raw = File(location.removePrefix("file://"))
@@ -219,6 +228,7 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
         val queueIndex: Int = -1,
         val queuePositionMs: Long = 0L,
         val volumePercent: Int = 80,
+        val closeToTray: Boolean = false,
     )
 
     fun loadState(): DesktopState {
@@ -239,6 +249,7 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
             queuePositionMs = (props.getProperty("queuePositionMs")?.toLongOrNull() ?: 0L)
                 .coerceAtLeast(0L),
             volumePercent = (props.getProperty("volume")?.toIntOrNull() ?: 80).coerceIn(0, 100),
+            closeToTray = props.getProperty("closeToTray") == "true",
         )
     }
 
@@ -249,6 +260,7 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
         props.setProperty("queueIndex", state.queueIndex.toString())
         props.setProperty("queuePositionMs", state.queuePositionMs.toString())
         props.setProperty("volume", state.volumePercent.coerceIn(0, 100).toString())
+        props.setProperty("closeToTray", state.closeToTray.toString())
         val tmp = File.createTempFile(stateFile.name + ".", ".tmp", baseDir)
         try {
             tmp.outputStream().use { props.store(it, "Navora desktop state") }
@@ -256,6 +268,83 @@ class DesktopStore(val baseDir: File = defaultBaseDir()) {
         } finally {
             tmp.delete()
         }
+    }
+
+    // ---- favorites / rating (persisted per track uri) ----
+
+    data class TrackData(val favorite: Boolean = false, val rating: Int = 0)
+
+    private val trackDataFile = File(baseDir, "track-data.tsv")
+    private val stationsFile = File(baseDir, "radio-stations.tsv")
+
+    /**
+     * uri -> favorite/rating. TSV with Base64 uri so any path survives;
+     * bounded and corrupt lines are skipped, never fatal.
+     */
+    fun loadTrackData(): Map<String, TrackData> {
+        val text = readBounded(trackDataFile, MAX_STATE_BYTES.toInt()) ?: return emptyMap()
+        val result = HashMap<String, TrackData>()
+        for (line in text.lineSequence()) {
+            val parts = line.split('\t')
+            if (parts.size != 3) continue
+            val uri = runCatching {
+                String(
+                    java.util.Base64.getUrlDecoder().decode(parts[0]),
+                    Charsets.UTF_8,
+                )
+            }.getOrNull() ?: continue
+            result[uri] = TrackData(
+                favorite = parts[1] == "1",
+                rating = (parts[2].toIntOrNull() ?: 0).coerceIn(0, 5),
+            )
+            if (result.size >= 200_000) break
+        }
+        return result
+    }
+
+    fun saveTrackData(data: Map<String, TrackData>) {
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        val text = data.entries
+            .filter { it.value.favorite || it.value.rating > 0 }
+            .joinToString("\n") { (uri, value) ->
+                encoder.encodeToString(uri.toByteArray(Charsets.UTF_8)) +
+                    "\t" + (if (value.favorite) "1" else "0") +
+                    "\t" + value.rating.coerceIn(0, 5)
+            }
+        writeAtomic(trackDataFile, text)
+    }
+
+    /** Applies persisted favorite/rating onto scanned tracks. */
+    fun applyTrackData(tracks: List<Track>): List<Track> {
+        val data = loadTrackData()
+        if (data.isEmpty()) return tracks
+        return tracks.map { track ->
+            data[track.uri]?.let {
+                track.copy(isFavorite = it.favorite, rating = it.rating)
+            } ?: track
+        }
+    }
+
+    // ---- radio stations ----
+
+    fun loadStations(): List<RadioStation> {
+        val text = readBounded(stationsFile, 1024 * 1024) ?: return emptyList()
+        return text.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t', limit = 2)
+            if (parts.size != 2) return@mapNotNull null
+            val url = parts[1].trim()
+            if (!Streams.isStreamUrl(url)) return@mapNotNull null
+            RadioStation(parts[0].take(200), url.take(4096))
+        }.take(1000).toList()
+    }
+
+    fun saveStations(stations: List<RadioStation>) {
+        writeAtomic(
+            stationsFile,
+            stations.take(1000).joinToString("\n") {
+                it.name.replace('\t', ' ').replace('\n', ' ') + "\t" + it.url
+            },
+        )
     }
 
     companion object {

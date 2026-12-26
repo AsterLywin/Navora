@@ -1,5 +1,10 @@
 package io.github.asterlywin.navora.feature.playlists
 
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon as AndroidIcon
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
@@ -210,6 +216,7 @@ fun PlaylistsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val importDoneMessage = stringResource(R.string.playlists_import_done)
+    val aimpbplMessage = stringResource(R.string.playlist_aimpbpl_unsupported)
     val importFailedMessage = stringResource(R.string.playlists_import_failed)
     val exportDoneMessage = stringResource(R.string.export_done)
     val exportFailedMessage = stringResource(R.string.export_failed)
@@ -248,7 +255,9 @@ fun PlaylistsScreen(
         tracks: List<Track>,
         startIndex: Int,
         positionMs: Long = 0L,
-        shuffled: Boolean = false,
+        // Per-playlist shuffle (v7): the flag is the default; the
+        // explicit "Play shuffled" item passes true regardless.
+        shuffled: Boolean = playlist.shuffle,
         playlistIndices: List<Int> = tracks.indices.toList(),
     ) {
         if (tracks.isEmpty()) return
@@ -393,6 +402,13 @@ fun PlaylistsScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        // .aimpbpl is AIMP's proprietary binary playlist; its format is
+        // not documented in the audit or source, so it is refused with
+        // an honest message instead of a guessed parser (audit 20).
+        if (uri.lastPathSegment?.endsWith(".aimpbpl", ignoreCase = true) == true) {
+            scope.launch { snackbar.showSnackbar(aimpbplMessage) }
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -925,6 +941,43 @@ fun PlaylistsScreen(
                                                     Icons.Filled.Shuffle,
                                                     contentDescription = null,
                                                 )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(
+                                                    verticalAlignment =
+                                                        Alignment.CenterVertically,
+                                                ) {
+                                                    SelectionMarker(
+                                                        playlist.shuffle,
+                                                    )
+                                                    Spacer(Modifier.size(10.dp))
+                                                    Text(
+                                                        stringResource(
+                                                            R.string
+                                                                .playlist_shuffle_always,
+                                                        ),
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                scope.launch {
+                                                    runCatching {
+                                                        repository
+                                                            .setPlaylistShuffle(
+                                                                playlist.id,
+                                                                !playlist.shuffle,
+                                                            )
+                                                    }.onFailure {
+                                                        Log.e(
+                                                            TAG,
+                                                            "Shuffle toggle failed",
+                                                            it,
+                                                        )
+                                                    }
+                                                }
+                                                menuOpen = false
                                             },
                                         )
                                         DropdownMenuItem(
@@ -1735,7 +1788,8 @@ private fun PlaylistDetail(
     fun playShown(
         startIndex: Int,
         positionMs: Long = 0L,
-        shuffled: Boolean = false,
+        // Per-playlist shuffle (v7), same rule as playFromPlaylist.
+        shuffled: Boolean = playlist.shuffle,
     ) {
         if (shown.isEmpty()) return
         onPlayOrigin(
@@ -1784,6 +1838,17 @@ private fun PlaylistDetail(
     var resumeChoiceOpen by remember { mutableStateOf(false) }
     val addDoneMessage = stringResource(R.string.add_done, 0)
     val importFailedMessage = stringResource(R.string.playlists_import_failed)
+    val aimpbplMessage = stringResource(R.string.playlist_aimpbpl_unsupported)
+    val shortcutDoneMessage = stringResource(R.string.playlist_shortcut_done)
+    val shortcutFailedMessage =
+        stringResource(R.string.playlist_shortcut_failed)
+    // Inside-group headers (audit 18): grouping choice per playlist.
+    var groupingName by rememberSaveable(playlist.id) {
+        mutableStateOf(PlaylistGrouping.NONE.name)
+    }
+    val grouping = PlaylistGrouping.entries
+        .firstOrNull { it.name == groupingName } ?: PlaylistGrouping.NONE
+    val unknownGroupLabel = stringResource(R.string.playlist_group_unknown)
 
     fun addTracks(newTracks: List<Track>) {
         if (newTracks.isEmpty()) return
@@ -1829,6 +1894,10 @@ private fun PlaylistDetail(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        if (uri.lastPathSegment?.endsWith(".aimpbpl", ignoreCase = true) == true) {
+            scope.launch { snackbar.showSnackbar(aimpbplMessage) }
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             val matched = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1993,6 +2062,69 @@ private fun PlaylistDetail(
                         },
                         leadingIcon = {
                             Icon(Icons.Filled.Refresh, contentDescription = null)
+                        },
+                    )
+                    HorizontalDivider()
+                    PlaylistGrouping.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(stringResource(option.labelRes()))
+                            },
+                            onClick = {
+                                groupingName = option.name
+                                detailMenuOpen = false
+                            },
+                            leadingIcon = {
+                                if (grouping == option) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    if (!playlist.isSmart &&
+                        grouping != PlaylistGrouping.NONE
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        R.string.playlist_sort_inside_groups,
+                                    ),
+                                )
+                            },
+                            onClick = {
+                                detailMenuOpen = false
+                                val sorted = sortInsideGroups(
+                                    ordered, grouping, unknownGroupLabel,
+                                )
+                                localOrder = sorted
+                                persist(sorted)
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    R.string.playlist_add_shortcut,
+                                ),
+                            )
+                        },
+                        onClick = {
+                            detailMenuOpen = false
+                            val ok = addPlaylistShortcut(context, playlist)
+                            scope.launch {
+                                snackbar.showSnackbar(
+                                    if (ok) {
+                                        shortcutDoneMessage
+                                    } else {
+                                        shortcutFailedMessage
+                                    },
+                                )
+                            }
                         },
                     )
                     if (!playlist.isSmart) {
@@ -2233,6 +2365,15 @@ private fun PlaylistDetail(
                         null
                     } else {
                         { persist(it) }
+                    },
+                    sectionLabel = if (grouping == PlaylistGrouping.NONE) {
+                        null
+                    } else {
+                        { track ->
+                            playlistGroupLabel(
+                                track, grouping, unknownGroupLabel,
+                            )
+                        }
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -2631,6 +2772,8 @@ internal fun sortTemplateLabelRes(template: SortTemplate): Int = when (template)
     SortTemplate.DURATION -> R.string.sort_duration
     SortTemplate.ALBUM -> R.string.sort_album
     SortTemplate.ALBUM_TRACK -> R.string.template_album_track
+    SortTemplate.DATE_MODIFIED -> R.string.template_date_modified
+    SortTemplate.DATE_ADDED_TO_LIST -> R.string.template_date_added_to_list
     SortTemplate.SHUFFLE -> R.string.template_shuffle
 }
 
@@ -2651,13 +2794,14 @@ internal fun queueSortLabelRes(sort: TrackSort): Int = when (sort) {
     TrackSort.LAST_PLAYED -> R.string.sort_last_played
     TrackSort.SIZE -> R.string.sort_size
     TrackSort.TRACK_NUMBER -> R.string.sort_track_number
+    TrackSort.DATE_MODIFIED -> R.string.sort_date_modified
+    TrackSort.DATE_ADDED_TO_PLAYLIST -> R.string.sort_date_added_to_playlist
 }
 
 /**
  * AIMP playlist sorting dialog: template list + Reverse order. Applying
- * reorders the playlist itself (persisted), exactly like AIMP; there is
- * no "Inside groups" arm because playlist detail has no group headers —
- * see docs/SORT-FILTER-fa.md.
+ * reorders the playlist itself (persisted), exactly like AIMP. Sorting
+ * inside the detail group headers lives in the detail menu (audit 18).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2784,5 +2928,96 @@ private fun QueueSortDialog(
                 )
             }
         }
+    }
+}
+
+/** Inside-group headers for playlist detail (audit 18). */
+internal enum class PlaylistGrouping {
+    NONE, ALBUM, ARTIST, GENRE, FOLDER;
+
+    fun labelRes(): Int = when (this) {
+        NONE -> R.string.playlist_group_none
+        ALBUM -> R.string.playlist_group_album
+        ARTIST -> R.string.playlist_group_artist
+        GENRE -> R.string.playlist_group_genre
+        FOLDER -> R.string.playlist_group_folder
+    }
+}
+
+internal fun playlistGroupLabel(
+    track: Track,
+    grouping: PlaylistGrouping,
+    unknownLabel: String,
+): String = when (grouping) {
+    PlaylistGrouping.NONE -> ""
+    PlaylistGrouping.ALBUM -> track.album.ifBlank { unknownLabel }
+    PlaylistGrouping.ARTIST ->
+        track.albumArtist.ifBlank { track.artist }.ifBlank { unknownLabel }
+    PlaylistGrouping.GENRE -> track.genre?.ifBlank { unknownLabel }
+        ?: unknownLabel
+    PlaylistGrouping.FOLDER -> track.folderPath
+        .substringAfterLast('/').ifBlank { unknownLabel }
+}
+
+/**
+ * Sorts each contiguous group block in place, preserving group order
+ * (AIMP "sort inside groups"). Pure; unit tested.
+ */
+internal fun sortInsideGroups(
+    tracks: List<Track>,
+    grouping: PlaylistGrouping,
+    unknownLabel: String,
+): List<Track> {
+    if (grouping == PlaylistGrouping.NONE || tracks.size < 2) return tracks
+    val out = ArrayList<Track>(tracks.size)
+    var start = 0
+    while (start < tracks.size) {
+        val label = playlistGroupLabel(tracks[start], grouping, unknownLabel)
+        var end = start + 1
+        while (end < tracks.size &&
+            playlistGroupLabel(tracks[end], grouping, unknownLabel) == label
+        ) {
+            end++
+        }
+        out += TrackSorting.sortByTemplate(
+            tracks.subList(start, end), SortTemplate.DISPLAYED_TEXT,
+        )
+        start = end
+    }
+    return out
+}
+
+/**
+ * Per-playlist launcher shortcut (audit 18): dynamic shortcut plus a
+ * pin request where the launcher supports it. The intent carries
+ * shortcut=playlist:<id>, handled by MainActivity. Returns false when
+ * the launcher refuses pinning (the dynamic shortcut still exists).
+ */
+internal fun addPlaylistShortcut(context: Context, playlist: Playlist): Boolean {
+    val manager = context.getSystemService(ShortcutManager::class.java)
+        ?: return false
+    val intent = Intent().apply {
+        setClassName(context, "io.github.asterlywin.navora.MainActivity")
+        action = Intent.ACTION_VIEW
+        putExtra("shortcut", "playlist:" + playlist.id)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val info = ShortcutInfo.Builder(context, "playlist-" + playlist.id)
+        .setShortLabel(playlist.name.take(25).ifBlank { "Playlist" })
+        .setLongLabel(playlist.name.take(50).ifBlank { "Playlist" })
+        .setIcon(
+            AndroidIcon.createWithResource(
+                context, android.R.drawable.ic_media_play,
+            ),
+        )
+        .setIntent(intent)
+        .build()
+    runCatching { manager.addDynamicShortcuts(listOf(info)) }
+    return if (manager.isRequestPinShortcutSupported) {
+        runCatching { manager.requestPinShortcut(info, null) }
+            .getOrDefault(false)
+    } else {
+        false
     }
 }

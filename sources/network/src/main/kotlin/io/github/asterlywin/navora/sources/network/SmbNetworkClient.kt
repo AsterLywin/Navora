@@ -8,7 +8,9 @@ import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.mssmb2.SMB2ImpersonationLevel
 import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.share.PipeShare
 import java.io.InputStream
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
@@ -16,8 +18,9 @@ import java.util.concurrent.TimeUnit
 /**
  * SMB2 browsing/streaming via SMBJ (Apache-2.0, credited in NOTICE).
  * The share name is the first segment of the source base path
- * ("Music" or "Music/sub/dir"); share enumeration needs the IPC$ srvsvc
- * pipe, which SMBJ does not provide, so the share is named by the user.
+ * ("Music" or "Music/sub/dir"). Share enumeration runs NetShareEnumAll
+ * over the IPC$ srvsvc pipe ([SrvsvcShares], audit 20); when the server
+ * refuses it, the manual share-name field remains the fallback.
  */
 class SmbNetworkClient(
     override val config: NetworkSourceConfig,
@@ -55,6 +58,62 @@ class SmbNetworkClient(
                     )
                 }
                 .sortedBy { (if (it.isDirectory) "0" else "1") + it.name.lowercase() }
+        }
+    }
+
+    /**
+     * Lists disk shares via srvsvc NetShareEnumAll on IPC$. Bounded:
+     * one bind + one request transact, response capped by the parser.
+     */
+    override suspend fun listShares(): Result<List<String>> = networkCall {
+        val client = SMBClient(smbConfig())
+        try {
+            val connection = client.connect(config.host, config.port)
+            val session = connection.authenticate(authContext())
+            val pipeShare = session.connectShare("IPC$") as? PipeShare
+                ?: throw NetworkException(
+                    NetworkErrorKind.PROTOCOL, "IPC$ is not a pipe share",
+                )
+            try {
+                val pipe = pipeShare.open(
+                    "srvsvc",
+                    SMB2ImpersonationLevel.Impersonation,
+                    EnumSet.of(
+                        AccessMask.GENERIC_READ, AccessMask.GENERIC_WRITE,
+                    ),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null,
+                )
+                try {
+                    val bindAck = pipe.transact(SrvsvcShares.bindPdu())
+                    if (!SrvsvcShares.isBindAck(bindAck)) {
+                        throw NetworkException(
+                            NetworkErrorKind.PROTOCOL,
+                            "srvsvc bind refused",
+                        )
+                    }
+                    val response = pipe.transact(
+                        SrvsvcShares.enumRequestPdu(config.host),
+                    )
+                    val shares = SrvsvcShares.parseEnumResponse(response)
+                        ?: throw NetworkException(
+                            NetworkErrorKind.PROTOCOL,
+                            "srvsvc share enumeration failed",
+                        )
+                    shares.filter { it.isDisk }.map { it.name }
+                        .distinct().sortedBy { it.lowercase() }
+                } finally {
+                    runCatching { pipe.close() }
+                }
+            } finally {
+                runCatching { pipeShare.close() }
+            }
+        } catch (e: Exception) {
+            throw mapSmbError(e)
+        } finally {
+            runCatching { client.close() }
         }
     }
 
@@ -142,20 +201,7 @@ class SmbNetworkClient(
             )
         }
         val baseDir = base.substringAfter('/', "")
-        val smbConfig = SmbConfig.builder()
-            .withTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .withSoTimeout(timeoutMs)
-            .withDfsEnabled(false)
-            // SMBJ asks its SocketFactory for a connected socket; ours
-            // tunnels through the proxy. bypassLocal (the default) keeps
-            // the usual LAN NAS direct, with SMBJ's own factory.
-            .apply {
-                if (proxy.shouldProxy(config.host)) {
-                    withSocketFactory(ProxySocketFactory(proxy, proxyPassword, timeoutMs))
-                }
-            }
-            .build()
-        val client = SMBClient(smbConfig)
+        val client = SMBClient(smbConfig())
         try {
             val connection = client.connect(config.host, config.port)
             val session = connection.authenticate(authContext())
@@ -170,6 +216,22 @@ class SmbNetworkClient(
             throw mapSmbError(e)
         }
     }
+
+    private fun smbConfig(): SmbConfig = SmbConfig.builder()
+        .withTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .withSoTimeout(timeoutMs)
+        .withDfsEnabled(false)
+        // SMBJ asks its SocketFactory for a connected socket; ours
+        // tunnels through the proxy. bypassLocal (the default) keeps
+        // the usual LAN NAS direct, with SMBJ's own factory.
+        .apply {
+            if (proxy.shouldProxy(config.host)) {
+                withSocketFactory(
+                    ProxySocketFactory(proxy, proxyPassword, timeoutMs),
+                )
+            }
+        }
+        .build()
 
     private fun authContext(): AuthenticationContext {
         val rawUser = config.username.trim()

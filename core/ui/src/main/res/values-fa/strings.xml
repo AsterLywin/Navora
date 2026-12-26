@@ -33,6 +33,8 @@
     <string name="menu_back">بازگشت</string>
     <string name="selection_count">%1$d انتخاب شده</string>
     <string name="selection_mode">حالت چندانتخابی</string>
+    <string name="multi_select_title">حالت چند انتخابی</string>
+    <string name="action_home">خانه</string>
     <string name="action_select_all">انتخاب همه</string>
     <string name="action_invert_selection">معکوس کردن انتخاب</string>
     <string name="action_close_selection">بستن انتخاب</string>

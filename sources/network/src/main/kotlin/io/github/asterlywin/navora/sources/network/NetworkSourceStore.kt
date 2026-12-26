@@ -94,6 +94,33 @@ class NetworkSourceStore(
         return additions.size
     }
 
+    /**
+     * Import with sniffed mime types (audit 20 HLS probe): same dedupe
+     * and cap as [importStations], carrying the probed HLS mime.
+     */
+    @Synchronized
+    fun importStationsWithMime(
+        imported: List<Triple<String, String, String?>>,
+    ): Int {
+        val known = _stations.value.map { it.url }.toMutableSet()
+        val additions = mutableListOf<RadioStation>()
+        for ((name, url, mime) in imported) {
+            if (_stations.value.size + additions.size >=
+                NetworkStoreCodec.MAX_STATIONS
+            ) {
+                break
+            }
+            val station = RadioStation(newId(), name, url, mime).sanitized()
+            if (!station.isValid || !known.add(station.url)) continue
+            additions += station
+        }
+        if (additions.isNotEmpty()) {
+            _stations.value = _stations.value + additions
+            persistStations()
+        }
+        return additions.size
+    }
+
     @Synchronized
     fun removeStation(id: String) {
         _stations.value = _stations.value.filterNot { it.id == id }

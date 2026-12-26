@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.core.database
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -36,8 +37,18 @@ interface TrackDao {
     )
     fun search(query: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT DISTINCT folderPath FROM tracks WHERE source = 'MEDIASTORE' ORDER BY folderPath")
-    fun observeFolders(): Flow<List<String>>
+    /**
+     * Every excludable folder: MediaStore relative paths and SAF
+     * (root, relative path) pairs. The repository turns these into
+     * FolderExclusions keys; SAF used to be missing here, so its folders
+     * could not be excluded at all.
+     */
+    @Query(
+        """SELECT DISTINCT source, folderPath, sourceRoot FROM tracks
+           WHERE source IN ('MEDIASTORE', 'SAF')
+           ORDER BY source, folderPath""",
+    )
+    fun observeFolders(): Flow<List<FolderRow>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(tracks: List<TrackEntity>)
@@ -100,7 +111,52 @@ interface TrackDao {
         lastPlayedAtMs: Long,
         totalListenedMs: Long,
     )
+
+    /**
+     * On-the-fly ReplayGain analysis result (audit 12). Only fills the
+     * track gain/peak when no tag value exists, so a later tag read or a
+     * user's tagged file always wins over the estimate.
+     */
+    @Query(
+        """UPDATE tracks SET replayGainTrackDb = :gainDb,
+           replayGainTrackPeak = :peak
+           WHERE id = :id AND replayGainTrackDb IS NULL""",
+    )
+    suspend fun setAnalyzedReplayGain(id: Long, gainDb: Float, peak: Float): Int
+
+    /** Custom album cover (audit 18): every track of the album. */
+    @Query(
+        """UPDATE tracks SET artworkUri = :uri
+           WHERE album = :album COLLATE NOCASE
+             AND albumArtist = :albumArtist COLLATE NOCASE""",
+    )
+    suspend fun setArtworkForAlbum(
+        album: String,
+        albumArtist: String,
+        uri: String?,
+    ): Int
+
+    /** Custom artist cover (audit 18): every track by the artist. */
+    @Query(
+        """UPDATE tracks SET artworkUri = :uri
+           WHERE artist = :artist COLLATE NOCASE
+              OR albumArtist = :artist COLLATE NOCASE""",
+    )
+    suspend fun setArtworkForArtist(artist: String, uri: String?): Int
 }
+
+/** One excludable folder row (see [TrackDao.observeFolders]). */
+data class FolderRow(
+    val source: String,
+    val folderPath: String,
+    val sourceRoot: String,
+)
+
+/** Playlist track joined with its membership timestamp (v6). */
+data class PlaylistTrackRow(
+    @Embedded val track: TrackEntity,
+    val addedAtMs: Long,
+)
 
 data class PlaylistWithCount(
     val id: Long,
@@ -115,6 +171,7 @@ data class PlaylistWithCount(
     val resumeTrackId: Long? = null,
     val resumePositionMs: Long = 0L,
     val resumeIndex: Int = -1,
+    val shuffle: Boolean = false,
 )
 
 @Dao
@@ -122,7 +179,7 @@ interface PlaylistDao {
 
     @Query(
         """
-        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount, p.kind, p.autoUpdate, p.rules, p.modifiedAtMs, p.groupName, p.resumeTrackId, p.resumePositionMs, p.resumeIndex
+        SELECT p.id, p.name, p.createdAtMs, COUNT(pt.trackId) AS trackCount, p.kind, p.autoUpdate, p.rules, p.modifiedAtMs, p.groupName, p.resumeTrackId, p.resumePositionMs, p.resumeIndex, p.shuffle
         FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId = p.id
         GROUP BY p.id ORDER BY p.name COLLATE NOCASE
         """,
@@ -138,6 +195,13 @@ interface PlaylistDao {
     /** W7: stamp a content change for the manager's modified sort. */
     @Query("UPDATE playlists SET modifiedAtMs = :modifiedAtMs WHERE id = :id")
     suspend fun touch(id: Long, modifiedAtMs: Long)
+
+    /** Per-playlist shuffle toggle (v7); stamps modified like setGroup. */
+    @Query(
+        "UPDATE playlists SET shuffle = :shuffle, " +
+            "modifiedAtMs = :modifiedAtMs WHERE id = :id",
+    )
+    suspend fun setShuffle(id: Long, shuffle: Boolean, modifiedAtMs: Long)
 
     /** Move a playlist into a group (folder); null ungroups it. */
     @Query(
@@ -213,16 +277,22 @@ interface PlaylistDao {
 
     @Query(
         """
-        SELECT tracks.* FROM playlist_tracks
+        SELECT tracks.*, playlist_tracks.addedAtMs AS addedAtMs
+        FROM playlist_tracks
         JOIN tracks ON tracks.id = playlist_tracks.trackId
         WHERE playlist_tracks.playlistId = :playlistId
         ORDER BY playlist_tracks.position
         """,
     )
-    fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>>
+    fun observePlaylistTracks(playlistId: Long): Flow<List<PlaylistTrackRow>>
 
     @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position")
     suspend fun playlistTrackIds(playlistId: Long): List<Long>
+
+    @Query(
+        "SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position",
+    )
+    suspend fun playlistTrackRows(playlistId: Long): List<PlaylistTrackEntity>
 
     /** Every smart playlist's track ids in one query (refresh must not N+1). */
     @Query(
@@ -233,11 +303,33 @@ interface PlaylistDao {
     )
     suspend fun smartPlaylistTracks(): List<PlaylistTrackEntity>
 
+    /**
+     * Replaces the membership/order. A track that was already a member
+     * keeps its original [PlaylistTrackEntity.addedAtMs] (reordering,
+     * sorting or a smart refresh must not reset "date added to list");
+     * genuinely new members are stamped [addedAtMs]. Duplicate track ids
+     * consume the old timestamps occurrence by occurrence.
+     */
     @Transaction
-    suspend fun replaceTracks(playlistId: Long, trackIds: List<Long>) {
+    suspend fun replaceTracks(
+        playlistId: Long,
+        trackIds: List<Long>,
+        addedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        val previous = HashMap<Long, ArrayDeque<Long>>()
+        for (row in playlistTrackRows(playlistId)) {
+            previous.getOrPut(row.trackId) { ArrayDeque() }.addLast(row.addedAtMs)
+        }
         clearTracks(playlistId)
         insertTracks(trackIds.mapIndexed { index, trackId ->
-            PlaylistTrackEntity(playlistId = playlistId, position = index, trackId = trackId)
+            PlaylistTrackEntity(
+                playlistId = playlistId,
+                position = index,
+                trackId = trackId,
+                // 0 (pre-v6 membership) stays 0: unknown, not "added now".
+                addedAtMs = previous[trackId]?.removeFirstOrNull()
+                    ?: addedAtMs.coerceAtLeast(0L),
+            )
         })
     }
 }

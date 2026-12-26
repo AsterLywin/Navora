@@ -36,6 +36,14 @@ enum class TrackSort {
     LAST_PLAYED,
     SIZE,
     TRACK_NUMBER,
+    /** File last-modified time ([Track.dateModifiedMs]); 0 = unknown, sorts last. */
+    DATE_MODIFIED,
+    /**
+     * When the track was added to the playlist being sorted
+     * ([Track.playlistAddedAtMs]); only meaningful inside a playlist,
+     * 0 = unknown (pre-v6 membership), sorts last.
+     */
+    DATE_ADDED_TO_PLAYLIST,
 }
 
 /**
@@ -80,6 +88,21 @@ data class Track(
     val sourceRoot: String = "",
     /** Sidecar .lrc/.txt next to the audio file, when one was found. */
     val lyricsUri: String? = null,
+    /**
+     * Real file name with extension (MediaStore DISPLAY_NAME, SAF/network
+     * document name). Empty when the source never knew it (radio, old rows
+     * before the v6 rescan) — file-name sort then falls back to the URI.
+     */
+    val fileName: String = "",
+    /** File last-modified time in ms (MediaStore DATE_MODIFIED, SAF/network
+     *  document lastModified); 0 = unknown. */
+    val dateModifiedMs: Long = 0L,
+    /**
+     * Playlist membership timestamp, stamped only on tracks read through a
+     * playlist (repository playlist queries); 0 everywhere else and for
+     * memberships created before Room v6. Never persisted on the track row.
+     */
+    val playlistAddedAtMs: Long = 0L,
 ) {
     val artistDisplay: String get() = artist.ifBlank { albumArtist }
 }
@@ -184,6 +207,8 @@ data class Playlist(
     val resumeTrackId: Long? = null,
     val resumePositionMs: Long = 0L,
     val resumeIndex: Int = -1,
+    /** Per-playlist shuffle (v7): playing this playlist shuffles it. */
+    val shuffle: Boolean = false,
 ) {
     val isSmart: Boolean get() = kind == PlaylistKind.SMART
 

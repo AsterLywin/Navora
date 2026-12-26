@@ -226,6 +226,26 @@ class QueueManager(private val random: Random = Random.Default) {
         original = original.map { if (it.id == id) it.copy(rating = value) else it }
     }
 
+    /**
+     * Fill analyzed ReplayGain into queued copies of [id] that have no
+     * tag gain yet (analysis never overwrites tag values, mirroring
+     * the DAO guard), so the gain applies live to the current track
+     * and to later plays from this same queue.
+     */
+    fun updateReplayGain(id: Long, gainDb: Float, peak: Float) {
+        fun fill(track: Track): Track =
+            if (track.id == id && track.replayGainTrackDb == null) {
+                track.copy(
+                    replayGainTrackDb = gainDb,
+                    replayGainTrackPeak = track.replayGainTrackPeak ?: peak,
+                )
+            } else {
+                track
+            }
+        order = order.map(::fill)
+        original = original.map(::fill)
+    }
+
     fun clear() {
         original = emptyList()
         order = emptyList()

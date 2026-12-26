@@ -43,9 +43,13 @@ class MediaStoreScannerTest {
         album: Any? = "Album",
         duration: Any? = 180_000L,
         track: Any? = 1001,
+        relativePath: Any? = "Music/",
+        displayName: Any? = "song-$id.mp3",
+        dateModified: Any? = 1_700_100_000L,
     ): Array<Any?> = arrayOf(
         id, title, artist, album, 7L, 2020, duration, track,
-        "Music/", 1_700_000_000L, 5_000_000L, "audio/mpeg",
+        relativePath, 1_700_000_000L, 5_000_000L, "audio/mpeg",
+        displayName, dateModified,
     )
 
     @Test
@@ -79,6 +83,38 @@ class MediaStoreScannerTest {
         assertEquals(listOf(1L, 2L), tracks.map { it.id })
         assertTrue(provider.queries >= 2)
     }
+
+    @Test
+    fun `display name and modified date land on the track`() = runBlocking {
+        provider.rows = listOf(
+            row(1L, "Good Song", displayName = "good-song.mp3"),
+        )
+        val track = MediaStoreScanner(context.contentResolver)
+            .scan(readReplayGain = false).single()
+        assertEquals("good-song.mp3", track.fileName)
+        assertEquals(1_700_100_000_000L, track.dateModifiedMs)
+        assertEquals(1_700_000_000L, track.dateAddedSec)
+    }
+
+    @Test
+    fun `hidden folders and files drop only when setting is off`() =
+        runBlocking {
+            provider.rows = listOf(
+                row(1L, "Visible"),
+                row(2L, "In Hidden", relativePath = "Music/.secret/"),
+                row(3L, "Dot File", displayName = ".hidden.mp3"),
+            )
+            val scanner = MediaStoreScanner(context.contentResolver)
+            assertEquals(
+                listOf(1L, 2L, 3L),
+                scanner.scan(readReplayGain = false).map { it.id },
+            )
+            assertEquals(
+                listOf(1L),
+                scanner.scan(readReplayGain = false, showHiddenFolders = false)
+                    .map { it.id },
+            )
+        }
 
     @Test
     fun `empty library scans to empty list`() = runBlocking {
@@ -119,6 +155,8 @@ class MediaStoreScannerTest {
                 MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.TRACK,
                 MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.DATE_ADDED,
                 MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.MIME_TYPE,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.DATE_MODIFIED,
             )
             for (row in rows) {
                 val byName = coreOrder.zip(row.toList()).toMap()

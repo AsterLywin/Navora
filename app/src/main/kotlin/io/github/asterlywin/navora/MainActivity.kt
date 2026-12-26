@@ -1,8 +1,10 @@
 package io.github.asterlywin.navora
 
 import android.Manifest
+import android.app.Activity
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
@@ -11,10 +13,6 @@ import android.media.AudioManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.net.Uri
@@ -28,23 +26,56 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -55,25 +86,31 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,13 +124,16 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -110,16 +150,30 @@ import io.github.asterlywin.navora.core.database.NavoraDatabase
 import io.github.asterlywin.navora.core.media.LyricsLoader
 import io.github.asterlywin.navora.core.media.LyricsSidecarWriter
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
+import io.github.asterlywin.navora.core.domain.PlaybackStatsPolicy
+import io.github.asterlywin.navora.core.dspmath.GenreEq
+import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.media.ReplayGainAnalyzer
 import io.github.asterlywin.navora.core.media.TagEditor
 import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.GoToTarget
+import io.github.asterlywin.navora.core.model.Playlist
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.playlistSections
+import io.github.asterlywin.navora.core.model.BackupRestoreMode
+import io.github.asterlywin.navora.core.model.BackupRestoreOptions
+import io.github.asterlywin.navora.core.model.BackupSection
 import io.github.asterlywin.navora.core.model.NavoraBackup
+import io.github.asterlywin.navora.core.model.FolderExclusions
+import io.github.asterlywin.navora.core.model.ScanRules
 import io.github.asterlywin.navora.core.model.TrackSource
+import io.github.asterlywin.navora.core.playlistformat.M3u
+import io.github.asterlywin.navora.core.playlistformat.Xspf
 import io.github.asterlywin.navora.core.settingsschema.BackupCodec
 import io.github.asterlywin.navora.core.settingsschema.BackupError
 import io.github.asterlywin.navora.core.settingsschema.BackupResult
 import io.github.asterlywin.navora.core.settingsschema.AppLanguage
+import io.github.asterlywin.navora.core.settingsschema.AppearanceLogic
 import io.github.asterlywin.navora.core.settingsschema.ButtonAction
 import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
@@ -127,18 +181,21 @@ import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.tempoAfterSteps
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
-import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskEmblem
+import io.github.asterlywin.navora.core.ui.NightBoundary
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.LinearSeekBar
-import io.github.asterlywin.navora.core.ui.ShakeDetector
 import io.github.asterlywin.navora.core.ui.GestureFeedback
 import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
+import io.github.asterlywin.navora.core.ui.SelectionActionBar
+import io.github.asterlywin.navora.core.ui.SelectionHeader
+import io.github.asterlywin.navora.core.ui.SelectionToolbarState
 import io.github.asterlywin.navora.feature.dsp.DspScreen
 import io.github.asterlywin.navora.feature.library.LibraryScreen
+import io.github.asterlywin.navora.feature.library.LibraryTab
 import io.github.asterlywin.navora.feature.library.LibraryViewModel
 import io.github.asterlywin.navora.feature.nowplaying.BookmarkManagerScreen
 import io.github.asterlywin.navora.feature.nowplaying.NowPlayingScreen
@@ -157,6 +214,7 @@ import io.github.asterlywin.navora.core.settingsschema.ThemeFileError
 import io.github.asterlywin.navora.core.settingsschema.ThemeFileResult
 import io.github.asterlywin.navora.player.api.VolumeDoublePressDetector
 import io.github.asterlywin.navora.player.service.ServicePlaybackController
+import io.github.asterlywin.navora.player.service.AppFinisher
 import io.github.asterlywin.navora.sources.local.LocalMusicSource
 import io.github.asterlywin.navora.sources.local.SafLibrary
 import io.github.asterlywin.navora.sources.network.CredentialStore
@@ -170,6 +228,9 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -177,7 +238,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var container: AppContainer
     private val volumeDoublePress = VolumeDoublePressDetector()
-    private var pendingExternalUri by mutableStateOf<Uri?>(null)
+    private var pendingExternalUris by mutableStateOf<List<Uri>>(emptyList())
     private var pendingShortcut by mutableStateOf<String?>(null)
     private var pendingVoiceQuery by mutableStateOf<String?>(null)
 
@@ -205,7 +266,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         container = AppContainer(applicationContext)
-        pendingExternalUri = extractAudioUri(intent)
+        // Idle auto-close closes the app, not just the service:
+        // the service invokes this while an Activity exists.
+        AppFinisher.finishActivity = { finishAndRemoveTask() }
+        pendingExternalUris = extractExternalUris(intent)
         pendingShortcut = intent?.getStringExtra(EXTRA_SHORTCUT)
         pendingVoiceQuery = extractVoiceQuery(intent)
         setContent {
@@ -254,6 +318,78 @@ class MainActivity : ComponentActivity() {
                     container.themeStore.get(settings.activeFileThemeId)
                 }
             }
+            // Batch E day/night slots: same IO load as the legacy file
+            // theme; a missing/corrupt slot theme stays null and the
+            // slot's ready theme paints instead.
+            val dayFileTheme by produceState<FileTheme?>(
+                initialValue = null,
+                settings.dayFileThemeId,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    container.themeStore.get(settings.dayFileThemeId)
+                }
+            }
+            val nightFileTheme by produceState<FileTheme?>(
+                initialValue = null,
+                settings.nightFileThemeId,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    container.themeStore.get(settings.nightFileThemeId)
+                }
+            }
+            // Darkness of the palette NavoraTheme will resolve, so the
+            // cover tint is normalized for the right background. Same
+            // pure resolver the theme paints from.
+            val systemDark = isSystemInDarkTheme()
+            val coverDark = AppearanceLogic.resolveTheme(
+                settings = settings,
+                systemDark = systemDark,
+                nightNow = settings.nightScheduleEnabled &&
+                    NightBoundary.isNightAt(
+                        java.time.LocalDateTime.now().hour,
+                        settings.nightStartHour,
+                        settings.nightEndHour,
+                    ),
+                legacyFileThemeDark = fileTheme?.dark,
+                dayFileThemeDark = dayFileTheme?.dark,
+                nightFileThemeDark = nightFileTheme?.dark,
+            ).dark
+            // Adaptive cover tint: decode the current cover off-main
+            // whenever the track (or darkness) changes; position ticks
+            // never reach here (distinct on artwork+uri).
+            val coverTintArgb by produceState<Long?>(
+                initialValue = null,
+                settings.adaptiveCoverTint,
+                coverDark,
+            ) {
+                if (!settings.adaptiveCoverTint) {
+                    value = null
+                    return@produceState
+                }
+                container.controller.state
+                    .map { it.currentTrack }
+                    .distinctUntilChanged { a, b ->
+                        a?.artworkUri == b?.artworkUri && a?.uri == b?.uri
+                    }
+                    .collectLatest { track ->
+                        value = if (track == null) {
+                            null
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                val bitmap = decodeCoverBitmap(
+                                    applicationContext, track,
+                                )
+                                try {
+                                    bitmap?.let {
+                                        dominantCoverTint(it, coverDark)
+                                    }
+                                } finally {
+                                    bitmap?.recycle()
+                                }
+                            }
+                        }
+                    }
+            }
             NavoraTheme(
                 themeMode = settings.themeMode,
                 nightScheduleEnabled = settings.nightScheduleEnabled,
@@ -264,13 +400,22 @@ class MainActivity : ComponentActivity() {
                 fontChoice = settings.fontChoice,
                 textScalePercent = settings.textScalePercent,
                 fileTheme = fileTheme,
+                separateDayNightThemes = settings.separateDayNightThemes,
+                dayReadyTheme = settings.dayReadyTheme,
+                nightReadyTheme = settings.nightReadyTheme,
+                dayFileTheme = dayFileTheme,
+                nightFileTheme = nightFileTheme,
+                adaptiveCoverTint = settings.adaptiveCoverTint,
+                coverTintArgb = coverTintArgb,
+                uiScalePercent = settings.uiScalePercent,
+                layoutForce = settings.layoutForce,
             ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     NavoraApp(
                         container = container,
                         settings = settings,
-                        externalUri = pendingExternalUri,
-                        onExternalConsumed = { pendingExternalUri = null },
+                        externalUris = pendingExternalUris,
+                        onExternalConsumed = { pendingExternalUris = emptyList() },
                         onLanguageChanged = { recreate() },
                         shortcut = pendingShortcut,
                         onShortcutConsumed = { pendingShortcut = null },
@@ -282,9 +427,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Settings durability: a fast kill after backgrounding must
+        // not eat the last change still in its debounce window.
+        if (::container.isInitialized) container.settingsStore.flush()
+    }
+
+    override fun onDestroy() {
+        AppFinisher.finishActivity = null
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        pendingExternalUri = extractAudioUri(intent)
+        pendingExternalUris = extractExternalUris(intent)
         pendingShortcut = intent.getStringExtra(EXTRA_SHORTCUT)
         pendingVoiceQuery = extractVoiceQuery(intent)
     }
@@ -358,6 +515,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val MAX_EXTERNAL_URIS = 500
         const val EXTRA_SHORTCUT = "shortcut"
         const val SHORTCUT_RESUME = "resume"
         const val SHORTCUT_SHUFFLE_ALL = "shuffle_all"
@@ -365,30 +523,59 @@ class MainActivity : ComponentActivity() {
         const val SHORTCUT_NOW_PLAYING = "now_playing"
     }
 
-    private fun extractAudioUri(intent: Intent?): Uri? = when (intent?.action) {
-        Intent.ACTION_VIEW -> intent.data
-        // A hostile/buggy sender can put any type in EXTRA_STREAM; the typed
-        // getter throws ClassCastException on a mismatch, so cast safely.
-        Intent.ACTION_SEND -> runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-            }
-        }.getOrNull()
-        else -> null
+    /**
+     * Audio/playlist URIs from VIEW (one), SEND (one) and SEND_MULTIPLE
+     * (many, in sender order). A hostile/buggy sender can put any type in
+     * EXTRA_STREAM; the typed getters throw on a mismatch, so cast safely
+     * and drop non-Uri entries. Capped so a share bomb cannot queue
+     * thousands of tag reads.
+     */
+    private fun extractExternalUris(intent: Intent?): List<Uri> {
+        val uris = when (intent?.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            Intent.ACTION_SEND -> listOfNotNull(
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(
+                            Intent.EXTRA_STREAM,
+                            Uri::class.java,
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                    }
+                }.getOrNull(),
+            )
+            Intent.ACTION_SEND_MULTIPLE -> runCatching {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableArrayListExtra(
+                        Intent.EXTRA_STREAM,
+                        Uri::class.java,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+            }.getOrNull().orEmpty()
+            else -> emptyList()
+        }
+        return uris.distinct().take(MAX_EXTERNAL_URIS)
     }
 }
 
 /** Manual dependency container: small, explicit, no framework magic. */
 class AppContainer(context: Context) {
     val repository = LibraryRepository(NavoraDatabase.get(context))
-    val scanner = MediaStoreScanner(context.contentResolver)
+    val scanner = MediaStoreScanner(context.contentResolver, context.cacheDir)
     val settingsStore = SettingsStore(context)
-    val localSource = LocalMusicSource(scanner, repository) {
-        settingsStore.settings.value.skipShortTracksSeconds
-    }
+    val localSource = LocalMusicSource(
+        scanner,
+        repository,
+        skipShortTracksSeconds = {
+            settingsStore.settings.value.skipShortTracksSeconds
+        },
+        showHiddenFolders = { settingsStore.settings.value.showHiddenFolders },
+    )
     val safLibrary = SafLibrary(context.applicationContext)
     val tagEditor = TagEditor(context.contentResolver, context.cacheDir)
     val lyricsLoader = LyricsLoader(context.contentResolver, tagEditor)
@@ -408,6 +595,14 @@ class AppContainer(context: Context) {
     )
     val themeStore = ThemeStore(context.filesDir)
     val excludedFolders = MutableStateFlow<Set<String>>(emptySet())
+
+    init {
+        // Auto snapshot + smart playlists respect excluded folders even
+        // though they never pass through the library UI filter.
+        repository.excludedFoldersProvider = {
+            settingsStore.settings.value.excludedFolders
+        }
+    }
 }
 
 internal enum class Destination { LIBRARY, PLAYLISTS, FILES, SOUND, SETTINGS }
@@ -449,7 +644,7 @@ internal class NavBackStack(
 private fun NavoraApp(
     container: AppContainer,
     settings: io.github.asterlywin.navora.core.settingsschema.NavoraSettings,
-    externalUri: Uri?,
+    externalUris: List<Uri>,
     onExternalConsumed: () -> Unit,
     onLanguageChanged: () -> Unit,
     shortcut: String? = null,
@@ -475,6 +670,21 @@ private fun NavoraApp(
         ),
     ) { NavBackStack() }
     var destination by rememberSaveable { mutableStateOf(backStack.current) }
+    // AIMP-structure shell state: modal drawer, the library tab mirrored
+    // for the top-bar tabs / drawer selection, a one-shot tab request for
+    // LibraryScreen, and a one-shot bottom-toolbar action for it
+    // ("add"/"select"/"sort"/"search"/"stats"/"refresh"/"view"). The
+    // cleared by the library callbacks once applied, so re-entering the
+    // library never replays a stale one.
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var libraryTab by rememberSaveable { mutableStateOf(LibraryTab.SONGS) }
+    var requestedTab by remember { mutableStateOf<LibraryTab?>(null) }
+    var shellAction by remember { mutableStateOf<String?>(null) }
+    // Library multi-select bridge: the visible library track list
+    // publishes its selection here; while active the shell top bar
+    // becomes the selection header and the bottom toolbar becomes
+    // the selection toolbar (AIMP), mini-player untouched between.
+    val selectionToolbar = remember { SelectionToolbarState() }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     // W7 dedicated managers opened from Playlists (audit G12): a layer over
     // the content like now-playing, not a peer destination. "QUEUE" /
@@ -491,11 +701,30 @@ private fun NavoraApp(
         destination = backStack.current
         canGoBack = backStack.canGoBack
     }
-    // System back: close the manager layer, then the now-playing layer,
-    // then pop the content stack; only at the root does back leave the
-    // app (audit G1).
-    BackHandler(enabled = managerOverlay != null || nowPlayingOpen || canGoBack) {
-        if (managerOverlay != null) {
+    fun closeDrawer() {
+        scope.launch { drawerState.close() }
+    }
+    /** Drawer/top-bar library entry: land on a specific library tab. */
+    fun goLibraryTab(tab: LibraryTab) {
+        libraryTab = tab
+        requestedTab = tab
+        navigate(Destination.LIBRARY)
+    }
+    /** Queue/bookmark manager as a layer over the current destination. */
+    fun openManager(which: String) {
+        nowPlayingOpen = false
+        managerOverlay = which
+    }
+    // System back: close the drawer first, then the manager layer, then
+    // the now-playing layer, then pop the content stack; only at the
+    // root does back leave the app (audit G1).
+    BackHandler(
+        enabled = drawerState.isOpen || managerOverlay != null ||
+            nowPlayingOpen || canGoBack,
+    ) {
+        if (drawerState.isOpen) {
+            closeDrawer()
+        } else if (managerOverlay != null) {
             managerOverlay = null
         } else if (nowPlayingOpen) {
             nowPlayingOpen = false
@@ -627,38 +856,11 @@ private fun NavoraApp(
             GestureAction.TEMPO -> tempoSteps(1)
         }
     }
-    // Shake for next track; sensor only registered while enabled.
-    DisposableEffect(settings.shakeEnabled, settings.shakeSensitivity) {
-        if (!settings.shakeEnabled) {
-            onDispose { }
-        } else {
-            val sensorManager =
-                context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-            val accelerometer =
-                sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            val detector = ShakeDetector(settings.shakeSensitivity)
-            val listener = object : SensorEventListener {
-                override fun onSensorChanged(event: SensorEvent) {
-                    if (detector.feed(
-                            event.values[0], event.values[1], event.values[2],
-                            event.timestamp / 1_000_000L,
-                        )
-                    ) {
-                        container.controller.next()
-                        showGestureFeedback(GestureAction.NEXT_TRACK)
-                    }
-                }
-
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-            }
-            if (sensorManager != null && accelerometer != null) {
-                sensorManager.registerListener(
-                    listener, accelerometer, SensorManager.SENSOR_DELAY_GAME,
-                )
-            }
-            onDispose { sensorManager?.unregisterListener(listener) }
-        }
-    }
+    // Shake-for-next lives in the playback service now: it works
+    // with the screen off / no Activity, registers only while
+    // playing a non-empty queue, and ignores pocket shakes via the
+    // proximity sensor. (The gesture-feedback flash for shake went
+    // with it; the track change itself is the feedback.)
     var scanning by remember { mutableStateOf(false) }
     var scanFailed by remember { mutableStateOf(false) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
@@ -677,10 +879,8 @@ private fun NavoraApp(
     }
     var downloadedUpdate by remember { mutableStateOf<java.io.File?>(null) }
     val snackbar = remember { SnackbarHostState() }
-    val configuration = LocalConfiguration.current
-    // Landscape phones and tablets get a navigation rail (phase 5 layout).
-    val wideLayout = configuration.screenWidthDp >= 600 ||
-        configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // No navigation rail/bar in any width: the AIMP shell navigates by
+    // drawer + top-bar tabs + bottom toolbar, wide layouts included.
 
     val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -750,6 +950,8 @@ private fun NavoraApp(
         val result = container.safLibrary.scan(
             root,
             includeSubfolders = settings.scanSubfolders,
+            showHiddenFolders = settings.showHiddenFolders,
+            skipShortTracksSeconds = settings.skipShortTracksSeconds,
         )
         return result.mapCatching { scan ->
             container.repository.applySafScan(root, scan.tracks)
@@ -774,13 +976,31 @@ private fun NavoraApp(
     LaunchedEffect(settings.excludedFolders) {
         container.excludedFolders.value = settings.excludedFolders
     }
-    // Phase 2 behaviour settings reach the playback service live.
-    LaunchedEffect(settings.autoBookmark) {
-        container.controller.setAutoBookmarkEnabled(settings.autoBookmark)
+    // Skip-short / hidden-folder changes only bite on the next scan;
+    // rescan (debounced, slider drags coalesce) so the library reflects
+    // the setting immediately instead of at some later manual refresh.
+    // The first composition is skipped: the start-up scans already use
+    // the loaded values, and a settings-load change after that is a real
+    // change worth rescanning for.
+    var scanRulesSeen by remember { mutableStateOf(false) }
+    LaunchedEffect(settings.skipShortTracksSeconds, settings.showHiddenFolders) {
+        if (!scanRulesSeen) {
+            scanRulesSeen = true
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(800)
+        if (hasPermission) rescan()
+        settings.safRoots.forEach { root ->
+            if (container.safLibrary.hasPersistedPermission(root)) {
+                runCatching { scanSafRoot(root) }
+                    .onFailure { Log.e("NavoraApp", "SAF rescan failed", it) }
+            }
+        }
     }
-    LaunchedEffect(settings.smartShuffle) {
-        container.controller.setSmartShuffle(settings.smartShuffle)
-    }
+    // autoBookmark/smartShuffle reach the service through the
+    // settings mirror (cold load included), not from here: an
+    // Activity effect with pre-load defaults could override the
+    // persisted values on a cold start.
     // Rescan when the media store changes under us (W5: setting can stop
     // the observer; toggling it cancels/restarts this effect).
     LaunchedEffect(hasPermission, settings.scanOnMediaChange) {
@@ -800,31 +1020,97 @@ private fun NavoraApp(
         }
     }
 
-    // A file opened from a file manager: insert it as an external track and play it.
-    LaunchedEffect(externalUri) {
-        val uri = externalUri ?: return@LaunchedEffect
+    // Files opened/shared from a file manager: one audio file, several
+    // (SEND_MULTIPLE, queued in sender order), and/or playlist files
+    // (m3u/m3u8/xspf, imported as a playlist and queued). Explicit opens
+    // always play when importPlayImmediately is on; skip-short only
+    // keeps known-short files out of the library, never out of the queue
+    // the user just asked for.
+    LaunchedEffect(externalUris) {
+        if (externalUris.isEmpty()) return@LaunchedEffect
+        val uris = externalUris
         onExternalConsumed()
-        val track = withContext(Dispatchers.IO) { externalTrack(context, uri, container) }
-        if (track != null) {
-            try {
-                container.repository.upsertExternal(track)
-                if (settings.importPlayImmediately) {
-                    container.controller.playQueue(listOf(track), 0)
-                    nowPlayingOpen = true
+        // Cold open from a file manager: importPlayImmediately (and
+        // skip-short below) must be the persisted values, not the
+        // pre-load defaults. Bounded so a broken store cannot hang
+        // the open forever.
+        kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+            container.settingsStore.loaded.first { it }
+        }
+        val loadedSettings = container.settingsStore.settings.value
+        try {
+            val queue = mutableListOf<Track>()
+            var importedPlaylistTracks = 0
+            var addedToLibrary = 0
+            for (uri in uris) {
+                if (isPlaylistUri(context, uri)) {
+                    val imported = withContext(Dispatchers.IO) {
+                        importExternalPlaylist(context, uri, container)
+                    }
+                    if (imported != null) {
+                        queue += imported
+                        importedPlaylistTracks += imported.size
+                    }
                 } else {
+                    val track = withContext(Dispatchers.IO) {
+                        externalTrack(context, uri, container)
+                    } ?: continue
+                    if (ScanRules.keepScanned(
+                            track,
+                            showHiddenFolders = true,
+                            skipShortTracksSeconds =
+                                settings.skipShortTracksSeconds,
+                        )
+                    ) {
+                        container.repository.upsertExternal(track)
+                        addedToLibrary++
+                    }
+                    queue += track
+                }
+            }
+            when {
+                queue.isEmpty() -> scope.launch {
+                    snackbar.showSnackbar(
+                        resources.getString(R.string.external_open_failed),
+                    )
+                }
+                loadedSettings.importPlayImmediately -> {
+                    container.controller.playQueue(queue, 0)
+                    nowPlayingOpen = true
+                    if (importedPlaylistTracks > 0) {
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                resources.getString(
+                                    R.string.external_playlist_imported,
+                                    importedPlaylistTracks,
+                                ),
+                            )
+                        }
+                    }
+                }
+                else -> {
                     // W5: add to the library and show it, without playing.
                     navigate(Destination.LIBRARY)
                     scope.launch {
                         snackbar.showSnackbar(
-                            resources.getString(R.string.external_added_to_library),
+                            if (importedPlaylistTracks > 0) {
+                                resources.getString(
+                                    R.string.external_playlist_imported,
+                                    importedPlaylistTracks,
+                                )
+                            } else {
+                                resources.getString(
+                                    R.string.external_added_to_library,
+                                )
+                            },
                         )
                     }
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("NavoraApp", "Opening external file failed", e)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("NavoraApp", "Opening external files failed", e)
         }
     }
 
@@ -835,15 +1121,45 @@ private fun NavoraApp(
             return@LaunchedEffect
         }
         onShortcutConsumed()
+        // Per-playlist launcher shortcut (audit 18).
+        if (action.startsWith("playlist:")) {
+            val playlistId = action.removePrefix("playlist:")
+                .toLongOrNull()
+            if (playlistId != null) {
+                val (tracks, shuffle) = withContext(Dispatchers.IO) {
+                    val loaded = runCatching {
+                        container.repository.playlistTracksOnce(playlistId)
+                    }.onFailure {
+                        Log.e("NavoraApp", "Playlist shortcut failed", it)
+                    }.getOrDefault(emptyList())
+                    // Per-playlist shuffle (v7) applies to shortcuts too.
+                    val flag = runCatching {
+                        container.repository.playlistsOnce()
+                            .firstOrNull { it.id == playlistId }?.shuffle
+                    }.getOrNull() ?: false
+                    loaded to flag
+                }
+                if (tracks.isNotEmpty()) {
+                    container.controller.playQueue(tracks, 0, 0L, shuffle)
+                    nowPlayingOpen = true
+                }
+            }
+            return@LaunchedEffect
+        }
         when (action) {
             MainActivity.SHORTCUT_RESUME -> container.controller.play()
             MainActivity.SHORTCUT_NOW_PLAYING -> nowPlayingOpen = true
             MainActivity.SHORTCUT_SHUFFLE_ALL -> {
-                val tracks = withContext(Dispatchers.IO) {
-                    runCatching { container.repository.allTracksOnce() }
-                        .onFailure { Log.e("NavoraApp", "Load tracks failed", it) }
-                        .getOrDefault(emptyList())
-                }
+                val tracks = FolderExclusions.filterVisible(
+                    withContext(Dispatchers.IO) {
+                        runCatching { container.repository.allTracksOnce() }
+                            .onFailure {
+                                Log.e("NavoraApp", "Load tracks failed", it)
+                            }
+                            .getOrDefault(emptyList())
+                    },
+                    settings.excludedFolders,
+                )
                 if (tracks.isNotEmpty()) {
                     container.controller.playQueue(tracks, 0, 0L, shuffle = true)
                     nowPlayingOpen = true
@@ -854,7 +1170,10 @@ private fun NavoraApp(
                     runCatching { container.repository.allTracksOnce() }
                         .onFailure { Log.e("NavoraApp", "Load tracks failed", it) }
                         .getOrDefault(emptyList())
-                }.filter { it.isFavorite }
+                }.filter {
+                    it.isFavorite &&
+                        !FolderExclusions.isExcluded(it, settings.excludedFolders)
+                }
                 if (tracks.isNotEmpty()) {
                     container.controller.playQueue(tracks, 0)
                     nowPlayingOpen = true
@@ -863,16 +1182,148 @@ private fun NavoraApp(
         }
     }
 
+    // Audit 12/18/19 observers: EQ auto-by-genre, ReplayGain on-the-fly
+    // analysis, and Last.fm scrobble intents. One collector; settings
+    // are read live so toggles apply without restarting it.
+    LaunchedEffect(Unit) {
+        val analyzer = ReplayGainAnalyzer(context)
+        var lastTrackKey: String? = null
+        var analysisJob: kotlinx.coroutines.Job? = null
+        var scrobbleKey: String? = null
+        var listenedMs = 0L
+        var lastPositionMs = -1L
+        var scrobbled = false
+        container.controller.state.collect { state ->
+            val track = state.currentTrack
+            val current = container.settingsStore.settings.value
+            if (track == null) {
+                lastTrackKey = null
+                scrobbleKey = null
+                lastPositionMs = -1L
+                return@collect
+            }
+            val trackKey = track.id.toString() + ":" + state.currentIndex
+            if (trackKey != lastTrackKey) {
+                lastTrackKey = trackKey
+                // EQ auto-by-genre: unknown genre keeps the preset.
+                if (current.dsp.eqAutoByGenre) {
+                    val preset = GenreEq.presetFor(track.genre)
+                    if (preset != null &&
+                        preset != current.dsp.equalizer.preset
+                    ) {
+                        container.settingsStore.update { settings ->
+                            settings.withDsp(
+                                settings.dsp.copy(
+                                    equalizer = settings.dsp.equalizer
+                                        .withPreset(preset)
+                                        .copy(enabled = true),
+                                ),
+                            )
+                        }
+                    }
+                }
+                // ReplayGain analysis: local untagged file, mode on,
+                // one at a time; the persisted gain is handed to the
+                // service, which applies it live to the current track
+                // and refreshes queued copies.
+                analysisJob?.cancel()
+                val local = track.source == TrackSource.MEDIASTORE ||
+                    track.source == TrackSource.SAF ||
+                    track.source == TrackSource.EXTERNAL
+                if (local && current.dsp.replayGainAnalyze &&
+                    current.dsp.replayGainMode != ReplayGainMode.OFF &&
+                    track.replayGainTrackDb == null &&
+                    track.replayGainAlbumDb == null
+                ) {
+                    val uri = Uri.parse(track.uri)
+                    analysisJob = scope.launch {
+                        val result = runCatching {
+                            analyzer.analyze(
+                                uri, track.sizeBytes, track.durationMs,
+                            )
+                        }.getOrNull()
+                        if (result != null) {
+                            val persisted = runCatching {
+                                container.repository.setAnalyzedReplayGain(
+                                    track.id,
+                                    result.gainDb.toFloat(),
+                                    result.peak.toFloat(),
+                                )
+                            }.onFailure {
+                                Log.e(
+                                    "NavoraApp",
+                                    "RG analysis persist failed", it,
+                                )
+                            }.isSuccess
+                            if (persisted) {
+                                container.controller.onAnalyzedReplayGain(
+                                    track.id,
+                                    result.gainDb.toFloat(),
+                                    result.peak.toFloat(),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (current.scrobbleEnabled) {
+                    sendScrobbleIntent(
+                        context, track, state.durationMs,
+                        state.positionMs, playing = true,
+                        scrobble = false,
+                    )
+                }
+            }
+            // Scrobble accumulation: position deltas while playing,
+            // seeks/pauses do not count.
+            if (trackKey != scrobbleKey) {
+                scrobbleKey = trackKey
+                listenedMs = 0L
+                scrobbled = false
+                lastPositionMs = state.positionMs
+            } else {
+                val delta = state.positionMs - lastPositionMs
+                if (state.isPlaying && delta in 1..2_500L) {
+                    listenedMs += delta
+                }
+                lastPositionMs = state.positionMs
+                if (!scrobbled && current.scrobbleEnabled &&
+                    PlaybackStatsPolicy.countsAsPlay(
+                        listenedMs,
+                        if (state.durationMs > 0) {
+                            state.durationMs
+                        } else {
+                            track.durationMs
+                        },
+                        completed = false,
+                        thresholdSeconds =
+                            current.playCountThresholdSeconds,
+                    )
+                ) {
+                    scrobbled = true
+                    sendScrobbleIntent(
+                        context, track, state.durationMs,
+                        state.positionMs, playing = state.isPlaying,
+                        scrobble = true,
+                    )
+                }
+            }
+        }
+    }
+
     // Voice search: play the best library matches for the spoken query.
+    // Excluded folders are respected, like the library view.
     LaunchedEffect(voiceQuery, hasPermission) {
         val query = voiceQuery ?: return@LaunchedEffect
         if (!hasPermission) return@LaunchedEffect
         onVoiceQueryConsumed()
-        val tracks = withContext(Dispatchers.IO) {
-            runCatching { container.repository.allTracksOnce() }
-                .onFailure { Log.e("NavoraApp", "Load tracks failed", it) }
-                .getOrDefault(emptyList())
-        }
+        val tracks = FolderExclusions.filterVisible(
+            withContext(Dispatchers.IO) {
+                runCatching { container.repository.allTracksOnce() }
+                    .onFailure { Log.e("NavoraApp", "Load tracks failed", it) }
+                    .getOrDefault(emptyList())
+            },
+            settings.excludedFolders,
+        )
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val matches = if (words.isEmpty()) {
             tracks
@@ -1011,6 +1462,8 @@ private fun NavoraApp(
             val scanned = container.safLibrary.scan(
                 root,
                 includeSubfolders = settings.scanSubfolders,
+                showHiddenFolders = settings.showHiddenFolders,
+                skipShortTracksSeconds = settings.skipShortTracksSeconds,
             )
             scanned.onSuccess { scan ->
                 val applied = runCatching {
@@ -1287,18 +1740,165 @@ private fun NavoraApp(
         return
     }
 
-    val destinations = listOf(
-        Triple(Destination.LIBRARY, Icons.Filled.LibraryMusic, R.string.nav_library),
-        Triple(Destination.PLAYLISTS, Icons.Filled.QueueMusic, R.string.nav_playlists),
-        Triple(Destination.FILES, Icons.Filled.Folder, R.string.nav_files),
-        Triple(Destination.SOUND, Icons.Filled.Equalizer, R.string.nav_sound),
-        Triple(Destination.SETTINGS, Icons.Filled.Settings, R.string.nav_settings),
-    )
+    // Drawer "+" / playlists-toolbar "+": a real playlist created through
+    // the repository with the default name, then the playlists screen
+    // (rename there). Duplicate default names are allowed by the
+    // repository; nothing is faked host-side.
+    fun createPlaylistFromShell() {
+        val name = resources.getString(R.string.shell_default_playlist_name)
+        scope.launch {
+            runCatching { container.repository.createPlaylist(name) }
+                .onSuccess {
+                    showMessage(
+                        resources.getString(R.string.shell_playlist_created),
+                    )
+                    navigate(Destination.PLAYLISTS)
+                }
+                .onFailure {
+                    Log.e("NavoraApp", "Shell create playlist failed", it)
+                    showMessage(
+                        resources.getString(
+                            R.string.shell_playlist_create_failed,
+                        ),
+                    )
+                }
+        }
+    }
 
+    // AIMP shell: the drawer and hamburger stay on the physical left in
+    // every language (the reference screenshots keep them there in fa),
+    // so the drawer is forced LTR and the app direction is restored for
+    // the scaffold content. Drawer rows therefore read icon-then-label
+    // with counts at the physical right, exactly like the reference.
+    val appLayoutDirection = LocalLayoutDirection.current
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !nowPlayingOpen && managerOverlay == null,
+        drawerContent = {
+            ModalDrawerSheet(
+                // ~80% of the screen, capped so wide layouts keep a
+                // drawer instead of a second screen; sharp corners.
+                modifier = Modifier.fillMaxWidth(0.8f).widthIn(max = 360.dp),
+                drawerShape = RoundedCornerShape(0.dp),
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                ShellDrawer(
+                    repository = container.repository,
+                    destination = destination,
+                    libraryTab = libraryTab,
+                    onHome = {
+                        closeDrawer()
+                        goLibraryTab(LibraryTab.SONGS)
+                    },
+                    onMyMusic = {
+                        closeDrawer()
+                        navigate(Destination.LIBRARY)
+                    },
+                    onSound = {
+                        closeDrawer()
+                        navigate(Destination.SOUND)
+                    },
+                    onBookmarks = {
+                        closeDrawer()
+                        openManager("BOOKMARKS")
+                    },
+                    onFavorites = {
+                        closeDrawer()
+                        goLibraryTab(LibraryTab.FAVORITES)
+                    },
+                    onQueue = {
+                        closeDrawer()
+                        openManager("QUEUE")
+                    },
+                    onCreatePlaylist = {
+                        closeDrawer()
+                        createPlaylistFromShell()
+                    },
+                    onManagePlaylists = {
+                        closeDrawer()
+                        navigate(Destination.PLAYLISTS)
+                    },
+                    // PlaylistsScreen has no initial-playlist parameter,
+                    // so a drawer playlist lands on the playlists screen
+                    // only; opening that exact playlist is not host-wired.
+                    onPlaylist = {
+                        closeDrawer()
+                        navigate(Destination.PLAYLISTS)
+                    },
+                    onFiles = {
+                        closeDrawer()
+                        navigate(Destination.FILES)
+                    },
+                    // Radio and network sources live inside FilesScreen
+                    // (its radio/network tabs), so both entries land there.
+                    onRadioNetwork = {
+                        closeDrawer()
+                        navigate(Destination.FILES)
+                    },
+                    // Themes and About both live inside SettingsScreen.
+                    onThemes = {
+                        closeDrawer()
+                        navigate(Destination.SETTINGS)
+                    },
+                    onSettings = {
+                        closeDrawer()
+                        navigate(Destination.SETTINGS)
+                    },
+                    onExit = {
+                        container.controller.stop()
+                        context.findActivity()?.finish()
+                    },
+                )
+            }
+        },
+    ) {
+    CompositionLocalProvider(LocalLayoutDirection provides appLayoutDirection) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            // Now-playing and the managers carry their own headers; the
+            // shell top bar only frames the content destinations.
+            if (!nowPlayingOpen && managerOverlay == null) {
+                if (selectionToolbar.active &&
+                    destination == Destination.LIBRARY
+                ) {
+                    SelectionHeader(
+                        count = selectionToolbar.count,
+                        durationMs = selectionToolbar.durationMs,
+                        sizeBytes = selectionToolbar.sizeBytes,
+                        onExit = { selectionToolbar.onExit?.invoke() },
+                        onHome = { selectionToolbar.onHome?.invoke() },
+                        statusBarPadding = true,
+                    )
+                } else {
+                ShellTopBar(
+                    destination = destination,
+                    libraryTab = libraryTab,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onTabSelected = { tab -> goLibraryTab(tab) },
+                )
+                }
+            }
+        },
         bottomBar = {
-            Column {
+            // One fused identity surface: mini-player and the contextual
+            // toolbar share the surfaceVariant background under a single
+            // top hairline. No NavigationBar/NavigationRail anywhere.
+            val toolbarVisible = !nowPlayingOpen && managerOverlay == null &&
+                destination != Destination.SOUND &&
+                destination != Destination.SETTINGS
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .navigationBarsPadding(),
+            ) {
+                if (toolbarVisible) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                }
                 if (!nowPlayingOpen) {
                     // Playback state is collected inside the host, not at
                     // the NavoraApp root: the 500ms position ticker then
@@ -1316,35 +1916,50 @@ private fun NavoraApp(
                         gestureFeedback = gestureFeedback,
                     )
                 }
-                if (!wideLayout) {
-                    NavigationBar {
-                        destinations.forEach { (dest, icon, labelRes) ->
-                            NavigationBarItem(
-                                selected = destination == dest,
-                                onClick = { navigate(dest) },
-                                icon = { Icon(icon, contentDescription = null) },
-                                label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
+                if (toolbarVisible) {
+                    if (selectionToolbar.active &&
+                        destination == Destination.LIBRARY
+                    ) {
+                        SelectionActionBar(
+                            count = selectionToolbar.count,
+                            totalCount = selectionToolbar.totalCount,
+                            onClose = {
+                                selectionToolbar.onExit?.invoke()
+                            },
+                            onSelectAll = {
+                                selectionToolbar.onSelectAll?.invoke()
+                            },
+                            onInvert = {
+                                selectionToolbar.onInvert?.invoke()
+                            },
+                            onAddToQueue = selectionToolbar.onAddToQueue,
+                            onSendToPlaylists =
+                                selectionToolbar.onSendToPlaylists,
+                            batchActions = selectionToolbar
+                                .batchActionsProvider?.invoke(),
+                            containerColor =
+                                MaterialTheme.colorScheme.surfaceVariant,
+                            bordered = false,
+                        )
+                    } else {
+                    ShellToolbar(
+                        destination = destination,
+                        onLibraryAction = { shellAction = it },
+                        onCreatePlaylist = { createPlaylistFromShell() },
+                        onOpenQueue = { openManager("QUEUE") },
+                        onOpenBookmarks = { openManager("BOOKMARKS") },
+                        onSearchLibrary = {
+                            shellAction = "search"
+                            navigate(Destination.LIBRARY)
+                        },
+                        onNavigate = { navigate(it) },
+                    )
                     }
                 }
             }
         },
     ) { padding ->
-        Row(Modifier.fillMaxSize().padding(padding)) {
-            if (wideLayout) {
-                NavigationRail {
-                    destinations.forEach { (dest, icon, labelRes) ->
-                        NavigationRailItem(
-                            selected = destination == dest,
-                            onClick = { navigate(dest) },
-                            icon = { Icon(icon, contentDescription = null) },
-                            label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
-            }
-        Column(Modifier.weight(1f).fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
             // Scan status lives in a header strip above the content, never
             // floating over the search field (screenshot defect, audit G4).
             if (scanning) {
@@ -1413,6 +2028,12 @@ private fun NavoraApp(
                                     )
                                 }
                             },
+                            initialGroupingTabs = settings.libraryGroupingOffTabs,
+                            onGroupingChanged = { offTabs ->
+                                container.settingsStore.update {
+                                    it.copy(libraryGroupingOffTabs = offTabs)
+                                }
+                            },
                             initialFilter = settings.libraryFilter,
                             onFilterChanged = { filter ->
                                 container.settingsStore.update {
@@ -1431,6 +2052,14 @@ private fun NavoraApp(
                         onTrackPlayed = { nowPlayingOpen = true },
                         refreshing = scanning,
                         onRefresh = { rescanNow() },
+                        requestedTab = requestedTab,
+                        onTabChanged = { tab ->
+                            libraryTab = tab
+                            if (tab == requestedTab) requestedTab = null
+                        },
+                        shellAction = shellAction,
+                        onShellActionHandled = { shellAction = null },
+                        selectionToolbar = selectionToolbar,
                     )
                 }
                 Destination.PLAYLISTS -> PlaylistsScreen(
@@ -1532,6 +2161,7 @@ private fun NavoraApp(
                     networkStore = container.networkStore,
                     networkTimeoutMs = settings.networkTimeoutSeconds * 1000,
                     showHiddenFolders = settings.showHiddenFolders,
+                    skipShortTracksSeconds = settings.skipShortTracksSeconds,
                     userAgent = settings.userAgent.headerValue(),
                     proxyProvider = container.proxyProvider,
                     onTrackPlayed = { nowPlayingOpen = true },
@@ -1858,36 +2488,94 @@ private fun NavoraApp(
             }
             }
         }
-        }
+    }
+    }
+    }
     }
 
     pendingRestore?.let { backup ->
+        // Selective merge restore (audit 9): choose sections and
+        // merge-vs-replace; defaults are the historic full replace.
+        val available = BackupRestoreOptions.availableSections(backup)
+        var selectedSections by remember(backup.createdAtMs) {
+            mutableStateOf(available.toSet())
+        }
+        var mergeMode by remember(backup.createdAtMs) {
+            mutableStateOf(false)
+        }
         AlertDialog(
             onDismissRequest = { pendingRestore = null },
             title = { Text(stringResource(R.string.restore_confirm_title)) },
             text = {
-                Column {
+                Column(
+                    Modifier
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     Text(stringResource(R.string.restore_confirm_body))
                     Spacer(Modifier.size(8.dp))
-                    Text(
-                        stringResource(
-                            R.string.restore_confirm_summary,
-                            backup.playlists.size,
-                            backup.bookmarks.size,
-                            backup.trackData.size,
-                            backup.networkSources?.size ?: 0,
-                            backup.radioStations?.size ?: 0,
-                            backup.fileThemes?.size ?: 0,
-                            backup.queue?.tracks?.size ?: 0,
-                        ),
-                    )
+                    Text(stringResource(R.string.restore_choose_sections))
+                    available.forEach { section ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = section in selectedSections,
+                                onCheckedChange = { checked ->
+                                    selectedSections = if (checked) {
+                                        selectedSections + section
+                                    } else {
+                                        selectedSections - section
+                                    }
+                                },
+                            )
+                            Text(
+                                text = restoreSectionLabel(backup, section),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = !mergeMode,
+                            onClick = { mergeMode = false },
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.restore_mode_replace,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = mergeMode,
+                            onClick = { mergeMode = true },
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.restore_mode_merge,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                     Spacer(Modifier.size(8.dp))
                     Text(stringResource(R.string.backup_transfer_note))
                 }
             },
             confirmButton = {
                 TextButton(
+                    enabled = selectedSections.isNotEmpty(),
                     onClick = {
+                        val options = BackupRestoreOptions(
+                            sections = selectedSections,
+                            mode = if (mergeMode) {
+                                BackupRestoreMode.MERGE
+                            } else {
+                                BackupRestoreMode.REPLACE
+                            },
+                        )
                         pendingRestore = null
                         scope.launch {
                             // Database first (one transaction), then the
@@ -1896,24 +2584,32 @@ private fun NavoraApp(
                             // last: a database failure leaves data untouched.
                             val result = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    val report =
-                                        container.repository.restoreBackupData(backup)
+                                    val report = container.repository
+                                        .restoreBackupData(backup, options)
                                     val applied = BackupMigration.apply(
                                         context, backup,
                                         container.networkStore,
                                         container.themeStore,
                                         container.proxyStore,
+                                        options,
                                     )
                                     report to applied
                                 }
                             }
                             result.onSuccess { (report, applied) ->
+                                val applySettings = options.includes(
+                                    BackupSection.SETTINGS,
+                                )
                                 val restoredSettings =
                                     io.github.asterlywin.navora.core.settingsschema
                                         .NavoraSettings.fromMap(backup.settings)
-                                val languageChanged =
+                                val languageChanged = applySettings &&
                                     restoredSettings.language != settings.language
-                                container.settingsStore.update { restoredSettings }
+                                if (applySettings) {
+                                    container.settingsStore.update {
+                                        restoredSettings
+                                    }
+                                }
                                 proxyConfig = container.proxyStore.current()
                                 proxyHasPassword = container.proxyStore.hasPassword()
                                 scope.launch {
@@ -1929,6 +2625,14 @@ private fun NavoraApp(
                                             report.bookmarksRestored,
                                         ),
                                     )
+                                    if (report.playlistsMerged > 0) {
+                                        append('\n').append(
+                                            resources.getString(
+                                                R.string.restore_merged_note,
+                                                report.playlistsMerged,
+                                            ),
+                                        )
+                                    }
                                     if (applied.sourcesNeedingPassword > 0) {
                                         append('\n').append(
                                             resources.getString(
@@ -1944,7 +2648,9 @@ private fun NavoraApp(
                                             ),
                                         )
                                     }
-                                    if (restoredSettings.safRoots.isNotEmpty()) {
+                                    if (applySettings &&
+                                        restoredSettings.safRoots.isNotEmpty()
+                                    ) {
                                         append('\n').append(
                                             resources.getString(
                                                 R.string.restore_saf_regrant,
@@ -1977,6 +2683,35 @@ private fun NavoraApp(
             track = track,
             tagEditor = container.tagEditor,
             onDismiss = { infoTrack = null },
+            onSetGroupArtwork = { forArtist, uriString ->
+                scope.launch {
+                    val count = runCatching {
+                        container.repository.setGroupArtwork(
+                            album = track.album,
+                            albumArtist = track.albumArtist,
+                            artist = track.artistDisplay,
+                            uri = uriString,
+                            forArtist = forArtist,
+                        )
+                    }.onFailure {
+                        Log.e("NavoraApp", "Group cover failed", it)
+                    }.getOrNull()
+                    if (count != null) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { clearArtworkCache(context) }
+                        }
+                        showMessage(
+                            resources.getString(
+                                R.string.group_cover_done, count,
+                            ),
+                        )
+                    } else {
+                        showMessage(
+                            resources.getString(R.string.group_cover_failed),
+                        )
+                    }
+                }
+            },
             onEdited = { tags, artworkChanged ->
                 scope.launch {
                     val artworkUri = when {
@@ -2028,12 +2763,747 @@ private fun NavoraApp(
     }
 }
 
+
+/** Unwrap the hosting Activity for the drawer Exit entry. */
+private fun Context.findActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
 /**
- * Mini-player at audit density (§4.2): linear seek 13.3dp full width above a
- * 64dp bar — cover 50dp, title 14.7sp, artist+album 10.7sp, prev/next 32dp,
- * play 37.3dp. The whole bar (cover included) is the gesture zone:
- * tap opens now-playing, swipe/double-tap/scroll run their assigned
- * actions, and the transport buttons keep their own presses.
+ * Shell top bar: hamburger on the physical left, then — on the library
+ * destination — the five text-only tabs (Folders/Genres/Tracks/Albums/
+ * Artists) with a red underline on the selected one; other destinations
+ * show their title instead. In fa the tab order is reversed inside the
+ * forced-LTR row so folders sits rightmost and artists next to the
+ * hamburger, matching the reference screenshots; en reads left-to-right.
+ *
+ * Tabs are clickable only, deliberately no HorizontalPager: paging
+ * around LibraryScreen would fight its list gestures, detail navigation
+ * and back handling and would duplicate tab state. The shell requests a
+ * tab through requestedTab and mirrors the result via onTabChanged.
+ * YEARS/FAVORITES have no top-bar tab (favorites is a drawer entry), so
+ * neither shows an underline here.
+ */
+@Composable
+private fun ShellTopBar(
+    destination: Destination,
+    libraryTab: LibraryTab,
+    onOpenDrawer: () -> Unit,
+    onTabSelected: (LibraryTab) -> Unit,
+) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val tabs = listOf(
+        LibraryTab.FOLDERS to R.string.shell_tab_folders,
+        LibraryTab.GENRES to R.string.shell_tab_genres,
+        LibraryTab.SONGS to R.string.shell_tab_tracks,
+        LibraryTab.ALBUMS to R.string.shell_tab_albums,
+        LibraryTab.ARTISTS to R.string.shell_tab_artists,
+    )
+    val displayedTabs = if (isRtl) tabs.reversed() else tabs
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .statusBarsPadding()
+                .height(56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onOpenDrawer) {
+                Icon(
+                    Icons.Filled.Menu,
+                    contentDescription = stringResource(R.string.shell_open_menu),
+                )
+            }
+            if (destination == Destination.LIBRARY) {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    displayedTabs.forEach { (tab, labelRes) ->
+                        val selected = libraryTab == tab
+                        Box(
+                            Modifier
+                                .clickable { onTabSelected(tab) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Column(Modifier.width(IntrinsicSize.Max)) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    fontSize = 15.sp,
+                                    fontWeight = if (selected) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .background(
+                                            if (selected) {
+                                                NavoraIdentity.LiveRed
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = stringResource(
+                        when (destination) {
+                            Destination.PLAYLISTS -> R.string.nav_playlists
+                            Destination.FILES -> R.string.nav_files
+                            Destination.SOUND -> R.string.nav_sound
+                            Destination.SETTINGS -> R.string.nav_settings
+                            Destination.LIBRARY -> R.string.nav_library
+                        },
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Contextual bottom toolbar, fused under the mini-player. Physical LTR
+ * order in every language, like the reference: +, multi-select
+ * checklist, sort-lines, then search and overflow at the physical
+ * right. Mapping (no dead buttons — every entry is a real host action):
+ * - LIBRARY: add/select/sort/search are forwarded to LibraryScreen as
+ *   shellAction strings. Overflow opens the shell menu anchored above
+ *   the toolbar (sort by…/statistics…/update content/view settings
+ *   dispatch "sort"/"stats"/"refresh"/"view"; settings navigates), so
+ *   "overflow" itself is no longer dispatched.
+ * - PLAYLISTS: PlaylistsScreen takes no shell actions, so + creates a
+ *   real playlist through the repository, the next two open the queue
+ *   and bookmark managers, search lands on library search, and overflow
+ *   is a menu of managers + destinations (settings always present;
+ *   library-only entries are not shown where nothing is wired).
+ * - FILES: FilesScreen takes no shell actions either, so +/sort are not
+ *   shown; the row is destination shortcuts, library search, and the
+ *   same overflow menu.
+ * - SOUND/SETTINGS: no toolbar row at all (host hides it); the
+ *   mini-player stays.
+ * The overflow button keeps a highlighted rounded background while its
+ * menu is open, like the reference.
+ */
+@Composable
+private fun ShellToolbar(
+    destination: Destination,
+    onLibraryAction: (String) -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onSearchLibrary: () -> Unit,
+    onNavigate: (Destination) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    // Captured before the forced-LTR row: menu labels align to the
+    // physical right in fa (icon left, label right, as in the
+    // reference) and next to the icon in en.
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val overflowButton: @Composable (List<Triple<ImageVector, Int, () -> Unit>>) -> Unit =
+        { items ->
+            Box {
+                ShellToolbarButton(
+                    Icons.Filled.MoreVert,
+                    R.string.shell_toolbar_more,
+                    highlighted = menuOpen,
+                ) { menuOpen = true }
+                ShellOverflowMenu(
+                    expanded = menuOpen,
+                    isRtl = isRtl,
+                    items = items,
+                    onDismiss = { menuOpen = false },
+                )
+            }
+        }
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (destination) {
+                Destination.LIBRARY -> {
+                    ShellToolbarButton(
+                        Icons.Filled.Add, R.string.shell_toolbar_add,
+                    ) { onLibraryAction("add") }
+                    ShellToolbarButton(
+                        Icons.Filled.Checklist, R.string.shell_toolbar_select,
+                    ) { onLibraryAction("select") }
+                    ShellToolbarButton(
+                        Icons.AutoMirrored.Filled.Sort,
+                        R.string.shell_toolbar_sort,
+                    ) { onLibraryAction("sort") }
+                    Spacer(Modifier.weight(1f))
+                    ShellToolbarButton(
+                        Icons.Filled.Search, R.string.shell_toolbar_search,
+                    ) { onLibraryAction("search") }
+                    overflowButton(
+                        listOf(
+                            Triple(
+                                Icons.AutoMirrored.Filled.Sort,
+                                R.string.shell_menu_sort_by,
+                            ) { onLibraryAction("sort") },
+                            Triple(
+                                Icons.Filled.Info,
+                                R.string.shell_menu_stats,
+                            ) { onLibraryAction("stats") },
+                            Triple(
+                                Icons.Filled.Refresh,
+                                R.string.shell_menu_refresh,
+                            ) { onLibraryAction("refresh") },
+                            Triple(
+                                Icons.Filled.Visibility,
+                                R.string.shell_menu_view,
+                            ) { onLibraryAction("view") },
+                            Triple(
+                                Icons.Filled.Settings,
+                                R.string.nav_settings,
+                            ) { onNavigate(Destination.SETTINGS) },
+                        ),
+                    )
+                }
+                Destination.PLAYLISTS -> {
+                    ShellToolbarButton(
+                        Icons.Filled.Add, R.string.shell_create_playlist,
+                    ) { onCreatePlaylist() }
+                    ShellToolbarButton(
+                        Icons.Filled.QueueMusic, R.string.shell_queue,
+                    ) { onOpenQueue() }
+                    ShellToolbarButton(
+                        Icons.Filled.Bookmark, R.string.shell_bookmarks,
+                    ) { onOpenBookmarks() }
+                    Spacer(Modifier.weight(1f))
+                    ShellToolbarButton(
+                        Icons.Filled.Search, R.string.shell_toolbar_search,
+                    ) { onSearchLibrary() }
+                    overflowButton(
+                        shellDestinationMenuItems(
+                            onOpenQueue, onOpenBookmarks, onNavigate,
+                        ),
+                    )
+                }
+                Destination.FILES -> {
+                    ShellToolbarButton(
+                        Icons.Filled.LibraryMusic, R.string.nav_library,
+                    ) { onNavigate(Destination.LIBRARY) }
+                    ShellToolbarButton(
+                        Icons.Filled.QueueMusic, R.string.nav_playlists,
+                    ) { onNavigate(Destination.PLAYLISTS) }
+                    ShellToolbarButton(
+                        Icons.Filled.Equalizer, R.string.nav_sound,
+                    ) { onNavigate(Destination.SOUND) }
+                    Spacer(Modifier.weight(1f))
+                    ShellToolbarButton(
+                        Icons.Filled.Search, R.string.shell_toolbar_search,
+                    ) { onSearchLibrary() }
+                    overflowButton(
+                        shellDestinationMenuItems(
+                            onOpenQueue, onOpenBookmarks, onNavigate,
+                        ),
+                    )
+                }
+                Destination.SOUND, Destination.SETTINGS -> Unit
+            }
+        }
+    }
+}
+
+/** Overflow items where no shell actions are wired: managers + places. */
+private fun shellDestinationMenuItems(
+    onOpenQueue: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onNavigate: (Destination) -> Unit,
+): List<Triple<ImageVector, Int, () -> Unit>> = listOf(
+    Triple(Icons.Filled.QueueMusic, R.string.shell_queue) { onOpenQueue() },
+    Triple(Icons.Filled.Bookmark, R.string.shell_bookmarks) {
+        onOpenBookmarks()
+    },
+    Triple(Icons.Filled.LibraryMusic, R.string.nav_library) {
+        onNavigate(Destination.LIBRARY)
+    },
+    Triple(Icons.Filled.Folder, R.string.nav_files) {
+        onNavigate(Destination.FILES)
+    },
+    Triple(Icons.Filled.Equalizer, R.string.nav_sound) {
+        onNavigate(Destination.SOUND)
+    },
+    Triple(Icons.Filled.Settings, R.string.nav_settings) {
+        onNavigate(Destination.SETTINGS)
+    },
+)
+
+@Composable
+private fun ShellToolbarButton(
+    icon: ImageVector,
+    labelRes: Int,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(48.dp)
+            .background(
+                if (highlighted) {
+                    MaterialTheme.colorScheme.surface
+                } else {
+                    Color.Transparent
+                },
+                RoundedCornerShape(12.dp),
+            ),
+    ) {
+        Icon(
+            icon,
+            contentDescription = stringResource(labelRes),
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(26.dp),
+        )
+    }
+}
+
+/**
+ * Overflow menu anchored to the toolbar button; anchored at the bottom
+ * of the screen it opens above the toolbar. Identity surface with
+ * rounded corners; each row is icon at the physical left and label at
+ * the physical right in fa (next to the icon in en).
+ */
+@Composable
+private fun ShellOverflowMenu(
+    expanded: Boolean,
+    isRtl: Boolean,
+    items: List<Triple<ImageVector, Int, () -> Unit>>,
+    onDismiss: () -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.widthIn(min = 240.dp, max = 320.dp),
+        shape = RoundedCornerShape(12.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        items.forEach { (icon, labelRes, action) ->
+            DropdownMenuItem(
+                text = {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(icon, contentDescription = null)
+                        if (isRtl) {
+                            Spacer(Modifier.weight(1f))
+                        } else {
+                            Spacer(Modifier.width(16.dp))
+                        }
+                        Text(stringResource(labelRes), maxLines = 1)
+                    }
+                },
+                onClick = {
+                    onDismiss()
+                    action()
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Drawer content (forced LTR by the host, like the reference): home,
+ * my music, sound effects, bookmarks/favorites with live counts, queue,
+ * the PLAYLISTS section (create +, manage, grouped collapsible list),
+ * files / radio & network / themes / settings, and a pinned bottom row
+ * with exit, settings and about. Selected entry carries the red start
+ * bar on a surfaceVariant wash — Navora identity, not AIMP orange.
+ */
+@Composable
+private fun ShellDrawer(
+    repository: LibraryRepository,
+    destination: Destination,
+    libraryTab: LibraryTab,
+    onHome: () -> Unit,
+    onMyMusic: () -> Unit,
+    onSound: () -> Unit,
+    onBookmarks: () -> Unit,
+    onFavorites: () -> Unit,
+    onQueue: () -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onManagePlaylists: () -> Unit,
+    onPlaylist: (Playlist) -> Unit,
+    onFiles: () -> Unit,
+    onRadioNetwork: () -> Unit,
+    onThemes: () -> Unit,
+    onSettings: () -> Unit,
+    onExit: () -> Unit,
+) {
+    // Counts only: mapping to size + distinct keeps list churn (a
+    // favorite toggled, a bookmark moved) from recomposing the drawer
+    // when the number itself did not change.
+    val bookmarkCount by remember(repository) {
+        repository.observeBookmarks().map { it.size }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val favoriteCount by remember(repository) {
+        repository.observeFavorites().map { it.size }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val playlists by repository.observePlaylists()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    var collapsedGroups by rememberSaveable(
+        saver = listSaver<androidx.compose.runtime.MutableState<Set<String>>, String>(
+            save = { it.value.toList() },
+            restore = { mutableStateOf(it.toSet()) },
+        ),
+    ) { mutableStateOf<Set<String>>(emptySet()) }
+
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            item {
+                ShellDrawerEntry(
+                    icon = Icons.Filled.Home,
+                    labelRes = R.string.shell_home,
+                    selected = destination == Destination.LIBRARY &&
+                        libraryTab == LibraryTab.SONGS,
+                    onClick = onHome,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.LibraryMusic,
+                    labelRes = R.string.shell_my_music,
+                    selected = destination == Destination.LIBRARY &&
+                        libraryTab != LibraryTab.SONGS &&
+                        libraryTab != LibraryTab.FAVORITES,
+                    onClick = onMyMusic,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.GraphicEq,
+                    labelRes = R.string.shell_sound_effects,
+                    selected = destination == Destination.SOUND,
+                    onClick = onSound,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.Bookmark,
+                    labelRes = R.string.shell_bookmarks,
+                    count = bookmarkCount,
+                    onClick = onBookmarks,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.Favorite,
+                    labelRes = R.string.shell_favorites,
+                    selected = destination == Destination.LIBRARY &&
+                        libraryTab == LibraryTab.FAVORITES,
+                    count = favoriteCount,
+                    onClick = onFavorites,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.QueueMusic,
+                    labelRes = R.string.shell_queue,
+                    onClick = onQueue,
+                )
+            }
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.shell_playlists_header),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    HorizontalDivider(
+                        Modifier.weight(1f).padding(horizontal = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    IconButton(onClick = onCreatePlaylist) {
+                        Icon(
+                            Icons.Filled.AddCircleOutline,
+                            contentDescription = stringResource(
+                                R.string.shell_create_playlist,
+                            ),
+                        )
+                    }
+                    HorizontalDivider(
+                        Modifier.weight(1f).padding(horizontal = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    IconButton(onClick = onManagePlaylists) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = stringResource(
+                                R.string.shell_manage_playlists,
+                            ),
+                        )
+                    }
+                }
+            }
+            // Grouped playlists get collapsible group headers; with no
+            // groups playlistSections is empty and the list stays flat.
+            val sections = playlistSections(playlists)
+            if (sections.isEmpty()) {
+                items(playlists, key = { it.id }) { playlist ->
+                    ShellDrawerPlaylist(playlist) { onPlaylist(playlist) }
+                }
+            } else {
+                sections.forEach { section ->
+                    val groupKey = section.groupName ?: ""
+                    item(key = "group:$groupKey") {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .clickable {
+                                    collapsedGroups = if (
+                                        groupKey in collapsedGroups
+                                    ) {
+                                        collapsedGroups - groupKey
+                                    } else {
+                                        collapsedGroups + groupKey
+                                    }
+                                }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = section.groupName ?: stringResource(
+                                    R.string.shell_ungrouped,
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                if (groupKey in collapsedGroups) {
+                                    Icons.Filled.ExpandMore
+                                } else {
+                                    Icons.Filled.ExpandLess
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (groupKey !in collapsedGroups) {
+                        items(section.playlists, key = { it.id }) { playlist ->
+                            ShellDrawerPlaylist(playlist) {
+                                onPlaylist(playlist)
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                HorizontalDivider(
+                    Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.Folder,
+                    labelRes = R.string.nav_files,
+                    selected = destination == Destination.FILES,
+                    onClick = onFiles,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.Radio,
+                    labelRes = R.string.shell_radio_network,
+                    onClick = onRadioNetwork,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.Palette,
+                    labelRes = R.string.shell_themes,
+                    onClick = onThemes,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.Settings,
+                    labelRes = R.string.nav_settings,
+                    selected = destination == Destination.SETTINGS,
+                    onClick = onSettings,
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier
+                    .clickable { onExit() }
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ExitToApp,
+                    contentDescription = null,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = stringResource(R.string.shell_exit),
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onSettings) {
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = stringResource(R.string.nav_settings),
+                )
+            }
+            IconButton(onClick = onSettings) {
+                Icon(
+                    Icons.Filled.Info,
+                    contentDescription = stringResource(R.string.shell_about),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShellDrawerEntry(
+    icon: ImageVector,
+    labelRes: Int,
+    selected: Boolean = false,
+    count: Int? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.surfaceVariant
+                } else {
+                    Color.Transparent
+                },
+            )
+            .clickable { onClick() }
+            .padding(end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(4.dp)
+                .fillMaxHeight()
+                .background(
+                    if (selected) NavoraIdentity.LiveRed else Color.Transparent,
+                ),
+        )
+        Spacer(Modifier.width(16.dp))
+        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = stringResource(labelRes),
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (count != null) {
+            Box(
+                Modifier
+                    .background(
+                        MaterialTheme.colorScheme.background,
+                        RoundedCornerShape(2.dp),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            ) {
+                Text(text = count.toString(), fontSize = 13.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShellDrawerPlaylist(
+    playlist: Playlist,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clickable { onClick() }
+            .padding(start = 20.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.MusicNote,
+            contentDescription = null,
+            tint = NavoraIdentity.LiveRed,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = playlist.name,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = playlist.trackCount.toString(),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Mini-player in the AIMP shell: linear seek 13.3dp full width above a
+ * 72dp bar — cover 56dp, three text lines (title 14.7sp, artist and
+ * album 10.7sp each), prev/next 32dp, play 37.3dp, on the same
+ * surfaceVariant as the toolbar row fused under it. The whole bar
+ * (cover included) is the gesture zone: tap opens now-playing,
+ * swipe/double-tap/scroll run their assigned actions, and the
+ * transport buttons keep their own presses.
  */
 @Composable
 private fun MiniPlayerHost(
@@ -2064,7 +3534,6 @@ private fun MiniPlayerHost(
         onTempoSteps = onTempoSteps,
         gestureFeedback = gestureFeedback,
     )
-    CrackDivider()
 }
 
 @Composable
@@ -2101,7 +3570,7 @@ internal fun MiniPlayer(
     )
     val shownPosition = scrubbing?.let { (it * duration).toLong() }
         ?: interpolated
-    Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+    Column(Modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
         LinearSeekBar(
             fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
             contentDescription = seekLabel,
@@ -2118,7 +3587,7 @@ internal fun MiniPlayer(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(72.dp)
                 // Whole bar incl. cover is the gesture zone. Tap opens
                 // (delayed only while a double-tap could still land);
                 // transport buttons consume their own presses first.
@@ -2133,7 +3602,7 @@ internal fun MiniPlayer(
                 .padding(horizontal = 5.3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Artwork(track.artworkUri, null, Modifier.size(50.dp), requestSizePx = 160)
+            Artwork(track.artworkUri, null, Modifier.size(56.dp), requestSizePx = 160)
             Column(
                 Modifier
                     .weight(1f)
@@ -2145,25 +3614,28 @@ internal fun MiniPlayer(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = listOf(track.artistDisplay, track.album)
-                    .filter { it.isNotBlank() }.joinToString(" • ")
-                if (subtitle.isNotBlank()) {
+                // Artist and album on their own lines (three-line
+                // mini-player); a blank field drops its line instead of
+                // showing a placeholder. Position lives on the seek bar
+                // above and in now-playing.
+                if (track.artistDisplay.isNotBlank()) {
                     Text(
-                        text = subtitle,
+                        text = track.artistDisplay,
                         fontSize = 10.7.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = "${formatDuration(shownPosition)} / " +
-                        formatDuration(playback.durationMs),
-                    fontSize = 10.7.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+                if (track.album.isNotBlank()) {
+                    Text(
+                        text = track.album,
+                        fontSize = 10.7.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             // Physical transport order in every language (RTL-safe).
             androidx.compose.runtime.CompositionLocalProvider(
@@ -2375,6 +3847,101 @@ private fun AddToPlaylistDialog(
     )
 }
 
+private val PLAYLIST_MIME_TYPES = setOf(
+    "audio/x-mpegurl", "application/x-mpegurl", "audio/mpegurl",
+    "application/vnd.apple.mpegurl", "application/xspf+xml",
+)
+
+/** True for m3u/m3u8/xspf by extension or provider MIME type. */
+private fun isPlaylistUri(context: Context, uri: Uri): Boolean {
+    val name = uri.lastPathSegment?.substringAfterLast('/')?.lowercase()
+        .orEmpty()
+    if (name.endsWith(".m3u") || name.endsWith(".m3u8") ||
+        name.endsWith(".xspf")
+    ) {
+        return true
+    }
+    val mime = runCatching { context.contentResolver.getType(uri) }
+        .getOrNull()?.lowercase()?.substringBefore(';')?.trim()
+    return mime in PLAYLIST_MIME_TYPES
+}
+
+/**
+ * Imports a playlist file opened from outside: parses m3u/m3u8/xspf,
+ * matches entries against the library (exact URI, then file name, then
+ * title/artist), keeps http(s) entries as stream tracks, creates the
+ * playlist and returns its tracks in file order. Null when unreadable or
+ * nothing matched. IO only; the read is capped like other imports.
+ */
+private suspend fun importExternalPlaylist(
+    context: Context,
+    uri: Uri,
+    container: AppContainer,
+): List<Track>? {
+    val text = readCappedText(context, uri, MAX_EXTERNAL_PLAYLIST_BYTES)
+        ?: return null
+    val fileName = uri.lastPathSegment?.substringAfterLast('/')
+    val parsed = if (Xspf.looksLike(text, fileName)) {
+        Xspf.read(text)
+    } else {
+        M3u.read(text)
+    }
+    if (parsed.entries.isEmpty()) return null
+    val library = container.repository.allTracksOnce()
+    val byUri = library.associateBy { it.uri }
+    val byFileName = library.filter { it.fileName.isNotBlank() }
+        .groupBy { it.fileName.lowercase() }
+    val tracks = mutableListOf<Track>()
+    for (entry in parsed.entries) {
+        val location = entry.location.trim()
+        val matched = byUri[location]
+            ?: byFileName[
+                location.replace('\\', '/').substringAfterLast('/')
+                    .lowercase(),
+            ]?.firstOrNull()
+            ?: entry.title?.let { title ->
+                library.firstOrNull { track ->
+                    track.title.equals(title, ignoreCase = true) &&
+                        (entry.artist == null ||
+                            track.artistDisplay.equals(
+                                entry.artist,
+                                ignoreCase = true,
+                            ))
+                }
+            }
+        when {
+            matched != null -> tracks += matched
+            location.startsWith("http://", ignoreCase = true) ||
+                location.startsWith("https://", ignoreCase = true) -> {
+                val stream = Track(
+                    id = -(location.hashCode().toLong() and 0x7FFF_FFFFL) - 1,
+                    title = entry.title?.takeIf { it.isNotBlank() }
+                        ?: location.substringAfterLast('/'),
+                    artist = entry.artist ?: "",
+                    album = "",
+                    durationMs = (entry.durationSec ?: 0L) * 1000L,
+                    uri = location,
+                    source = TrackSource.RADIO,
+                )
+                runCatching { container.repository.upsertExternal(stream) }
+                tracks += stream
+            }
+            // Unmatched local path: the file is not in the library and a
+            // content-URI playlist gives no base to resolve it against.
+            else -> Unit
+        }
+    }
+    if (tracks.isEmpty()) return null
+    val name = parsed.name?.takeIf { it.isNotBlank() }
+        ?: fileName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+        ?: "Playlist"
+    val playlistId = container.repository.createPlaylist(name)
+    container.repository.setPlaylistTracks(playlistId, tracks.map { it.id })
+    return tracks
+}
+
+private const val MAX_EXTERNAL_PLAYLIST_BYTES = 10 * 1024 * 1024
+
 /** Builds a library track for a file opened from outside the app. */
 private fun externalTrack(context: Context, uri: Uri, container: AppContainer): Track? {
     val retriever = MediaMetadataRetriever()
@@ -2396,6 +3963,25 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
         val artworkUri = fileTags?.artwork?.let { bytes ->
             writeArtworkCacheFile(context, bytes, uri.toString())
         }
+        val documentName = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    android.provider.OpenableColumns.DISPLAY_NAME,
+                    android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0) to
+                        if (cursor.isNull(1)) 0L else cursor.getLong(1)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
         Track(
             // Negative id: never collides with MediaStore ids, stable per URI.
             id = -(uri.toString().hashCode().toLong() and 0x7FFF_FFFFL) - 1,
@@ -2415,6 +4001,9 @@ private fun externalTrack(context: Context, uri: Uri, container: AppContainer): 
                 .onFailure { Log.e("NavoraApp", "External mime lookup failed", it) }
                 .getOrNull(),
             source = TrackSource.EXTERNAL,
+            fileName = documentName?.first?.take(1_024)
+                ?: uri.lastPathSegment?.substringAfterLast('/') ?: "",
+            dateModifiedMs = (documentName?.second ?: 0L).coerceAtLeast(0L),
             replayGainTrackDb = tags.trackGainDb,
             replayGainAlbumDb = tags.albumGainDb,
             replayGainTrackPeak = tags.trackPeak,
@@ -2537,6 +4126,80 @@ private fun readCappedText(context: Context, uri: Uri, maxBytes: Int): String? =
             output.toByteArray().decodeToString()
         }
     }.getOrNull()
+
+/**
+ * Small cover bitmap for the adaptive theme tint: the artwork URI
+ * first (MediaStore thumbnail / sampled stream decode), the file's
+ * embedded picture when there is no artwork URI. IO only; the caller
+ * recycles. Null on any failure — the theme keeps its own accent.
+ */
+private fun decodeCoverBitmap(context: Context, track: Track): Bitmap? {
+    val sizePx = 96
+    track.artworkUri?.let { artwork ->
+        val uri = runCatching { Uri.parse(artwork) }.getOrNull()
+        if (uri != null) {
+            val bitmap = runCatching {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    context.contentResolver.loadThumbnail(
+                        uri, android.util.Size(sizePx, sizePx), null,
+                    )
+                } else {
+                    null
+                }
+            }.getOrNull() ?: runCatching {
+                val bounds = BitmapFactory.Options()
+                    .apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    null
+                } else {
+                    var sample = 1
+                    while (
+                        bounds.outWidth / (sample * 2) >= sizePx &&
+                        bounds.outHeight / (sample * 2) >= sizePx
+                    ) {
+                        sample *= 2
+                    }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(
+                            it, null,
+                            BitmapFactory.Options()
+                                .apply { inSampleSize = sample },
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (bitmap != null) return bitmap
+        }
+    }
+    // No usable artwork URI: the embedded picture, sampled down.
+    val uri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return null
+    val bytes = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            retriever.embeddedPicture
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (
+        bounds.outWidth / (sample * 2) >= sizePx &&
+        bounds.outHeight / (sample * 2) >= sizePx
+    ) {
+        sample *= 2
+    }
+    return BitmapFactory.decodeByteArray(
+        bytes, 0, bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample },
+    )
+}
 
 /**
  * Full-resolution embedded cover for the now-playing surface.
@@ -2698,4 +4361,82 @@ private fun safFolderDisplayName(context: Context, treeUri: Uri): String {
     }.getOrNull().orEmpty()
     return documentId.substringAfterLast('/').substringAfterLast(':')
         .ifBlank { "Playlist" }
+}
+
+/**
+ * Last.fm scrobble intents (audit 18): the Simple Last.fm Scrobbler
+ * (ASLFM) play-state broadcast plus the official Last.fm app
+ * metachanged broadcast. Harmless when no scrobbler app is installed;
+ * nothing leaves the device from Navora itself.
+ */
+private fun sendScrobbleIntent(
+    context: Context,
+    track: Track,
+    durationMs: Long,
+    positionMs: Long,
+    playing: Boolean,
+    scrobble: Boolean,
+) {
+    val durationSec = (durationMs / 1000).toInt()
+    val aslfm = Intent("com.adam.aslfms.notify.playstatechanged").apply {
+        putExtra("app-name", "Navora")
+        putExtra("app-package", context.packageName)
+        putExtra("artist", track.artistDisplay)
+        putExtra("album", track.album)
+        putExtra("track", track.title)
+        putExtra("duration", durationSec)
+        putExtra("position", (positionMs / 1000).toInt())
+        // ASLFM states: 0 start, 1 resume, 2 pause, 3 complete.
+        putExtra("state", if (scrobble) 3 else if (playing) 0 else 2)
+    }
+    runCatching { context.sendBroadcast(aslfm) }
+    if (!scrobble) {
+        val lastFm = Intent("fm.last.android.metachanged").apply {
+            putExtra("artist", track.artistDisplay)
+            putExtra("album", track.album)
+            putExtra("track", track.title)
+            putExtra("duration", durationSec.toLong())
+            putExtra("playing", playing)
+        }
+        runCatching { context.sendBroadcast(lastFm) }
+    }
+}
+
+/** Localized label with carried count for one restore section. */
+@Composable
+private fun restoreSectionLabel(
+    backup: NavoraBackup,
+    section: BackupSection,
+): String = when (section) {
+    BackupSection.SETTINGS -> stringResource(R.string.restore_section_settings)
+    BackupSection.PLAYLISTS -> stringResource(
+        R.string.restore_section_playlists, backup.playlists.size,
+    )
+    BackupSection.TRACK_DATA -> stringResource(
+        R.string.restore_section_track_data, backup.trackData.size,
+    )
+    BackupSection.BOOKMARKS -> stringResource(
+        R.string.restore_section_bookmarks, backup.bookmarks.size,
+    )
+    BackupSection.NETWORK_SOURCES -> stringResource(
+        R.string.restore_section_network,
+        backup.networkSources?.size ?: 0,
+    )
+    BackupSection.RADIO_STATIONS -> stringResource(
+        R.string.restore_section_radio,
+        backup.radioStations?.size ?: 0,
+    )
+    BackupSection.FILE_THEMES -> stringResource(
+        R.string.restore_section_themes,
+        backup.fileThemes?.size ?: 0,
+    )
+    BackupSection.QUEUE -> stringResource(
+        R.string.restore_section_queue,
+        backup.queue?.tracks?.size ?: 0,
+    )
+    BackupSection.WIDGET_CONFIGS -> stringResource(
+        R.string.restore_section_widgets,
+        backup.widgetConfigs?.size ?: 0,
+    )
+    BackupSection.PROXY -> stringResource(R.string.restore_section_proxy)
 }

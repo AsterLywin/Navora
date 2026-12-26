@@ -37,7 +37,11 @@ kotlin {
 dependencies {
     api(project(":core:model"))
     api(project(":core:lyrics"))
+    implementation(project(":core:dsp-math"))
     implementation(libs.androidx.core.ktx)
+    // AIFF extractor (Media3 has none) + Format/C for it.
+    implementation(libs.media3.extractor)
+    implementation(libs.media3.common)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

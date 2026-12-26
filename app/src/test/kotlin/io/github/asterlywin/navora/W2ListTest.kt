@@ -34,6 +34,7 @@ import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
+import io.github.asterlywin.navora.core.ui.SelectionHeader
 import io.github.asterlywin.navora.core.ui.TrackListMode
 import io.github.asterlywin.navora.core.ui.TrackMenuActions
 import io.github.asterlywin.navora.core.ui.TrackSelection
@@ -113,6 +114,16 @@ private fun W2Harness(
                 IconButton(onClick = { mode = TrackListMode.SELECTION }) {
                     Icon(Icons.Filled.CheckBox, contentDescription = "Multiple selection mode")
                 }
+                if (mode == TrackListMode.SELECTION) {
+                    val selected = tracks.filter { it.id in selection.selectedIds }
+                    SelectionHeader(
+                        count = selection.count,
+                        durationMs = selected.sumOf { it.durationMs },
+                        sizeBytes = selected.sumOf { it.sizeBytes },
+                        onExit = { selection.clear(); mode = TrackListMode.NORMAL },
+                        onHome = { selection.clear(); mode = TrackListMode.NORMAL },
+                    )
+                }
                 ProfessionalTrackList(
                     tracks = tracks,
                     currentTrackId = 2,
@@ -150,6 +161,7 @@ private fun W2Harness(
             if (mode == TrackListMode.SELECTION) {
                 SelectionActionBar(
                     count = selection.count,
+                    totalCount = tracks.size,
                     onClose = {
                         selection.clear()
                         mode = TrackListMode.NORMAL
@@ -211,13 +223,14 @@ class W2FlowTest {
         compose.onNodeWithText("Alpha Song").performClick()
         compose.onNodeWithText("Beta Song").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("2 selected").assertExists()
+        compose.onNodeWithText("Multi-select").assertExists()
+        compose.onNodeWithText("2 /", substring = true).assertExists()
         compose.onNodeWithContentDescription("Select all").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("4 selected").assertExists()
+        compose.onNodeWithText("4 /", substring = true).assertExists()
         compose.onNodeWithContentDescription("Invert selection").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("0 selected").assertExists()
+        compose.onNodeWithText("0 / 0:00 / 0 B").assertExists()
         compose.onNodeWithText("Gamma Song").performClick()
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Add to queue").performClick()
@@ -227,10 +240,10 @@ class W2FlowTest {
         // Re-enter selection; system back exits selection, not the screen.
         compose.onNodeWithContentDescription("Multiple selection mode").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("0 selected").assertExists()
+        compose.onNodeWithText("0 / 0:00 / 0 B").assertExists()
         compose.activity.onBackPressedDispatcher.onBackPressed()
         compose.waitForIdle()
-        compose.onNodeWithText("0 selected").assertDoesNotExist()
+        compose.onNodeWithText("Multi-select").assertDoesNotExist()
         assertFalse(compose.activity.isFinishing)
     }
 

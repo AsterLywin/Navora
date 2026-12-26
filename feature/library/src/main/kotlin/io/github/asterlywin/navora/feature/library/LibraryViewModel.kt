@@ -15,6 +15,7 @@ import io.github.asterlywin.navora.core.domain.TrackSubView
 import io.github.asterlywin.navora.core.model.LibraryLayout
 import io.github.asterlywin.navora.core.model.Album
 import io.github.asterlywin.navora.core.model.Artist
+import io.github.asterlywin.navora.core.model.FolderExclusions
 import io.github.asterlywin.navora.core.model.FolderGroup
 import io.github.asterlywin.navora.core.model.Genre
 import io.github.asterlywin.navora.core.model.Track
@@ -68,6 +69,8 @@ data class LibraryUiState(
     val availableFormats: List<String> = emptyList(),
     /** Tracks after search + filter (before the sub-view), vs [totalCount]. */
     val filteredCount: Int = 0,
+    /** Section/letter grouping headers for the current tab (view sheet). */
+    val groupingEnabled: Boolean = true,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -88,6 +91,8 @@ class LibraryViewModel(
         { _, _, _ -> },
     initialFilter: TrackFilter = TrackFilter.EMPTY,
     private val onFilterChanged: (TrackFilter) -> Unit = {},
+    initialGroupingTabs: Set<String> = emptySet(),
+    private val onGroupingChanged: (Set<String>) -> Unit = {},
 ) : ViewModel() {
 
     private val tab = MutableStateFlow(LibraryTab.SONGS)
@@ -113,6 +118,14 @@ class LibraryViewModel(
     private val layout = MutableStateFlow(initialLayout)
     private val gridColumns = MutableStateFlow(initialGridColumns.coerceIn(2, 6))
     private val pinnedFolders = MutableStateFlow(initialPinnedFolders)
+    // Tabs where grouping headers are OFF (view sheet checkbox). Empty =
+    // grouping everywhere. Persistence is host-wired via
+    // [onGroupingChanged]; without it the choice lives for the session.
+    private val groupingOffTabs = MutableStateFlow(
+        initialGroupingTabs.filter { name ->
+            LibraryTab.entries.any { it.name == name }
+        }.toSet(),
+    )
 
     // Search is debounced (typing must not re-query per keystroke); the raw
     // query still reaches the UI state immediately for the text field.
@@ -121,8 +134,9 @@ class LibraryViewModel(
             .flatMapLatest { q -> repository.search(q) },
         excludedFolders,
     ) { tracks, excluded ->
-        if (excluded.isEmpty()) tracks
-        else tracks.filter { it.folderPath !in excluded }
+        // Source-scoped keys: a SAF relative path must not collide with
+        // an excluded MediaStore folder of the same name.
+        FolderExclusions.filterVisible(tracks, excluded)
     }.flowOn(Dispatchers.Default)
 
     // Heavy derivation (sort + every grouping + stats over the whole
@@ -218,8 +232,9 @@ class LibraryViewModel(
         combine(tab, query, tabSorts, filter) { t, q, sorts, f ->
             listOf(t, q, sorts, f)
         },
-        combine(subView, layout, gridColumns, pinnedFolders) { sv, l, c, pf ->
-            listOf(sv, l, c, pf)
+        combine(subView, layout, gridColumns, pinnedFolders, groupingOffTabs) {
+                sv, l, c, pf, go ->
+            listOf(sv, l, c, pf, go)
         },
         derived,
     ) { head, tail, d ->
@@ -252,6 +267,7 @@ class LibraryViewModel(
             layout = tail[1] as LibraryLayout,
             gridColumns = tail[2] as Int,
             pinnedFolders = tail[3] as Set<String>,
+            groupingEnabled = tabValue.name !in (tail[4] as Set<String>),
             filter = head[3] as TrackFilter,
             availableGenres = d.availableGenres,
             availableFormats = d.availableFormats,
@@ -294,6 +310,14 @@ class LibraryViewModel(
     }
 
     fun clearFilter() = setFilter(TrackFilter.EMPTY)
+
+    /** Grouping headers on/off for one tab (view sheet). */
+    fun setGroupingEnabled(tabValue: LibraryTab, enabled: Boolean) {
+        groupingOffTabs.value =
+            if (enabled) groupingOffTabs.value - tabValue.name
+            else groupingOffTabs.value + tabValue.name
+        onGroupingChanged(groupingOffTabs.value)
+    }
 
     fun setSubView(value: TrackSubView) {
         subView.value = value
@@ -361,6 +385,8 @@ class LibraryViewModel(
                 { _, _, _ -> },
             initialFilter: TrackFilter = TrackFilter.EMPTY,
             onFilterChanged: (TrackFilter) -> Unit = {},
+            initialGroupingTabs: Set<String> = emptySet(),
+            onGroupingChanged: (Set<String>) -> Unit = {},
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -379,6 +405,8 @@ class LibraryViewModel(
                     onTabSortChanged,
                     initialFilter,
                     onFilterChanged,
+                    initialGroupingTabs,
+                    onGroupingChanged,
                 ) as T
         }
     }

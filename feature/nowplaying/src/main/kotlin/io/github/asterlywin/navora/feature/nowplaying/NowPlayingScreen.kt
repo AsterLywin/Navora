@@ -48,6 +48,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.background
@@ -83,7 +85,10 @@ import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
+import io.github.asterlywin.navora.core.ui.LocalIsTabletLayout
+import io.github.asterlywin.navora.core.ui.SharpSlider
 import io.github.asterlywin.navora.core.ui.WaveformSeekBar
+import io.github.asterlywin.navora.core.ui.WaveformZoom
 import io.github.asterlywin.navora.core.ui.rememberWaveformPeaks
 import io.github.asterlywin.navora.core.ui.GestureFeedback
 import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
@@ -464,9 +469,13 @@ fun NowPlayingScreen(
                             Modifier.fillMaxWidth().weight(1f),
                             contentAlignment = Alignment.Center,
                         ) {
+                            val tabletLayout = LocalIsTabletLayout.current
                             val coverSize = minOf(
                                 maxWidth - 10.6.dp,
                                 maxHeight,
+                                // Tablet layout: cover stops growing
+                                // instead of filling a huge window.
+                                if (tabletLayout) 520.dp else maxWidth,
                             ).coerceAtLeast(0.dp)
                             Artwork(
                                 artworkUri = coverUri,
@@ -536,6 +545,19 @@ fun NowPlayingScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center,
+                                )
+                            }
+                            // Live synced-lyrics line on INFO (audit
+                            // item 17): current line + next line dim,
+                            // only when local synced lyrics exist.
+                            if (lyricsAvailable) {
+                                InfoLyricsLine(
+                                    track = track,
+                                    positionMs = state.positionMs,
+                                    isPlaying = state.isPlaying,
+                                    durationMs = state.durationMs,
+                                    speed = speed,
+                                    loader = lyricsLoader!!,
                                 )
                             }
                             Row(
@@ -654,6 +676,7 @@ fun NowPlayingScreen(
                 )
             }
 
+            var tempoOpen by rememberSaveable { mutableStateOf(false) }
             // Bottom bar (audit §4.1: 122.7dp, two rows).
             Column(
                 Modifier
@@ -798,14 +821,7 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .clickable(
                                 onClickLabel = stringResource(R.string.nowplaying_speed),
-                            ) {
-                                val presets = listOf(
-                                    0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f,
-                                )
-                                val next = presets.firstOrNull { it > speed + 0.01f }
-                                    ?: presets.first()
-                                onSpeedChange(next)
-                            }
+                            ) { tempoOpen = !tempoOpen }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                     Text(
@@ -858,6 +874,42 @@ fun NowPlayingScreen(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
+                }
+                // Tempo slider on the player (audit item 17): tap the
+                // speed value to open; drag sets speed live, tap the
+                // value again (or 1.00x) to reset/close.
+                val speedLabel = stringResource(R.string.nowplaying_speed)
+                if (tempoOpen) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.nowplaying_speed),
+                            fontSize = 12.7.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SharpSlider(
+                            value = speed.coerceIn(0.5f, 2f),
+                            onValueChange = { value ->
+                                val stepped = (value * 20).toInt() / 20f
+                                if (stepped != speed) onSpeedChange(stepped)
+                            },
+                            valueRange = 0.5f..2f,
+                            steps = 29,
+                            modifier = Modifier.weight(1f).semantics {
+                                contentDescription = speedLabel
+                            },
+                        )
+                        Text(
+                            text = "%.2f×".format(speed),
+                            fontSize = 12.7.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clickable { onSpeedChange(1f) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
+                    }
                 }
                 // Smart shuffle as a toggle chip — no settings switch on
                 // this screen (audit G7).
@@ -966,6 +1018,9 @@ private fun SeekSection(
     // streams/failures) the bar shows its seeded placeholder shape.
     val peaks = rememberWaveformPeaks(track)
     var jumpOpen by remember(track.id) { mutableStateOf(false) }
+    var waveformZoom by rememberSaveable(track.id) {
+        mutableStateOf(WaveformZoom.MIN_ZOOM)
+    }
     if (jumpOpen) {
         JumpToTimeDialog(
             initialText = formatDuration(shownPosition),
@@ -989,6 +1044,8 @@ private fun SeekSection(
         },
         abStartFraction = abRepeatStartMs?.let { it.toFloat() / duration },
         abEndFraction = abRepeatEndMs?.let { it.toFloat() / duration },
+        zoom = waveformZoom,
+        onZoomChange = { waveformZoom = it },
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 21.3.dp)
@@ -998,6 +1055,7 @@ private fun SeekSection(
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 21.3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         // Tap the elapsed time to jump to an exact position (mm:ss).
         Text(
@@ -1008,12 +1066,123 @@ private fun SeekSection(
                 onClickLabel = stringResource(R.string.nowplaying_jump_to_time),
             ) { jumpOpen = true },
         )
+        // Waveform zoom buttons (pinch on the bar also works); the
+        // window follows the playhead, seek maps through it.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "−",
+                fontSize = 16.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .clickable(
+                        onClickLabel = stringResource(
+                            R.string.nowplaying_waveform_zoom_out,
+                        ),
+                    ) { waveformZoom = WaveformZoom.zoomOut(waveformZoom) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+            Text(
+                text = if (waveformZoom <= WaveformZoom.MIN_ZOOM) {
+                    "1×"
+                } else {
+                    "%.0f×".format(waveformZoom)
+                },
+                fontSize = 12.7.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (waveformZoom > WaveformZoom.MIN_ZOOM) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .clickable(
+                        onClickLabel = stringResource(
+                            R.string.nowplaying_waveform_zoom_reset,
+                        ),
+                    ) { waveformZoom = WaveformZoom.MIN_ZOOM }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+            Text(
+                text = "+",
+                fontSize = 16.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .clickable(
+                        onClickLabel = stringResource(
+                            R.string.nowplaying_waveform_zoom_in,
+                        ),
+                    ) { waveformZoom = WaveformZoom.zoomIn(waveformZoom) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
         Text(
             formatDuration(durationMs),
             fontSize = 12.7.sp,
             fontFamily = FontFamily.Monospace,
         )
     }
+    }
+}
+
+/**
+ * Live synced-lyrics line for the INFO tab: loads local lyrics once per
+ * track (no online fetch from here — that stays an explicit LYRICS-tab
+ * action), shows the active line and the next line dimmed. Unsynced or
+ * missing lyrics render nothing, so INFO keeps its old shape.
+ */
+@Composable
+private fun InfoLyricsLine(
+    track: Track,
+    positionMs: Long,
+    isPlaying: Boolean,
+    durationMs: Long,
+    speed: Float,
+    loader: suspend (Track) -> LyricsDocument?,
+) {
+    var document by remember(track.id, track.uri) {
+        mutableStateOf<LyricsDocument?>(null)
+    }
+    LaunchedEffect(track.id, track.uri) {
+        document = runCatching { loader(track) }.getOrNull()
+    }
+    val doc = document?.takeIf { it.isSynced && it.lines.isNotEmpty() }
+        ?: return
+    val livePositionMs = rememberInterpolatedPositionMs(
+        positionMs = positionMs,
+        isPlaying = isPlaying,
+        durationMs = durationMs,
+        speed = speed,
+        resetKey = track.id,
+    )
+    val active = doc.activeIndex(livePositionMs)
+    if (active < 0) return
+    val current = doc.lines[active].text
+    val next = doc.lines.getOrNull(active + 1)?.text.orEmpty()
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (current.isNotBlank()) {
+            Text(
+                text = current,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (next.isNotBlank()) {
+            Text(
+                text = next,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 private enum class NowPlayingTab { LYRICS, INFO }

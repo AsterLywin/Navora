@@ -42,7 +42,7 @@ class BackupCodecV2Test {
             BackupPlaylist(
                 name = "شب", createdAtMs = 10, kind = PlaylistKind.MANUAL,
                 autoUpdate = true, rules = null, tracks = listOf(ref),
-                modifiedAtMs = 999,
+                modifiedAtMs = 999, shuffle = true,
             ),
         ),
         trackData = emptyList(),
@@ -79,8 +79,16 @@ class BackupCodecV2Test {
             repeat = "ALL", smartShuffle = false, suspended = true,
         ),
         widgetConfigs = listOf(
-            BackupWidgetConfig("large", showArtwork = false, 75, showQueueInfo = false),
-            BackupWidgetConfig("compact", showArtwork = true, 100, showQueueInfo = true),
+            BackupWidgetConfig(
+                "large", showArtwork = false, 75, showQueueInfo = false,
+                backgroundColorArgb = 0xFF0D1524.toInt(),
+                textColorArgb = 0xFFFFFFFF.toInt(),
+                accentColorArgb = 0xFFE11D2E.toInt(),
+            ),
+            // A style beyond the original three must round-trip too.
+            BackupWidgetConfig(
+                "cover_only", showArtwork = true, 100, showQueueInfo = true,
+            ),
         ),
         proxy = ProxyConfig(
             type = ProxyType.SOCKS5, host = "proxy.example", port = 1080,

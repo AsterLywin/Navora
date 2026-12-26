@@ -2,6 +2,8 @@ package io.github.asterlywin.navora
 
 import android.content.Context
 import io.github.asterlywin.navora.core.model.BackupFileTheme
+import io.github.asterlywin.navora.core.model.BackupRestoreOptions
+import io.github.asterlywin.navora.core.model.BackupSection
 import io.github.asterlywin.navora.core.model.BackupNetworkSource
 import io.github.asterlywin.navora.core.model.BackupRadioStation
 import io.github.asterlywin.navora.core.model.BackupWidgetConfig
@@ -80,7 +82,9 @@ object BackupMigration {
             )
         },
         radioStations = networkStore.stations.value.map { station ->
-            BackupRadioStation(station.id, station.name, station.url)
+            BackupRadioStation(
+                station.id, station.name, station.url, station.mimeType,
+            )
         },
         fileThemes = themeStore.list().map { with(BackupCodec) { it.toBackup() } },
         widgetConfigs = WidgetPrefs.exportConfigs(context),
@@ -90,10 +94,13 @@ object BackupMigration {
     )
 
     /**
-     * Applies the carried sections of [backup]. A null section (v1 file)
-     * leaves current data untouched; a carried section replaces it.
-     * Call before applying the restored settings, so the active file
-     * theme already exists when activeFileThemeId lands.
+     * Applies the carried sections of [backup] chosen in [options]. A
+     * null section (v1 file) or an unchosen section leaves current data
+     * untouched; a carried section replaces it, or folds into it in
+     * merge mode (audit 9: absent sources/stations/themes survive,
+     * duplicates by identity are skipped). Call before applying the
+     * restored settings, so the active file theme already exists when
+     * activeFileThemeId lands.
      */
     fun apply(
         context: Context,
@@ -101,21 +108,41 @@ object BackupMigration {
         networkStore: NetworkSourceStore,
         themeStore: ThemeStore,
         proxyStore: ProxyStore,
+        options: BackupRestoreOptions = BackupRestoreOptions(),
     ): Applied {
         var applied = Applied()
 
-        backup.networkSources?.let { sources ->
+        if (options.includes(BackupSection.NETWORK_SOURCES)) {
+            backup.networkSources?.let { sources ->
             val keepIds = sources.map { it.id }.toSet()
-            // Replace semantics: sources absent from the backup go away
-            // (with their stored credentials, via removeSource).
-            networkStore.sources.value
-                .filter { it.id !in keepIds }
-                .forEach { networkStore.removeSource(it.id) }
+            if (!options.merge) {
+                // Replace semantics: sources absent from the backup go
+                // away (with their stored credentials, via removeSource).
+                networkStore.sources.value
+                    .filter { it.id !in keepIds }
+                    .forEach { networkStore.removeSource(it.id) }
+            }
+            // Merge identity: same protocol/host/port/user/base path is
+            // the same source even under a different id/name.
+            val existingIdentities = networkStore.sources.value
+                .map { sourceIdentity(it.kind.name, it.host, it.port, it.username, it.basePath) }
+                .toMutableSet()
             var needing = 0
             val needsPassword = mutableSetOf<String>()
             for (source in sources) {
                 val kind = NetworkKind.entries
                     .firstOrNull { it.name == source.kind } ?: continue
+                if (options.merge &&
+                    networkStore.sources.value.none { it.id == source.id } &&
+                    !existingIdentities.add(
+                        sourceIdentity(
+                            source.kind, source.host, source.port,
+                            source.username, source.basePath,
+                        ),
+                    )
+                ) {
+                    continue
+                }
                 // password = null keeps a locally saved password for the
                 // same id (same-device restore); on a fresh install there
                 // is none, which is exactly the re-entry case.
@@ -144,22 +171,42 @@ object BackupMigration {
                 networkSources = sources.size,
                 sourcesNeedingPassword = needing,
             )
-        }
-
-        backup.radioStations?.let { stations ->
-            val keepIds = stations.map { it.id }.toSet()
-            networkStore.stations.value
-                .filter { it.id !in keepIds }
-                .forEach { networkStore.removeStation(it.id) }
-            stations.forEach { station ->
-                networkStore.upsertStation(
-                    RadioStation(station.id, station.name, station.url),
-                )
             }
-            applied = applied.copy(radioStations = stations.size)
         }
 
-        backup.fileThemes?.let { themes ->
+        if (options.includes(BackupSection.RADIO_STATIONS)) {
+            backup.radioStations?.let { stations ->
+            val keepIds = stations.map { it.id }.toSet()
+            if (!options.merge) {
+                networkStore.stations.value
+                    .filter { it.id !in keepIds }
+                    .forEach { networkStore.removeStation(it.id) }
+            }
+            // Merge dedupe by stream URL (identity of a station).
+            val existingUrls = networkStore.stations.value
+                .map { it.url.trim().lowercase() }.toMutableSet()
+            var restoredStations = 0
+            stations.forEach { station ->
+                if (options.merge &&
+                    networkStore.stations.value.none { it.id == station.id } &&
+                    !existingUrls.add(station.url.trim().lowercase())
+                ) {
+                    return@forEach
+                }
+                networkStore.upsertStation(
+                    RadioStation(
+                        station.id, station.name, station.url,
+                        station.mimeType,
+                    ),
+                )
+                restoredStations++
+            }
+            applied = applied.copy(radioStations = restoredStations)
+            }
+        }
+
+        if (options.includes(BackupSection.FILE_THEMES)) {
+            backup.fileThemes?.let { themes ->
             var installed = 0
             val keepIds = mutableSetOf<String>()
             for (theme in themes) {
@@ -170,12 +217,15 @@ object BackupMigration {
                     keepIds += result.theme.id
                 }
             }
-            // Replace semantics, after installs so a failed install never
-            // leaves the user themeless.
-            themeStore.list()
-                .filter { it.id !in keepIds }
-                .forEach { themeStore.delete(it.id) }
+            if (!options.merge) {
+                // Replace semantics, after installs so a failed install
+                // never leaves the user themeless.
+                themeStore.list()
+                    .filter { it.id !in keepIds }
+                    .forEach { themeStore.delete(it.id) }
+            }
             applied = applied.copy(fileThemes = installed)
+            }
         }
 
         // Null proxy (v1 file, or v2 written before the section) leaves
@@ -183,7 +233,7 @@ object BackupMigration {
         // replaces it in the network prefs. password = null keeps a
         // locally saved password (same-device restore); without one, a
         // restored username means the password must be re-entered.
-        backup.proxy?.let { proxy ->
+        if (options.includes(BackupSection.PROXY)) backup.proxy?.let { proxy ->
             proxyStore.save(proxy, password = null)
             val needsPassword = proxy.type != ProxyType.NONE &&
                 proxy.username.isNotBlank() && !proxyStore.hasPassword()
@@ -194,14 +244,27 @@ object BackupMigration {
             )
         }
 
-        backup.widgetConfigs?.let { configs ->
+        if (options.includes(BackupSection.WIDGET_CONFIGS)) {
+            backup.widgetConfigs?.let { configs ->
             applied = applied.copy(
                 widgetsConfigured = WidgetPrefs.restoreConfigs(context, configs),
             )
+            }
         }
 
         return applied
     }
+
+    private fun sourceIdentity(
+        kind: String,
+        host: String,
+        port: Int,
+        username: String,
+        basePath: String,
+    ): String = listOf(
+        kind, host.trim().lowercase(), port.toString(),
+        username.trim().lowercase(), basePath.trim().trim('/').lowercase(),
+    ).joinToString("\u0001")
 
     /** Source ids restored without their password, awaiting re-entry. */
     fun sourcesNeedingPassword(context: Context): Set<String> =

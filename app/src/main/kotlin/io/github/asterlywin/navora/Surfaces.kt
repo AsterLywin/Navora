@@ -10,8 +10,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.widget.RemoteViewsService
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
@@ -20,6 +24,11 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -59,17 +69,18 @@ import kotlin.concurrent.thread
  * the command when the service was not already running). An empty queue, a
  * deleted track or a dead process are normal states, never crashes.
  *
- * Widget (W1/AIMP expansion): one size-aware provider with three explicit
- * styles — compact (title + transport + favorite), standard (cover +
- * title/artist + transport) and large (big cover, title/artist/album,
- * queue position, progress snapshot with times, shuffle/repeat/favorite
- * state buttons, seek back/forward + transport). Resizing below a style's
- * floor degrades the painted layout (large -> standard -> compact) via
- * [WidgetLogic.layoutKind] instead of clipping; the chosen style itself is
- * never rewritten. Repaints come only from the service's surface-update
- * broadcast, widget-host updates and resizes — `updatePeriodMillis` stays
- * 0, so the large progress bar is an honest snapshot (position + elapsed
- * while playing, computed at paint time), not a live ticker.
+ * Widget (W1/AIMP expansion + batch E): one size-aware provider with
+ * seven explicit styles — compact, standard, large, cover-only,
+ * text-only, large-cover+controls and a queue list (RemoteViews
+ * collection). Resizing below a style's floor degrades the painted
+ * layout via [WidgetLogic.layoutKind] instead of clipping; the chosen
+ * style itself is never rewritten. Per-widget background/text/accent
+ * colors are customizable in the config activity (accent defaults to
+ * the theme accent mirrored by NavoraTheme); a reset restores defaults.
+ * Progress repaints on the service's surface-update broadcast and,
+ * while playing only, on a 15s in-process ticker ([WidgetProgressTicker])
+ * that stops the moment playback pauses or no progress widget exists —
+ * `updatePeriodMillis` stays 0, so a paused/dead widget never wakes.
  */
 
 /**
@@ -89,7 +100,45 @@ private fun sendPlaybackCommand(context: Context, command: String) {
 /** Pure widget decisions, unit-tested without a widget host. */
 object WidgetLogic {
 
-    enum class Kind { COMPACT, STANDARD, LARGE }
+    enum class Kind {
+        COMPACT, STANDARD, LARGE, COVER_ONLY, TEXT_ONLY, LARGE_COVER, QUEUE,
+    }
+
+    /** Style string -> kind; unknown/legacy values are the standard style. */
+    fun kindForStyle(style: String): Kind = when (style) {
+        WidgetPrefs.STYLE_COMPACT -> Kind.COMPACT
+        WidgetPrefs.STYLE_LARGE -> Kind.LARGE
+        WidgetPrefs.STYLE_COVER_ONLY -> Kind.COVER_ONLY
+        WidgetPrefs.STYLE_TEXT_ONLY -> Kind.TEXT_ONLY
+        WidgetPrefs.STYLE_LARGE_COVER -> Kind.LARGE_COVER
+        WidgetPrefs.STYLE_QUEUE -> Kind.QUEUE
+        else -> Kind.STANDARD
+    }
+
+    /** Kinds that paint a progress bar (and thus join the ticker). */
+    fun hasProgress(kind: Kind): Boolean =
+        kind == Kind.LARGE || kind == Kind.TEXT_ONLY || kind == Kind.LARGE_COVER
+
+    fun layoutRes(kind: Kind): Int = when (kind) {
+        Kind.COMPACT -> R.layout.widget_compact
+        Kind.STANDARD -> R.layout.widget_full
+        Kind.LARGE -> R.layout.widget_large
+        Kind.COVER_ONLY -> R.layout.widget_cover_only
+        Kind.TEXT_ONLY -> R.layout.widget_text_only
+        Kind.LARGE_COVER -> R.layout.widget_large_cover
+        Kind.QUEUE -> R.layout.widget_queue
+    }
+
+    /** A stored custom color; 0 means "theme/default". */
+    fun isCustomColor(argb: Int): Boolean = argb != 0
+
+    /**
+     * Accent to paint: the user's custom accent wins, then the theme
+     * accent mirrored by NavoraTheme, then 0 = keep layout defaults
+     * (mask-eye red progress, red pause).
+     */
+    fun effectiveAccent(customArgb: Int, themeArgb: Int): Int =
+        if (customArgb != 0) customArgb else themeArgb
 
     /**
      * Layout for an explicit [style] at a host-reported size in dp.
@@ -98,16 +147,19 @@ object WidgetLogic {
      * a time; a bigger size never upgrades past the chosen style.
      */
     fun layoutKind(style: String, widthDp: Int, heightDp: Int): Kind {
-        val chosen = when (style) {
-            WidgetPrefs.STYLE_COMPACT -> Kind.COMPACT
-            WidgetPrefs.STYLE_LARGE -> Kind.LARGE
-            else -> Kind.STANDARD
-        }
+        val chosen = kindForStyle(style)
         if (widthDp <= 0 || heightDp <= 0) return chosen
-        // Transport + title need ~190dp; below that only compact fits.
-        if (widthDp < 190) return Kind.COMPACT
-        // Large needs room for cover + progress + two control rows.
-        if (chosen == Kind.LARGE && heightDp < 110) return Kind.STANDARD
+        // Transport + title need ~190dp; below that only compact (or the
+        // cover, which scales to any box) fits.
+        if (widthDp < 190 && chosen != Kind.COVER_ONLY) return Kind.COMPACT
+        // Tall styles need room for their second block; degrade one step.
+        if (heightDp < 110) {
+            return when (chosen) {
+                Kind.LARGE, Kind.LARGE_COVER, Kind.QUEUE, Kind.TEXT_ONLY ->
+                    Kind.STANDARD
+                else -> chosen
+            }
+        }
         return chosen
     }
 
@@ -174,6 +226,25 @@ object WidgetPrefs {
     const val STYLE_FULL = "full"
     const val STYLE_COMPACT = "compact"
     const val STYLE_LARGE = "large"
+    const val STYLE_COVER_ONLY = "cover_only"
+    const val STYLE_TEXT_ONLY = "text_only"
+    const val STYLE_LARGE_COVER = "large_cover"
+    const val STYLE_QUEUE = "queue"
+
+    /** All seven styles in config-activity order. */
+    val STYLES = listOf(
+        STYLE_COMPACT, STYLE_FULL, STYLE_LARGE, STYLE_COVER_ONLY,
+        STYLE_TEXT_ONLY, STYLE_LARGE_COVER, STYLE_QUEUE,
+    )
+
+    /** Swatch palette for color customization; 0 = theme/default. */
+    val COLOR_PALETTE = listOf(
+        0,
+        0xFF050607.toInt(), 0xFF1B1C1E.toInt(), 0xFF0D1524.toInt(),
+        0xFF1A0B0F.toInt(), 0xFFFFFFFF.toInt(), 0xFFC7CDD6.toInt(),
+        0xFFE11D2E.toInt(), 0xFFFB8C00.toInt(), 0xFF43A047.toInt(),
+        0xFF1E88E5.toInt(), 0xFF8E24AA.toInt(), 0xFFD81B60.toInt(),
+    )
 
     /** Opacity levels offered by the configuration activity. */
     val OPACITY_LEVELS = listOf(100, 75, 50, 25)
@@ -222,6 +293,75 @@ object WidgetPrefs {
         }
     }
 
+    /**
+     * Custom colors (ARGB); 0 = theme/default. Per widget, falling
+     * back to the restored default config's colors (backup migration)
+     * like style/artwork/opacity above.
+     */
+    fun backgroundColor(context: Context, widgetId: Int): Int =
+        customColor(context, widgetId, "bg_color", "default_bg_color")
+
+    fun textColor(context: Context, widgetId: Int): Int =
+        customColor(context, widgetId, "text_color", "default_text_color")
+
+    fun accentColor(context: Context, widgetId: Int): Int =
+        customColor(
+            context, widgetId, "accent_color", "default_accent_color",
+        )
+
+    private fun customColor(
+        context: Context,
+        widgetId: Int,
+        keyPrefix: String,
+        defaultKey: String,
+    ): Int {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return when {
+            prefs.contains("${keyPrefix}_$widgetId") ->
+                prefs.getInt("${keyPrefix}_$widgetId", 0)
+            prefs.contains(defaultKey) -> prefs.getInt(defaultKey, 0)
+            else -> 0
+        }
+    }
+
+    /** Theme accent mirrored by NavoraTheme on every app composition. */
+    fun themeAccentColor(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt("theme_accent_argb", 0)
+
+    /** Reset one widget's configuration to the built-in defaults. */
+    fun reset(context: Context, widgetId: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("style_$widgetId").remove("artwork_$widgetId")
+            .remove("opacity_$widgetId").remove("queue_info_$widgetId")
+            .remove("bg_color_$widgetId").remove("text_color_$widgetId")
+            .remove("accent_color_$widgetId")
+            .commit()
+    }
+
+    // Queue rows for the queue-list widget. The surface-update broadcast
+    // carries only index/count, so titles are snapshotted from the live
+    // bus whenever the service is alive (receiver), capped and flattened
+    // (newlines in titles cannot break the row format).
+    fun saveQueueTitles(context: Context, titles: List<String>, artists: List<String>) {
+        fun clean(values: List<String>): String =
+            values.take(50).joinToString("\n") { it.replace('\n', ' ').take(200) }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("queue_titles", clean(titles))
+            .putString("queue_artists", clean(artists))
+            .apply()
+    }
+
+    fun queueTitles(context: Context): List<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("queue_titles", null)
+            ?.split("\n")?.filter { it.isNotEmpty() } ?: emptyList()
+
+    fun queueArtists(context: Context): List<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("queue_artists", null)
+            ?.split("\n") ?: emptyList()
+
     private fun configOf(
         context: Context,
         widgetId: Int,
@@ -230,6 +370,9 @@ object WidgetPrefs {
         showArtwork = showArtwork(context, widgetId),
         opacityPercent = opacityPercent(context, widgetId),
         showQueueInfo = showQueueInfo(context, widgetId),
+        backgroundColorArgb = backgroundColor(context, widgetId),
+        textColorArgb = textColor(context, widgetId),
+        accentColorArgb = accentColor(context, widgetId),
     )
 
     /**
@@ -268,11 +411,16 @@ object WidgetPrefs {
         if (first == null) {
             editor.remove("default_style").remove("default_artwork")
                 .remove("default_opacity").remove("default_queue_info")
+                .remove("default_bg_color").remove("default_text_color")
+                .remove("default_accent_color")
         } else {
             editor.putString("default_style", first.style)
                 .putBoolean("default_artwork", first.showArtwork)
                 .putInt("default_opacity", first.opacityPercent)
                 .putBoolean("default_queue_info", first.showQueueInfo)
+                .putInt("default_bg_color", first.backgroundColorArgb)
+                .putInt("default_text_color", first.textColorArgb)
+                .putInt("default_accent_color", first.accentColorArgb)
         }
         editor.commit()
         val ids = runCatching {
@@ -287,6 +435,9 @@ object WidgetPrefs {
                 context, widgetId, config.style, config.showArtwork,
                 opacityPercent = config.opacityPercent,
                 showQueueInfo = config.showQueueInfo,
+                backgroundColor = config.backgroundColorArgb,
+                textColor = config.textColorArgb,
+                accentColor = config.accentColorArgb,
             )
         }
         if (ids.isNotEmpty()) NavoraWidgetProvider.refreshAll(context)
@@ -302,6 +453,9 @@ object WidgetPrefs {
         artwork: Boolean,
         opacityPercent: Int = 100,
         showQueueInfo: Boolean = true,
+        backgroundColor: Int = 0,
+        textColor: Int = 0,
+        accentColor: Int = 0,
     ) {
         // commit(), not apply(): the config activity finishes right after
         // saving and the widget host may repaint (or the process may die)
@@ -311,6 +465,9 @@ object WidgetPrefs {
             .putBoolean("artwork_$widgetId", artwork)
             .putInt("opacity_$widgetId", opacityPercent)
             .putBoolean("queue_info_$widgetId", showQueueInfo)
+            .putInt("bg_color_$widgetId", backgroundColor)
+            .putInt("text_color_$widgetId", textColor)
+            .putInt("accent_color_$widgetId", accentColor)
             .commit()
     }
 
@@ -318,6 +475,8 @@ object WidgetPrefs {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("style_$widgetId").remove("artwork_$widgetId")
             .remove("opacity_$widgetId").remove("queue_info_$widgetId")
+            .remove("bg_color_$widgetId").remove("text_color_$widgetId")
+            .remove("accent_color_$widgetId")
             .apply()
     }
 
@@ -512,6 +671,15 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                     ComponentName(context, NavoraWidgetProvider::class.java),
                 )
                 ids.forEach { updateWidget(context, manager, it) }
+                val queueIds = ids.filter {
+                    WidgetLogic.kindForStyle(WidgetPrefs.style(context, it)) ==
+                        WidgetLogic.Kind.QUEUE
+                }
+                if (queueIds.isNotEmpty()) {
+                    manager.notifyAppWidgetViewDataChanged(
+                        queueIds.toIntArray(), R.id.widget_queue_list,
+                    )
+                }
             }.onFailure { Log.e(TAG, "Widget refresh failed", it) }
         }
 
@@ -537,17 +705,24 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 )
                 val views = RemoteViews(
                     context.packageName,
-                    when (kind) {
-                        WidgetLogic.Kind.COMPACT -> R.layout.widget_compact
-                        WidgetLogic.Kind.STANDARD -> R.layout.widget_full
-                        WidgetLogic.Kind.LARGE -> R.layout.widget_large
-                    },
+                    WidgetLogic.layoutRes(kind),
                 )
-                views.setInt(
-                    R.id.widget_root,
-                    "setBackgroundResource",
-                    WidgetLogic.backgroundRes(WidgetPrefs.opacityPercent(context, widgetId)),
-                )
+                val customBg = WidgetPrefs.backgroundColor(context, widgetId)
+                if (WidgetLogic.isCustomColor(customBg)) {
+                    // A flat custom color replaces the rounded drawable
+                    // (RemoteViews cannot tint a shape drawable pre-31
+                    // reliably); opacity levels apply to the drawable.
+                    views.setInt(R.id.widget_root, "setBackgroundColor", customBg)
+                } else {
+                    views.setInt(
+                        R.id.widget_root,
+                        "setBackgroundResource",
+                        WidgetLogic.backgroundRes(
+                            WidgetPrefs.opacityPercent(context, widgetId),
+                        ),
+                    )
+                }
+                paintCustomColors(context, views, kind, widgetId)
                 views.setTextViewText(
                     R.id.widget_title,
                     state.title.ifBlank { context.getString(R.string.widget_empty_title) },
@@ -589,6 +764,25 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                         paintArtist(context, views, state)
                         paintArtwork(context, views, state, widgetId, sizePx = 320)
                         paintLarge(context, views, state, widgetId)
+                    }
+                    WidgetLogic.Kind.COVER_ONLY ->
+                        paintArtwork(context, views, state, widgetId, sizePx = 512)
+                    WidgetLogic.Kind.TEXT_ONLY -> {
+                        paintArtist(context, views, state)
+                        paintAlbum(context, views, state)
+                        paintProgress(context, views, state, widgetId)
+                        paintFavorite(context, views, state)
+                    }
+                    WidgetLogic.Kind.LARGE_COVER -> {
+                        paintArtist(context, views, state)
+                        paintArtwork(context, views, state, widgetId, sizePx = 512)
+                        paintProgress(context, views, state, widgetId)
+                        paintStateButtons(context, views, state)
+                    }
+                    WidgetLogic.Kind.QUEUE -> {
+                        paintArtist(context, views, state)
+                        paintArtwork(context, views, state, widgetId, sizePx = 192)
+                        paintQueue(context, views, widgetId)
                     }
                 }
                 val openApp = PendingIntent.getActivity(
@@ -698,9 +892,31 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 R.id.widget_queue_info,
                 if (showQueue) View.VISIBLE else View.GONE,
             )
-            // Snapshot progress: position + elapsed while playing, computed
-            // now. It only moves on the next repaint (state change, host
-            // update, resize) — no periodic wakeup is scheduled for it.
+            paintProgress(context, views, state, widgetId)
+            paintStateButtons(context, views, state)
+            // RemoteViews cannot drag-seek; step buttons instead (the step
+            // size is the user's seek-step setting in the service).
+            views.setOnClickPendingIntent(
+                R.id.widget_seek_back,
+                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_BACKWARD, 8),
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_seek_forward,
+                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_FORWARD, 9),
+            )
+        }
+
+        /**
+         * Progress bar + times. Position is snapshot + elapsed while
+         * playing; the 15s ticker repaints it while playing (see
+         * [WidgetProgressTicker]), so it advances without a host period.
+         */
+        private fun paintProgress(
+            context: Context,
+            views: RemoteViews,
+            state: WidgetPrefs.LastState,
+            widgetId: Int,
+        ) {
             val position = WidgetLogic.effectivePositionMs(
                 positionMs = state.positionMs,
                 durationMs = state.durationMs,
@@ -722,6 +938,25 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 R.id.widget_duration,
                 WidgetLogic.formatTime(state.durationMs),
             )
+            val accent = WidgetLogic.effectiveAccent(
+                WidgetPrefs.accentColor(context, widgetId),
+                WidgetPrefs.themeAccentColor(context),
+            )
+            if (accent != 0 && Build.VERSION.SDK_INT >= 31) {
+                views.setColorStateList(
+                    R.id.widget_progress,
+                    "setProgressTintList",
+                    ColorStateList.valueOf(accent),
+                )
+            }
+        }
+
+        /** Shuffle/repeat/favorite state buttons (large + large-cover). */
+        private fun paintStateButtons(
+            context: Context,
+            views: RemoteViews,
+            state: WidgetPrefs.LastState,
+        ) {
             views.setImageViewResource(
                 R.id.widget_shuffle,
                 if (state.shuffle) {
@@ -767,16 +1002,71 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 actionIntent(context, NavoraWidgetActionReceiver.ACTION_REPEAT, 6),
             )
             paintFavorite(context, views, state)
-            // RemoteViews cannot drag-seek; step buttons instead (the step
-            // size is the user's seek-step setting in the service).
-            views.setOnClickPendingIntent(
-                R.id.widget_seek_back,
-                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_BACKWARD, 8),
+        }
+
+        private fun paintAlbum(
+            context: Context,
+            views: RemoteViews,
+            state: WidgetPrefs.LastState,
+        ) {
+            val albumLine = state.album.ifBlank { state.streamTitle.orEmpty() }
+            views.setTextViewText(R.id.widget_album, albumLine)
+            views.setViewVisibility(
+                R.id.widget_album,
+                if (albumLine.isBlank()) View.GONE else View.VISIBLE,
             )
-            views.setOnClickPendingIntent(
-                R.id.widget_seek_forward,
-                actionIntent(context, NavoraWidgetActionReceiver.ACTION_SEEK_FORWARD, 9),
-            )
+        }
+
+        /** Queue collection adapter; rows come from [WidgetQueueService]. */
+        private fun paintQueue(context: Context, views: RemoteViews, widgetId: Int) {
+            val intent = Intent(context, WidgetQueueService::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                // Unique data uri so each widget gets its own factory.
+                data = Uri.parse("navora-widget://queue/$widgetId")
+            }
+            views.setRemoteAdapter(R.id.widget_queue_list, intent)
+            views.setEmptyView(R.id.widget_queue_list, R.id.widget_queue_empty)
+        }
+
+        /**
+         * Custom text/accent colors. Text color applies to the text ids
+         * the kind's layout actually has; a custom accent also tints the
+         * play/pause button (the theme accent alone only tints progress,
+         * keeping the identity red on play).
+         */
+        private fun paintCustomColors(
+            context: Context,
+            views: RemoteViews,
+            kind: WidgetLogic.Kind,
+            widgetId: Int,
+        ) {
+            val text = WidgetPrefs.textColor(context, widgetId)
+            if (WidgetLogic.isCustomColor(text)) {
+                views.setTextColor(R.id.widget_title, text)
+                if (kind != WidgetLogic.Kind.COMPACT &&
+                    kind != WidgetLogic.Kind.COVER_ONLY
+                ) {
+                    views.setTextColor(R.id.widget_artist, text)
+                }
+                if (kind == WidgetLogic.Kind.LARGE ||
+                    kind == WidgetLogic.Kind.TEXT_ONLY
+                ) {
+                    views.setTextColor(R.id.widget_album, text)
+                }
+                if (WidgetLogic.hasProgress(kind)) {
+                    views.setTextColor(R.id.widget_position, text)
+                    views.setTextColor(R.id.widget_duration, text)
+                }
+                if (kind == WidgetLogic.Kind.LARGE) {
+                    views.setTextColor(R.id.widget_queue_info, text)
+                }
+            }
+            val customAccent = WidgetPrefs.accentColor(context, widgetId)
+            if (WidgetLogic.isCustomColor(customAccent)) {
+                views.setInt(
+                    R.id.widget_play_pause, "setColorFilter", customAccent,
+                )
+            }
         }
 
         private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent =
@@ -889,9 +1179,36 @@ class NavoraWidgetActionReceiver : BroadcastReceiver() {
                             PlaybackService.EXTRA_QUEUE_COUNT, 0,
                         ),
                     )
+                    // Snapshot queue rows while the service (and its bus)
+                    // is alive; the broadcast itself carries no titles.
+                    if (PlaybackService.instance.value != null) {
+                        val queue = PlaybackBus.state.value.queue
+                        WidgetPrefs.saveQueueTitles(
+                            context,
+                            queue.map { it.title },
+                            queue.map { it.artistDisplay },
+                        )
+                    }
+                    // Progress ticker: only while playing (battery bound).
+                    val playingNow = intent.getBooleanExtra(
+                        PlaybackService.EXTRA_PLAYING, false,
+                    )
+                    if (playingNow) {
+                        WidgetProgressTicker.start(context)
+                    } else {
+                        WidgetProgressTicker.stop()
+                    }
                     TileService.requestListeningState(
                         context,
                         ComponentName(context, NavoraTileService::class.java),
+                    )
+                    TileService.requestListeningState(
+                        context,
+                        ComponentName(context, NavoraNextTileService::class.java),
+                    )
+                    TileService.requestListeningState(
+                        context,
+                        ComponentName(context, NavoraPreviousTileService::class.java),
                     )
                     val pending = runCatching { goAsync() }.getOrNull()
                     if (pending != null) {
@@ -927,8 +1244,134 @@ class NavoraWidgetActionReceiver : BroadcastReceiver() {
 }
 
 /**
- * Widget configuration, per widget: style (compact/standard/large),
- * artwork on/off, background transparency, queue-position visibility.
+ * Battery-bounded widget progress ticker (batch E): while playback is
+ * playing AND at least one placed widget paints progress, repaint every
+ * [TICK_MS] from this process (the playback service keeps it alive).
+ * Pausing, an empty widget set, or process death stops it — there is no
+ * alarm and no host update period, so a paused widget never wakes the
+ * device. Started/stopped by the surface-update broadcast.
+ */
+object WidgetProgressTicker {
+    const val TICK_MS = 15_000L
+
+    // Lazy: referencing the pure shouldTick gate (unit tests, no Looper)
+    // must not initialise a Handler.
+    private var handlerOrNull: Handler? = null
+    private val handler: Handler
+        get() = handlerOrNull ?: Handler(Looper.getMainLooper()).also { handlerOrNull = it }
+    private var appContext: Context? = null
+    private var running = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val context = appContext ?: return stop()
+            if (!shouldTick(context)) return stop()
+            NavoraWidgetProvider.refreshAll(context)
+            handler.postDelayed(this, TICK_MS)
+        }
+    }
+
+    /** Pure gate, unit-tested: tick only while playing with a progress widget. */
+    fun shouldTick(playing: Boolean, styles: List<String>): Boolean =
+        playing && styles.any {
+            WidgetLogic.hasProgress(WidgetLogic.kindForStyle(it))
+        }
+
+    private fun shouldTick(context: Context): Boolean {
+        if (!WidgetPrefs.lastState(context).playing) return false
+        val ids = runCatching {
+            AppWidgetManager.getInstance(context).getAppWidgetIds(
+                ComponentName(context, NavoraWidgetProvider::class.java),
+            )
+        }.getOrDefault(IntArray(0))
+        return shouldTick(
+            playing = true,
+            styles = ids.map { WidgetPrefs.style(context, it) },
+        )
+    }
+
+    fun start(context: Context) {
+        appContext = context.applicationContext
+        if (running) return
+        if (!shouldTick(context.applicationContext)) return
+        running = true
+        handler.postDelayed(tick, TICK_MS)
+    }
+
+    fun stop() {
+        running = false
+        handlerOrNull?.removeCallbacks(tick)
+    }
+}
+
+/**
+ * RemoteViews collection service for the queue-list widget. Rows are the
+ * queue snapshot in [WidgetPrefs] (titles/artists + current index from
+ * the last state); display-only because the player exposes no
+ * queue-jump command yet.
+ */
+class WidgetQueueService : RemoteViewsService() {
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
+        QueueFactory(applicationContext)
+
+    private class QueueFactory(
+        private val context: Context,
+    ) : RemoteViewsFactory {
+        private var titles: List<String> = emptyList()
+        private var artists: List<String> = emptyList()
+        private var currentIndex: Int = -1
+
+        override fun onCreate() = reload()
+        override fun onDataSetChanged() = reload()
+        override fun onDestroy() = Unit
+
+        private fun reload() {
+            titles = WidgetPrefs.queueTitles(context)
+            artists = WidgetPrefs.queueArtists(context)
+            currentIndex = WidgetPrefs.lastState(context).queueIndex
+        }
+
+        override fun getCount(): Int = titles.size
+
+        override fun getViewAt(position: Int): RemoteViews {
+            val views = RemoteViews(
+                context.packageName, R.layout.widget_queue_item,
+            )
+            val current = position == currentIndex
+            views.setTextViewText(
+                R.id.widget_queue_index,
+                if (current) "▶" else "${position + 1}",
+            )
+            views.setTextViewText(
+                R.id.widget_queue_title,
+                titles.getOrElse(position) { "" },
+            )
+            views.setTextViewText(
+                R.id.widget_queue_artist,
+                artists.getOrElse(position) { "" },
+            )
+            if (current) {
+                views.setTextColor(
+                    R.id.widget_queue_title, 0xFFE11D2E.toInt(),
+                )
+                views.setTextColor(
+                    R.id.widget_queue_index, 0xFFE11D2E.toInt(),
+                )
+            }
+            return views
+        }
+
+        override fun getLoadingView(): RemoteViews? = null
+        override fun getViewTypeCount(): Int = 1
+        override fun getItemId(position: Int): Long = position.toLong()
+        override fun hasStableIds(): Boolean = true
+    }
+}
+
+/**
+ * Widget configuration, per widget: one of seven styles, artwork on/off,
+ * background transparency, queue-position visibility, custom
+ * background/text/accent colors, and a reset to defaults.
  */
 class WidgetConfigActivity : ComponentActivity() {
 
@@ -959,6 +1402,15 @@ class WidgetConfigActivity : ComponentActivity() {
                     var queueInfo by rememberSaveable {
                         mutableStateOf(WidgetPrefs.showQueueInfo(this, widgetId))
                     }
+                    var bgColor by rememberSaveable {
+                        mutableIntStateOf(WidgetPrefs.backgroundColor(this, widgetId))
+                    }
+                    var textColor by rememberSaveable {
+                        mutableIntStateOf(WidgetPrefs.textColor(this, widgetId))
+                    }
+                    var accentColor by rememberSaveable {
+                        mutableIntStateOf(WidgetPrefs.accentColor(this, widgetId))
+                    }
                     Column(
                         Modifier
                             .fillMaxSize()
@@ -974,6 +1426,13 @@ class WidgetConfigActivity : ComponentActivity() {
                             WidgetPrefs.STYLE_COMPACT to R.string.widget_config_compact,
                             WidgetPrefs.STYLE_FULL to R.string.widget_config_full,
                             WidgetPrefs.STYLE_LARGE to R.string.widget_config_large,
+                            WidgetPrefs.STYLE_COVER_ONLY to
+                                R.string.widget_config_cover_only,
+                            WidgetPrefs.STYLE_TEXT_ONLY to
+                                R.string.widget_config_text_only,
+                            WidgetPrefs.STYLE_LARGE_COVER to
+                                R.string.widget_config_large_cover,
+                            WidgetPrefs.STYLE_QUEUE to R.string.widget_config_queue,
                         ).forEach { (value, labelRes) ->
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -1036,6 +1495,43 @@ class WidgetConfigActivity : ComponentActivity() {
                                 )
                             }
                         }
+                        Spacer(Modifier.size(16.dp))
+                        Text(
+                            text = stringResource(R.string.widget_config_colors),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        ColorSwatchRow(
+                            labelRes = R.string.widget_config_color_background,
+                            selected = bgColor,
+                        ) { bgColor = it }
+                        ColorSwatchRow(
+                            labelRes = R.string.widget_config_color_text,
+                            selected = textColor,
+                        ) { textColor = it }
+                        ColorSwatchRow(
+                            labelRes = R.string.widget_config_color_accent,
+                            selected = accentColor,
+                        ) { accentColor = it }
+                        Spacer(Modifier.size(16.dp))
+                        OutlinedButton(
+                            onClick = {
+                                WidgetPrefs.reset(this@WidgetConfigActivity, widgetId)
+                                style = WidgetPrefs.STYLE_FULL
+                                artwork = true
+                                opacity = 100
+                                queueInfo = true
+                                bgColor = 0
+                                textColor = 0
+                                accentColor = 0
+                                NavoraWidgetProvider.updateWidgetAsync(
+                                    this@WidgetConfigActivity,
+                                    widgetId,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.widget_config_reset))
+                        }
                         Spacer(Modifier.size(24.dp))
                         Button(
                             onClick = {
@@ -1046,6 +1542,9 @@ class WidgetConfigActivity : ComponentActivity() {
                                     artwork,
                                     opacityPercent = opacity,
                                     showQueueInfo = queueInfo,
+                                    backgroundColor = bgColor,
+                                    textColor = textColor,
+                                    accentColor = accentColor,
                                 )
                                 NavoraWidgetProvider.updateWidgetAsync(
                                     this@WidgetConfigActivity,
@@ -1071,8 +1570,66 @@ class WidgetConfigActivity : ComponentActivity() {
     }
 }
 
-/** Quick-settings Tile: shows playing state, tap toggles playback. */
-class NavoraTileService : TileService() {
+/**
+ * One color-picker row in the widget config: a "Theme" chip (0 = follow
+ * theme/default) plus the swatch palette. Selection is a thick border.
+ */
+@androidx.compose.runtime.Composable
+private fun ColorSwatchRow(
+    labelRes: Int,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(
+            text = stringResource(labelRes),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WidgetPrefs.COLOR_PALETTE.forEach { color ->
+                if (color == 0) {
+                    Box(
+                        Modifier
+                            .border(
+                                width = if (selected == 0) 3.dp else 1.dp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            .clickable { onSelect(0) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text(stringResource(R.string.widget_config_color_theme))
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .background(androidx.compose.ui.graphics.Color(color))
+                            .border(
+                                width = if (selected == color) 3.dp else 1.dp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            .clickable { onSelect(color) },
+                    )
+                }
+                Spacer(Modifier.size(8.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Quick-settings Tiles (batch E): the main tile toggles playback; the
+ * platform gives a tile one click, so next/previous are their own
+ * secondary tiles the user can add beside it.
+ */
+abstract class NavoraBaseTileService : TileService() {
+
+    protected abstract val command: String
+    protected abstract val labelRes: Int
 
     override fun onStartListening() {
         super.onStartListening()
@@ -1082,8 +1639,8 @@ class NavoraTileService : TileService() {
     override fun onClick() {
         super.onClick()
         runCatching {
-            sendPlaybackCommand(applicationContext, "TOGGLE")
-        }.onFailure { Log.e(TAG, "Tile toggle failed", it) }
+            sendPlaybackCommand(applicationContext, command)
+        }.onFailure { Log.e(TAG, "Tile $command failed", it) }
         // The service broadcast refreshes us; also paint optimistically.
         refreshTile()
     }
@@ -1092,7 +1649,7 @@ class NavoraTileService : TileService() {
         runCatching {
             val tile = qsTile ?: return
             val state = WidgetPrefs.lastState(this)
-            tile.label = getString(R.string.tile_label)
+            tile.label = getString(labelRes)
             tile.state = if (state.playing) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             if (Build.VERSION.SDK_INT >= 29) {
                 tile.subtitle = when {
@@ -1108,4 +1665,19 @@ class NavoraTileService : TileService() {
     private companion object {
         const val TAG = "NavoraTile"
     }
+}
+
+class NavoraTileService : NavoraBaseTileService() {
+    override val command: String = "TOGGLE"
+    override val labelRes: Int = R.string.tile_label
+}
+
+class NavoraNextTileService : NavoraBaseTileService() {
+    override val command: String = "NEXT"
+    override val labelRes: Int = R.string.tile_next_label
+}
+
+class NavoraPreviousTileService : NavoraBaseTileService() {
+    override val command: String = "PREVIOUS"
+    override val labelRes: Int = R.string.tile_previous_label
 }

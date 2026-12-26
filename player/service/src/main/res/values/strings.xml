@@ -16,4 +16,7 @@
   <string name="notification_stop">Stop</string>
   <string name="notification_favorite_add">Add to favorites</string>
   <string name="notification_favorite_remove">Remove from favorites</string>
+  <string name="notification_shuffle">Shuffle</string>
+  <string name="notification_repeat">Repeat</string>
+  <string name="notification_bookmark_add">Add bookmark</string>
 </resources>

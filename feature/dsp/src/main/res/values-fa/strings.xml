@@ -84,4 +84,17 @@
     <string name="dsp_preset_rename">تغییر نام پریست</string>
     <string name="dsp_preset_rename_title">تغییر نام پریست اکولایزر</string>
     <string name="dsp_preset_rename_error">این نام خالی است یا پریست دیگری همین نام را دارد.</string>
+  <string name="dsp_eq_auto_genre">اکولایزر خودکار با ژانر</string>
+  <string name="dsp_eq_auto_genre_hint">پریست را از تگ ژانر ترک در حال پخش عوض می‌کند.</string>
+  <string name="dsp_eq_band_reset_hint">برای ریست هر باند، برچسبش را نگه دارید.</string>
+  <string name="dsp_rg_analyze">تحلیل فایل‌های بدون تگ</string>
+  <string name="dsp_rg_analyze_hint">فایل‌های محلی بدون تگ ReplayGain را هنگام پخش دیکود می‌کند، بهره را کش می‌کند و از پخش بعدی اعمال می‌کند. تگ همیشه مقدم است.</string>
+  <string name="dsp_musicfx">اکولایزر سیستمی (MusicFX)</string>
+  <string name="dsp_musicfx_unavailable">پنل اکولایزر سیستمی روی این دستگاه نیست.</string>
+  <string name="dsp_reset_all">ریست همه DSP</string>
+  <string name="dsp_stats">آمار</string>
+  <string name="dsp_play_threshold">شمارش پخش بعد از</string>
+  <string name="dsp_play_threshold_value">%1$d ثانیه</string>
+  <string name="dsp_scrobble">اسکروبل به اپ‌های Last.fm</string>
+  <string name="dsp_scrobble_hint">اینتنت در حال پخش/اسکروبل می‌فرستد تا اپ اسکروبلر Last.fm بگیرد. بدون چنین اپی چیزی ارسال نمی‌شود.</string>
 </resources>

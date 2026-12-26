@@ -66,7 +66,12 @@ object BackupCodec {
 
     private val NETWORK_KINDS = setOf("SMB", "WEBDAV", "FTP")
     private val REPEAT_MODES = setOf("OFF", "ALL", "ONE")
-    private val WIDGET_STYLES = setOf("compact", "full", "large")
+    // All seven styles WidgetPrefs can store; the old three-style set
+    // made a backup carrying e.g. cover_only fail to restore at all.
+    private val WIDGET_STYLES = setOf(
+        "compact", "full", "large", "cover_only", "text_only",
+        "large_cover", "queue",
+    )
 
     /**
      * Settings keys that must never reach a backup file, whatever a future
@@ -106,6 +111,7 @@ object BackupCodec {
                 append(",\"resumePositionMs\":")
                     .append(playlist.resumePositionMs.coerceAtLeast(0L))
                 append(",\"resumeIndex\":").append(playlist.resumeIndex.coerceAtLeast(-1))
+                append(",\"shuffle\":").append(playlist.shuffle)
                 append(",\"tracks\":[")
                 playlist.tracks.forEachIndexed { j, ref ->
                     if (j > 0) append(',')
@@ -164,6 +170,9 @@ object BackupCodec {
                     append("{\"id\":").append(jsonString(station.id))
                     append(",\"name\":").append(jsonString(station.name))
                     append(",\"url\":").append(jsonString(station.url))
+                    station.mimeType?.let { mime ->
+                        append(",\"mimeType\":").append(jsonString(mime))
+                    }
                     append('}')
                 }
                 append(']')
@@ -232,6 +241,11 @@ object BackupCodec {
                     append(",\"opacityPercent\":")
                         .append(config.opacityPercent.coerceIn(0, 100))
                     append(",\"showQueueInfo\":").append(config.showQueueInfo)
+                    append(",\"backgroundColorArgb\":")
+                        .append(config.backgroundColorArgb)
+                    append(",\"textColorArgb\":").append(config.textColorArgb)
+                    append(",\"accentColorArgb\":")
+                        .append(config.accentColorArgb)
                     append('}')
                 }
                 append(']')
@@ -290,6 +304,7 @@ object BackupCodec {
                             } else {
                                 -1
                             },
+                            shuffle = obj.optionalBool("shuffle"),
                             tracks = obj.list("tracks", MAX_TRACKS_PER_PLAYLIST)
                                 .also {
                                     totalPlaylistTracks += it.size
@@ -393,6 +408,12 @@ object BackupCodec {
                             },
                             name = obj.string("name").take(120),
                             url = url,
+                            // Only a sniffed HLS type is ever carried;
+                            // anything else in a hostile file is dropped.
+                            mimeType = (obj["mimeType"] as? String)
+                                ?.takeIf {
+                                    it == "application/vnd.apple.mpegurl"
+                                },
                         )
                     }?.distinctBy { it.id },
                     fileThemes = root.optionalList(
@@ -417,6 +438,12 @@ object BackupCodec {
                                 if (it !in 0..100) corrupt()
                             }.toInt(),
                             showQueueInfo = obj.bool("showQueueInfo"),
+                            // Absent in older backups = theme/default.
+                            backgroundColorArgb =
+                                obj.optionalArgb("backgroundColorArgb"),
+                            textColorArgb = obj.optionalArgb("textColorArgb"),
+                            accentColorArgb =
+                                obj.optionalArgb("accentColorArgb"),
                         )
                     },
                 ),
@@ -772,6 +799,21 @@ object BackupCodec {
     private fun Map<*, *>.optionalList(key: String, max: Int): List<*>? {
         if (!containsKey(key)) return null
         return list(key, max)
+    }
+
+    /** ARGB int; 0 when absent, corrupt when out of Int range. */
+    private fun Map<*, *>.optionalArgb(key: String): Int {
+        val value = optionalLong(key)
+        if (value !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+            corrupt()
+        }
+        return value.toInt()
+    }
+
+    /** False when absent (a field added after v1); corrupt when malformed. */
+    private fun Map<*, *>.optionalBool(key: String): Boolean {
+        if (!containsKey(key)) return false
+        return bool(key)
     }
 
     /** 0 when absent (a field added after v1); corrupt when malformed. */

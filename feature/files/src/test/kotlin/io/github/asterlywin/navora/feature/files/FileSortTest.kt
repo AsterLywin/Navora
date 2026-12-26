@@ -62,4 +62,16 @@ class FileSortTest {
             sortSafEntries(entries, FileBrowserSort.MODIFIED, false).map { it.name },
         )
     }
+
+    @Test
+    fun `multi-select toggle adds and removes`() {
+        var selected = emptySet<String>()
+        selected = toggleSelected(selected, "a")
+        selected = toggleSelected(selected, "b")
+        assertEquals(setOf("a", "b"), selected)
+        selected = toggleSelected(selected, "a")
+        assertEquals(setOf("b"), selected)
+        selected = toggleSelected(selected, "b")
+        assertEquals(emptySet<String>(), selected)
+    }
 }

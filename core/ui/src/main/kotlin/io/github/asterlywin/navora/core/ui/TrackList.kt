@@ -1,11 +1,16 @@
 package io.github.asterlywin.navora.core.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,11 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.Star
@@ -36,18 +42,29 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -191,6 +208,10 @@ fun TrackContextMenu(
     title: String,
     actions: TrackMenuActions,
     onDismiss: () -> Unit,
+    /** Multi-select overflow only: invert sits above the batch actions. */
+    invertSelection: (() -> Unit)? = null,
+    /** Label override for the remove item (queue/playlist context). */
+    deleteLabel: String? = null,
 ) {
     var page by remember(expanded) { mutableStateOf(MenuPage.MAIN) }
     NavoraDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
@@ -204,6 +225,7 @@ fun TrackContextMenu(
         HorizontalDivider()
         when (page) {
             MenuPage.MAIN -> {
+                MenuItem(R.string.action_invert_selection, invertSelection, onDismiss)
                 MenuItem(R.string.menu_play, actions.play, onDismiss)
                 MenuItem(R.string.menu_file_info, actions.fileInfo, onDismiss)
                 MenuItem(R.string.menu_add_bookmark, actions.addBookmark, onDismiss)
@@ -260,7 +282,17 @@ fun TrackContextMenu(
                 MenuItem(R.string.menu_set_ringtone, actions.setRingtone, onDismiss)
                 MenuItem(R.string.menu_remove_from_queue, actions.queueRemove, onDismiss)
                 MenuItem(R.string.menu_remove_from_playlist, actions.removeFromPlaylist, onDismiss)
-                MenuItem(R.string.menu_remove_from_device, actions.removeFromDevice, onDismiss)
+                if (deleteLabel != null && actions.removeFromDevice != null) {
+                    DropdownMenuItem(
+                        text = { Text(deleteLabel) },
+                        onClick = {
+                            onDismiss()
+                            actions.removeFromDevice.invoke()
+                        },
+                    )
+                } else {
+                    MenuItem(R.string.menu_remove_from_device, actions.removeFromDevice, onDismiss)
+                }
             }
             MenuPage.QUEUE -> {
                 DropdownMenuItem(
@@ -337,10 +369,208 @@ private fun MenuItem(labelRes: Int, action: (() -> Unit)?, onDismiss: () -> Unit
 }
 
 /**
- * Mode-dependent bottom action bar (audit: BottomBar 58.7dp, buttons swap by
- * mode). Selection variant: close, count, select-all, invert, queue,
- * send-to-playlists, delete/remove (context label via [deleteContentDescription]).
+ * Live multi-select summary for the header: "count / duration / size"
+ * (AIMP header line, e.g. "0 / 0:00 / 0 B"). Persian digits when
+ * [persianDigits] (fa locale); size units stay Latin, as in the
+ * reference. Pure logic, unit-testable.
  */
+fun formatSelectionSummary(
+    count: Int,
+    durationMs: Long,
+    sizeBytes: Long,
+    persianDigits: Boolean,
+): String {
+    // Reference fa rendering: Persian count, Latin duration/size
+    // ("۰ / 0:00 / 0 B") — only the count converts.
+    val countText = count.coerceAtLeast(0).toString()
+    return (if (persianDigits) countText.toPersianDigits() else countText) +
+        " / " + formatDuration(durationMs) + " / " + formatSizeBytes(sizeBytes)
+}
+
+/** Decimal size like the library headers: B / KB / MB / GB. */
+fun formatSizeBytes(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe >= 1_000_000_000L -> "%.2f GB".format(safe / 1e9)
+        safe >= 1_000_000L -> "%.1f MB".format(safe / 1e6)
+        safe >= 1_000L -> "%.1f KB".format(safe / 1e3)
+        else -> "$safe B"
+    }
+}
+
+private fun String.toPersianDigits(): String = buildString(length) {
+    for (ch in this@toPersianDigits) {
+        append(if (ch in '0'..'9') '\u06F0' + (ch - '0') else ch)
+    }
+}
+
+/**
+ * Multi-select header (AIMP screenshot): up arrow exits selection,
+ * title «حالت چند انتخابی» / Multi-select over the live
+ * count / duration / size summary, home at the opposite (physical
+ * right) side exits selection and returns to the library root.
+ * Physical LTR order in every language, like the reference.
+ * [statusBarPadding] when the shell hosts it as its top bar; inside a
+ * screen the scaffold already applied the inset.
+ */
+@Composable
+fun SelectionHeader(
+    count: Int,
+    durationMs: Long,
+    sizeBytes: Long,
+    onExit: () -> Unit,
+    onHome: () -> Unit,
+    modifier: Modifier = Modifier,
+    statusBarPadding: Boolean = false,
+) {
+    val persianDigits =
+        LocalConfiguration.current.locales[0]?.language == "fa"
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .then(if (statusBarPadding) Modifier.statusBarsPadding() else Modifier)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onExit) {
+                Icon(
+                    Icons.Filled.ArrowUpward,
+                    contentDescription = stringResource(
+                        R.string.action_close_selection,
+                    ),
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.multi_select_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = formatSelectionSummary(
+                        count, durationMs, sizeBytes, persianDigits,
+                    ),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            IconButton(onClick = onHome) {
+                Icon(
+                    Icons.Filled.Home,
+                    contentDescription = stringResource(R.string.action_home),
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shell bridge for library multi-select: the visible track list
+ * publishes its selection here so the host shell can swap its top bar
+ * for [SelectionHeader] and its bottom toolbar for [SelectionActionBar]
+ * (AIMP structure) instead of overlaying a second bar above the
+ * mini-player. Counts/sums are snapshot state (they drive the shell
+ * recomposition); callbacks are plain vars refreshed on every publish
+ * so publishing never loops recomposition. [batchActionsProvider] is
+ * invoked when the overflow menu composes, so batch actions always
+ * see the current selection.
+ */
+class SelectionToolbarState {
+    var active by mutableStateOf(false)
+        private set
+    var count by mutableIntStateOf(0)
+        private set
+    var totalCount by mutableIntStateOf(0)
+        private set
+    var durationMs by mutableLongStateOf(0L)
+        private set
+    var sizeBytes by mutableLongStateOf(0L)
+        private set
+
+    var onExit: (() -> Unit)? = null
+        private set
+    var onHome: (() -> Unit)? = null
+        private set
+    var onSelectAll: (() -> Unit)? = null
+        private set
+    var onInvert: (() -> Unit)? = null
+        private set
+    var onAddToQueue: (() -> Unit)? = null
+        private set
+    var onSendToPlaylists: (() -> Unit)? = null
+        private set
+    var batchActionsProvider: (() -> TrackMenuActions)? = null
+        private set
+
+    fun publish(
+        count: Int,
+        totalCount: Int,
+        durationMs: Long,
+        sizeBytes: Long,
+        onExit: () -> Unit,
+        onHome: () -> Unit,
+        onSelectAll: () -> Unit,
+        onInvert: () -> Unit,
+        onAddToQueue: (() -> Unit)?,
+        onSendToPlaylists: (() -> Unit)?,
+        batchActionsProvider: () -> TrackMenuActions,
+    ) {
+        if (!active) active = true
+        if (this.count != count) this.count = count
+        if (this.totalCount != totalCount) this.totalCount = totalCount
+        if (this.durationMs != durationMs) this.durationMs = durationMs
+        if (this.sizeBytes != sizeBytes) this.sizeBytes = sizeBytes
+        this.onExit = onExit
+        this.onHome = onHome
+        this.onSelectAll = onSelectAll
+        this.onInvert = onInvert
+        this.onAddToQueue = onAddToQueue
+        this.onSendToPlaylists = onSendToPlaylists
+        this.batchActionsProvider = batchActionsProvider
+    }
+
+    fun clear() {
+        if (active) active = false
+        if (count != 0) count = 0
+        if (totalCount != 0) totalCount = 0
+        if (durationMs != 0L) durationMs = 0L
+        if (sizeBytes != 0L) sizeBytes = 0L
+        onExit = null
+        onHome = null
+        onSelectAll = null
+        onInvert = null
+        onAddToQueue = null
+        onSendToPlaylists = null
+        batchActionsProvider = null
+    }
+}
+
+/**
+ * Multi-select bottom toolbar (AIMP screenshot, Navora identity):
+ * select-all/invert, the multi-select toggle highlighted active (tap
+ * exits selection), then add-to-queue, add-to-playlist and overflow
+ * at the physical right. Physical LTR order in every language.
+ *
+ * Select-all/invert is one dotted-square button: tap selects all, or
+ * inverts when everything is already selected ([totalCount] known);
+ * long-press always inverts, and invert also sits in the overflow
+ * menu so it stays discoverable where [totalCount] is not supplied
+ * (playlists/queue callers). The overflow menu carries the batch
+ * actions ([batchActions]: bookmark/share/copy/move/favorite/rating/
+ * delete/… via the caller's existing callbacks); a lone [onDelete]
+ * (playlists/queue) merges into it with its context label
+ * ([deleteContentDescription]) instead of a separate delete icon.
+ * Queue/playlist/overflow disable at zero selection — no dead taps
+ * on an empty batch.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SelectionActionBar(
     count: Int,
@@ -352,56 +582,177 @@ fun SelectionActionBar(
     onDelete: (() -> Unit)? = null,
     deleteContentDescription: String? = null,
     modifier: Modifier = Modifier,
+    totalCount: Int = 0,
+    batchActions: TrackMenuActions? = null,
+    containerColor: Color? = null,
+    bordered: Boolean = true,
 ) {
-    ModeBar(modifier) {
-        IconButton(onClick = onClose) {
-            Icon(
-                Icons.Filled.Close,
-                contentDescription = stringResource(R.string.action_close_selection),
+    val allSelected = totalCount > 0 && count >= totalCount
+    var overflowOpen by remember { mutableStateOf(false) }
+    val effectiveBatch = when {
+        batchActions == null && onDelete == null -> TrackMenuActions()
+        batchActions == null -> TrackMenuActions(removeFromDevice = onDelete)
+        batchActions.removeFromDevice == null && onDelete != null ->
+            TrackMenuActions(
+                play = batchActions.play,
+                fileInfo = batchActions.fileInfo,
+                addBookmark = batchActions.addBookmark,
+                addToQueue = batchActions.addToQueue,
+                insertAfterPlaying = batchActions.insertAfterPlaying,
+                queueManager = batchActions.queueManager,
+                addToQueueBeginning = batchActions.addToQueueBeginning,
+                removeFromQueue = batchActions.removeFromQueue,
+                clearQueue = batchActions.clearQueue,
+                share = batchActions.share,
+                copyTo = batchActions.copyTo,
+                moveTo = batchActions.moveTo,
+                sendToPlaylists = batchActions.sendToPlaylists,
+                setRingtone = batchActions.setRingtone,
+                removeFromPlaylist = batchActions.removeFromPlaylist,
+                removeFromDevice = onDelete,
+                queueRemove = batchActions.queueRemove,
+                toggleFavorite = batchActions.toggleFavorite,
+                isFavorite = batchActions.isFavorite,
+                rating = batchActions.rating,
+                onSetRating = batchActions.onSetRating,
+                goToAlbum = batchActions.goToAlbum,
+                goToArtist = batchActions.goToArtist,
             )
-        }
-        Text(
-            text = stringResource(R.string.selection_count, count),
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
-            maxLines = 1,
-        )
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = onSelectAll) {
-            Icon(
-                Icons.Filled.CheckBox,
-                contentDescription = stringResource(R.string.action_select_all),
-            )
-        }
-        IconButton(onClick = onInvert) {
-            Icon(
-                Icons.Filled.Flip,
-                contentDescription = stringResource(R.string.action_invert_selection),
-            )
-        }
-        if (onAddToQueue != null) {
-            IconButton(onClick = onAddToQueue, enabled = count > 0) {
-                Icon(
-                    Icons.AutoMirrored.Filled.QueueMusic,
-                    contentDescription = stringResource(R.string.menu_add_to_queue),
-                )
-            }
-        }
-        if (onSendToPlaylists != null) {
-            IconButton(onClick = onSendToPlaylists, enabled = count > 0) {
-                Icon(
-                    Icons.AutoMirrored.Filled.PlaylistAdd,
-                    contentDescription = stringResource(R.string.menu_send_to_playlists),
-                )
-            }
-        }
-        if (onDelete != null) {
-            IconButton(onClick = onDelete, enabled = count > 0) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = deleteContentDescription
-                        ?: stringResource(R.string.menu_remove_from_device),
-                    tint = NavoraIdentity.LiveRed,
-                )
+        else -> batchActions
+    }
+    ModeBar(modifier, containerColor, bordered) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val selectAllLabel = stringResource(R.string.action_select_all)
+                val invertLabel = stringResource(R.string.action_invert_selection)
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .combinedClickable(
+                            onClickLabel = if (allSelected) {
+                                invertLabel
+                            } else {
+                                selectAllLabel
+                            },
+                            onLongClickLabel = invertLabel,
+                            onClick = {
+                                if (allSelected) onInvert() else onSelectAll()
+                            },
+                            onLongClick = onInvert,
+                        )
+                        .semantics {
+                            contentDescription = if (allSelected) {
+                                invertLabel
+                            } else {
+                                selectAllLabel
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Dotted square, as in the reference select-all icon.
+                    val glyphColor = MaterialTheme.colorScheme.onSurface
+                    Canvas(Modifier.size(24.dp)) {
+                        drawRect(
+                            color = glyphColor,
+                            topLeft = Offset(2f, 2f),
+                            size = androidx.compose.ui.geometry.Size(
+                                size.width - 4f, size.height - 4f,
+                            ),
+                            style = Stroke(
+                                width = 5f,
+                                pathEffect = PathEffect.dashPathEffect(
+                                    floatArrayOf(7f, 6f),
+                                ),
+                            ),
+                        )
+                    }
+                }
+                // Active multi-select toggle: highlighted identity pill,
+                // tap exits selection (the old close button's job).
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(
+                            NavoraIdentity.LiveRed.copy(alpha = 0.18f),
+                            RoundedCornerShape(12.dp),
+                        )
+                        .border(
+                            1.dp,
+                            NavoraIdentity.LiveRed,
+                            RoundedCornerShape(12.dp),
+                        ),
+                ) {
+                    Icon(
+                        Icons.Filled.Checklist,
+                        contentDescription = stringResource(
+                            R.string.selection_mode,
+                        ),
+                        tint = NavoraIdentity.LiveRed,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (onAddToQueue != null) {
+                    IconButton(onClick = onAddToQueue, enabled = count > 0) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = stringResource(
+                                R.string.menu_add_to_queue,
+                            ),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+                if (onSendToPlaylists != null) {
+                    IconButton(
+                        onClick = onSendToPlaylists,
+                        enabled = count > 0,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.PlaylistAdd,
+                            contentDescription = stringResource(
+                                R.string.menu_send_to_playlists,
+                            ),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+                Box {
+                    IconButton(
+                        onClick = { overflowOpen = true },
+                        enabled = count > 0,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(
+                                if (overflowOpen) {
+                                    MaterialTheme.colorScheme.surface
+                                } else {
+                                    Color.Transparent
+                                },
+                                RoundedCornerShape(12.dp),
+                            ),
+                    ) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = stringResource(
+                                R.string.core_ui_more,
+                            ),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    TrackContextMenu(
+                        expanded = overflowOpen,
+                        title = stringResource(R.string.multi_select_title),
+                        actions = effectiveBatch,
+                        onDismiss = { overflowOpen = false },
+                        invertSelection = onInvert,
+                        deleteLabel = deleteContentDescription,
+                    )
+                }
             }
         }
     }
@@ -452,9 +803,14 @@ fun SortingActionBar(
 }
 
 @Composable
-private fun ModeBar(modifier: Modifier, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+private fun ModeBar(
+    modifier: Modifier,
+    containerColor: Color? = null,
+    bordered: Boolean = true,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
     androidx.compose.material3.Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = containerColor ?: MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = modifier,
     ) {
@@ -462,7 +818,17 @@ private fun ModeBar(modifier: Modifier, content: @Composable androidx.compose.fo
         modifier = Modifier
             .fillMaxWidth()
             .height(58.7.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(0.dp))
+            .then(
+                if (bordered) {
+                    Modifier.border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outline,
+                        RoundedCornerShape(0.dp),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content() }
@@ -575,9 +941,9 @@ fun ProfessionalTrackList(
                 }
                 val rowLongClick = remember(itemKey) {
                     {
-                        if (currentMode == TrackListMode.NORMAL ||
-                            currentMode == TrackListMode.SEARCH
-                        ) {
+                        // Selection keeps the row menu too (the ⋮ stays
+                        // in the reference); only sorting suppresses it.
+                        if (currentMode != TrackListMode.SORTING) {
                             menuKey = itemKey
                         }
                     }
@@ -601,9 +967,7 @@ fun ProfessionalTrackList(
                         },
                         onClick = rowClick,
                         onLongClick = rowLongClick,
-                        onOverflow = if (mode == TrackListMode.NORMAL ||
-                            mode == TrackListMode.SEARCH
-                        ) {
+                        onOverflow = if (mode != TrackListMode.SORTING) {
                             rowLongClick
                         } else {
                             null

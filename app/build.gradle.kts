@@ -77,6 +77,7 @@ dependencies {
     implementation(project(":core:json"))
     implementation(project(":core:lyrics"))
     implementation(project(":core:domain"))
+    implementation(project(":core:playlist-format"))
     implementation(project(":core:database"))
     implementation(project(":core:media"))
     implementation(project(":core:settings-schema"))

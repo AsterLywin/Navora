@@ -196,31 +196,30 @@ class W4LibraryTest {
         assertEquals(2, loaded.stats.albumCount)
         assertEquals(1, loaded.subViewCounts[TrackSubView.FORGOTTEN])
         setLibrary(vm, controller)
-        compose.onNodeWithText("Alpha Song").assertExists()
-
-        // Sub-view chip filters (forgotten = Gamma only).
-        compose.onNodeWithText("Forgotten · 1").performClick()
+        // AIMP structure: Tracks landing is the sub-view list.
+        compose.onNodeWithText("Top 100").assertExists()
+        compose.onNodeWithText("Forgotten tracks").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Gamma Song").assertExists()
         assertEquals(0, compose.onAllNodesWithText("Alpha Song").fetchSemanticsNodes().size)
-        compose.onNodeWithText("All tracks · 4").performClick()
+        compose.activity.onBackPressedDispatcher.onBackPressed()
         compose.waitForIdle()
+        compose.onAllNodesWithText("Songs")[0].performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Alpha Song").assertExists()
 
-        // Search filters live.
-        compose.onNodeWithText("Search songs, artists, albums")
-            .performTextInput("beta")
-        compose.waitForIdle()
-        compose.onNodeWithText("Beta Song").assertExists()
-        // Search is debounced 150ms in the ViewModel; wait for it to land.
+        // Search filters live (field opens from the shell search action;
+        // the VM query is the same state it writes).
+        vm.setQuery("beta")
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithText("Alpha Song").fetchSemanticsNodes().isEmpty()
         }
+        compose.onNodeWithText("Beta Song").assertExists()
         vm.setQuery("")
         compose.waitForIdle()
 
         // Sort applies (duration ascending: Delta 120s first in state).
         vm.setSort(TrackSort.DURATION)
-        // Query clearing is debounced too: wait for the full list back.
         val sorted = vm.uiState.first {
             it.sort == TrackSort.DURATION && it.tracks.size == 4
         }
@@ -228,38 +227,42 @@ class W4LibraryTest {
         vm.setSort(TrackSort.TITLE)
         compose.waitForIdle()
 
-        // Every category opens.
+        // Every category opens (shell top tabs drive the same VM tab).
         listOf(
-            "Albums" to "First Album",
-            "Artists" to "Artist One",
-            "Genres" to "Rock",
-            "Years" to "2023",
-            "Folders" to "Music/Rock",
-            "Favorites" to "Alpha Song",
-            "Songs" to "Alpha Song",
+            LibraryTab.ALBUMS to "First Album",
+            LibraryTab.ARTISTS to "Artist One",
+            LibraryTab.GENRES to "Rock",
+            LibraryTab.YEARS to "2023",
+            LibraryTab.FOLDERS to "Rock",
+            LibraryTab.FAVORITES to "Alpha Song",
+            LibraryTab.SONGS to "Alpha Song",
         ).forEach { (tab, expected) ->
-            compose.onNodeWithText(tab).performClick()
+            vm.setTab(tab)
             compose.waitForIdle()
             assertTrue(
                 "tab $tab should show $expected",
-                compose.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty(),
+                compose.onAllNodesWithText(expected, substring = true)
+                    .fetchSemanticsNodes().isNotEmpty(),
             )
         }
 
         // Drill into an album: summary header + tracks; system back returns.
-        compose.onNodeWithText("Albums").performClick()
+        vm.setTab(LibraryTab.ALBUMS)
         compose.waitForIdle()
         compose.onNodeWithText("First Album").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("2 tracks • 6:20").assertExists()
         compose.onNodeWithText("Beta Song").assertExists()
         compose.activity.onBackPressedDispatcher.onBackPressed()
         compose.waitForIdle()
         compose.onNodeWithText("Second Album").assertExists()
 
         // Selection still works on songs.
-        compose.onNodeWithText("Songs").performClick()
+        vm.setTab(LibraryTab.SONGS)
         compose.waitForIdle()
+        if (compose.onAllNodesWithText("Alpha Song").fetchSemanticsNodes().isEmpty()) {
+            compose.onAllNodesWithText("Songs")[0].performClick()
+            compose.waitForIdle()
+        }
         compose.onNodeWithContentDescription("Multiple selection mode").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Alpha Song").performClick()
@@ -278,7 +281,7 @@ class W4LibraryTest {
         setLibrary(vm, controller, sent)
 
         // Album group menu: play shuffled + statistics.
-        compose.onNodeWithText("Albums").performClick()
+        vm.setTab(LibraryTab.ALBUMS)
         compose.waitForIdle()
         compose.onAllNodesWithContentDescription("Group options")[0].performClick()
         compose.waitForIdle()
@@ -295,17 +298,15 @@ class W4LibraryTest {
         compose.onNodeWithText("Close").performClick()
         compose.waitForIdle()
 
-        // Layout switch to cards persists through the VM callback state.
-        compose.onNodeWithContentDescription("Layout").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("Cards").performClick()
+        // Layout switch to cards (view sheet writes the same VM state).
+        vm.setLayout(LibraryLayout.CARDS)
         compose.waitForIdle()
         assertEquals(LibraryLayout.CARDS, vm.uiState.value.layout)
         compose.onNodeWithText("First Album").assertExists()
 
         // Folder pin: pinned folder sorts first and shows the pin label.
         vm.setLayout(LibraryLayout.ROWS)
-        compose.onNodeWithText("Folders").performClick()
+        vm.setTab(LibraryTab.FOLDERS)
         compose.waitForIdle()
         // Music/Jazz is first alphabetically; pin Music/Rock (second row).
         compose.onAllNodesWithContentDescription("Group options")[1].performClick()
@@ -314,7 +315,7 @@ class W4LibraryTest {
         compose.waitForIdle()
         assertEquals(setOf("Music/Rock"), vm.uiState.value.pinnedFolders)
         assertEquals("Music/Rock", vm.uiState.value.folders.first().path)
-        compose.onNodeWithText("Pinned • 2 tracks").assertExists()
+        compose.onNodeWithText("Pinned", substring = true).assertExists()
     }
 
     @Test

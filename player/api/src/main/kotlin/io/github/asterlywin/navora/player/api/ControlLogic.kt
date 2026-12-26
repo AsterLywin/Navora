@@ -1,6 +1,8 @@
 package io.github.asterlywin.navora.player.api
 
+import io.github.asterlywin.navora.core.dspmath.CrossfadeRules
 import io.github.asterlywin.navora.core.settingsschema.ButtonAction
+import io.github.asterlywin.navora.core.settingsschema.StartAction
 import kotlin.math.abs
 
 /**
@@ -173,4 +175,272 @@ object PlayPauseFade {
     fun composeGain(fadeGain: Float, crossfadeGain: Float): Float =
         (fadeGain.coerceIn(0f, 1f) * crossfadeGain.coerceIn(0f, 1f))
             .coerceIn(0f, 1f)
+}
+
+/**
+ * How long a headset press gesture may still grow before it resolves.
+ * Only-single configurations fire immediately (see
+ * [HeadsetPressLogic.shouldFireImmediately]) and never wait; with a
+ * double configured the window is shorter than with a triple, so a
+ * single press is not held hostage for a gesture that cannot happen.
+ */
+fun headsetPressWindowMs(
+    single: ButtonAction,
+    double: ButtonAction,
+    triple: ButtonAction,
+): Long = when (HeadsetPressLogic.maxConfiguredPress(single, double, triple)) {
+    0, 1 -> 0L
+    2 -> 320L
+    else -> 420L
+}
+
+/**
+ * Media keys beyond the headset hook (audit item 14). Dedicated
+ * Bluetooth/car keys (PLAY, PAUSE, NEXT, PREVIOUS, STOP, FF, REWIND)
+ * mean exactly what they say and act at once — PLAY plays and PAUSE
+ * pauses, neither toggles. They are honoured unless the user turned
+ * every headset press action to NONE, which is read as "headset
+ * buttons do nothing" and silences the dedicated keys too.
+ *
+ * Key codes are the Android KeyEvent values, named here so this stays
+ * pure JVM logic; the service passes event.keyCode straight in.
+ */
+object HeadsetKeyLogic {
+    const val KEYCODE_HEADSETHOOK = 79
+    const val KEYCODE_MEDIA_PLAY_PAUSE = 85
+    const val KEYCODE_MEDIA_STOP = 86
+    const val KEYCODE_MEDIA_NEXT = 87
+    const val KEYCODE_MEDIA_PREVIOUS = 88
+    const val KEYCODE_MEDIA_REWIND = 89
+    const val KEYCODE_MEDIA_FAST_FORWARD = 90
+    const val KEYCODE_MEDIA_PLAY = 126
+    const val KEYCODE_MEDIA_PAUSE = 127
+
+    enum class Decision {
+        /** Count it in the single/double/triple press gesture. */
+        PRESS_GESTURE,
+        /** Long-press of the hook: fire the double-press action once. */
+        LONG_PRESS,
+        PLAY, PAUSE, NEXT, PREVIOUS, STOP, SEEK_FORWARD, SEEK_BACK,
+        /** Consume and do nothing (repeats, key-up, disabled). */
+        IGNORE,
+        /** Not a media key we own; let the session default handle it. */
+        PASS_THROUGH,
+    }
+
+    fun decide(
+        keyCode: Int,
+        actionDown: Boolean,
+        repeatCount: Int,
+        single: ButtonAction,
+        double: ButtonAction,
+        triple: ButtonAction,
+    ): Decision {
+        val hook = keyCode == KEYCODE_HEADSETHOOK ||
+            keyCode == KEYCODE_MEDIA_PLAY_PAUSE
+        val dedicated = when (keyCode) {
+            KEYCODE_MEDIA_PLAY -> Decision.PLAY
+            KEYCODE_MEDIA_PAUSE -> Decision.PAUSE
+            KEYCODE_MEDIA_NEXT -> Decision.NEXT
+            KEYCODE_MEDIA_PREVIOUS -> Decision.PREVIOUS
+            KEYCODE_MEDIA_STOP -> Decision.STOP
+            KEYCODE_MEDIA_FAST_FORWARD -> Decision.SEEK_FORWARD
+            KEYCODE_MEDIA_REWIND -> Decision.SEEK_BACK
+            else -> null
+        }
+        if (!hook && dedicated == null) return Decision.PASS_THROUGH
+        // Key-up of a key we own is consumed so the session default
+        // cannot toggle a second time on release.
+        if (!actionDown) return Decision.IGNORE
+        if (hook) {
+            return when {
+                repeatCount == 0 -> Decision.PRESS_GESTURE
+                // First repeat = the press became a long-press. Fire
+                // once (the double-press action) instead of handing
+                // the event to the system (assistant/redial); later
+                // repeats and the release do nothing.
+                repeatCount == 1 -> Decision.LONG_PRESS
+                else -> Decision.IGNORE
+            }
+        }
+        if (HeadsetPressLogic.maxConfiguredPress(single, double, triple) == 0) {
+            return Decision.IGNORE
+        }
+        // Holding FF/REWIND keeps seeking step by step; holding
+        // NEXT/PREVIOUS/PLAY/PAUSE/STOP must not machine-gun.
+        val repeatable = dedicated == Decision.SEEK_FORWARD ||
+            dedicated == Decision.SEEK_BACK
+        return if (repeatCount == 0 || repeatable) dedicated!! else Decision.IGNORE
+    }
+}
+
+/**
+ * Shake-for-next guards (audit item 13). The sensor is only worth
+ * registering while music is actually playing from a non-empty queue,
+ * and a shake never fires with the proximity sensor covered (pocket /
+ * face-down): walking with the phone in a pocket is the classic
+ * false-next, and an intentional shake is done with the phone out.
+ */
+object ShakeGuard {
+    fun shouldRegister(
+        shakeEnabled: Boolean,
+        isPlaying: Boolean,
+        queueSize: Int,
+    ): Boolean = shakeEnabled && isPlaying && queueSize > 0
+
+    fun shouldFire(
+        shakeEnabled: Boolean,
+        isPlaying: Boolean,
+        queueSize: Int,
+        proximityNear: Boolean,
+    ): Boolean = shouldRegister(shakeEnabled, isPlaying, queueSize) &&
+        !proximityNear
+
+    /**
+     * Proximity "near" for binary and ranged sensors alike: anything
+     * clearly below the sensor's maximum range counts as covered.
+     * A missing/broken reading (negative, NaN, no range) is "far", so
+     * a phone without a proximity sensor still shakes.
+     */
+    fun isProximityNear(valueCm: Float, maximumRangeCm: Float): Boolean {
+        if (!valueCm.isFinite() || !maximumRangeCm.isFinite()) return false
+        if (maximumRangeCm <= 0f || valueCm < 0f) return false
+        return valueCm < maximumRangeCm
+    }
+}
+
+/**
+ * Manual vs automatic crossfade choice (audit item 12). Automatic
+ * fades use the DSP length at track end; a manual skip uses its own
+ * length only when the user enabled manual crossfade. The short-track
+ * rule still applies to both; a manual skip may crossfade into a
+ * gapless album continuation because the user explicitly skipped.
+ * Returns 0 = cut instantly.
+ */
+object CrossfadeChoice {
+    fun manualFadeMs(
+        manualEnabled: Boolean,
+        manualMs: Long,
+        currentDurationMs: Long,
+        nextDurationMs: Long,
+    ): Long {
+        if (!manualEnabled) return 0L
+        return CrossfadeRules.fadeDurationMs(
+            requestedMs = manualMs,
+            currentDurationMs = currentDurationMs,
+            nextDurationMs = nextDurationMs,
+            sameAlbumGapless = false,
+            userSkipped = true,
+        )
+    }
+}
+
+/**
+ * Idle definition for auto-close (audit item 13). Paused/ended is
+ * idle. A stream that claims playWhenReady but has made no position
+ * progress for the whole idle window is stuck, not playing, and
+ * counts as idle too; a stream still progressing (or buffering for
+ * less than the window) never does.
+ */
+object AutoCloseLogic {
+    fun isIdle(
+        isPlaying: Boolean,
+        playWhenReady: Boolean,
+        playbackEnded: Boolean,
+        msSincePositionProgress: Long,
+        idleWindowMs: Long,
+    ): Boolean {
+        if (isPlaying) return false
+        if (!playWhenReady || playbackEnded) return true
+        return idleWindowMs > 0 && msSincePositionProgress >= idleWindowMs
+    }
+}
+
+/** Where natural advance lands when pause-between-tracks holds it. */
+object PauseBetweenLogic {
+    /**
+     * Index to play after the between-track silence, or null when the
+     * queue is finished. Repeat-one replays the same track (after the
+     * silence, like every other join); repeat-all wraps.
+     */
+    fun nextIndexAfterEnd(
+        currentIndex: Int,
+        queueSize: Int,
+        repeat: RepeatMode,
+    ): Int? {
+        if (queueSize <= 0 || currentIndex !in 0 until queueSize) return null
+        return when (repeat) {
+            RepeatMode.ONE -> currentIndex
+            RepeatMode.ALL -> (currentIndex + 1) % queueSize
+            RepeatMode.OFF ->
+                if (currentIndex < queueSize - 1) currentIndex + 1 else null
+        }
+    }
+}
+
+/** Previous-button behaviour (audit item 12). */
+object PreviousLogic {
+    /**
+     * True = restart the current track. The threshold is exclusive:
+     * exactly at it still goes to the previous track. A threshold of
+     * 0 restarts whenever any of the track has played.
+     */
+    fun shouldRestart(positionMs: Long, thresholdSeconds: Int): Boolean =
+        positionMs > thresholdSeconds.coerceIn(0, 30) * 1_000L
+}
+
+/** What a cold start does with the restored queue (audit item 12). */
+object StartActionLogic {
+    data class Decision(
+        val play: Boolean,
+        val restartTrack: Boolean,
+        val enableShuffle: Boolean,
+    )
+
+    fun decide(action: StartAction): Decision = when (action) {
+        StartAction.RESUME -> Decision(play = true, restartTrack = false, enableShuffle = false)
+        StartAction.PAUSE -> Decision(play = false, restartTrack = false, enableShuffle = false)
+        StartAction.PLAY -> Decision(play = true, restartTrack = true, enableShuffle = false)
+        StartAction.SHUFFLE -> Decision(play = true, restartTrack = false, enableShuffle = true)
+    }
+}
+
+/**
+ * Shake detection: two acceleration peaks above the sensitivity
+ * threshold inside a short window, then a cooldown so one shake is
+ * one skip. Pure (timestamps are parameters) and identical in tuning
+ * to the detector the Activity used before shake moved into the
+ * service; the service feeds it only while [ShakeGuard] allows.
+ */
+class ShakeDetector(sensitivity: Int) {
+    /** Peak magnitude needed; sensitivity 1 (hard) .. 10 (easy). */
+    val threshold: Float = 32f - sensitivity.coerceIn(1, 10) * 1.8f
+
+    private var firstPeakMs: Long = -1L
+    private var lastPeakMs: Long = -1L
+    private var cooldownUntilMs: Long = 0L
+
+    /** Returns true exactly once per detected shake. */
+    fun feed(x: Float, y: Float, z: Float, timeMs: Long): Boolean {
+        if (timeMs < cooldownUntilMs) return false
+        val magnitude = kotlin.math.sqrt(x * x + y * y + z * z)
+        if (magnitude < threshold) return false
+        if (lastPeakMs >= 0 && timeMs - lastPeakMs < MIN_PEAK_GAP_MS) return false
+        if (firstPeakMs < 0 || timeMs - firstPeakMs > WINDOW_MS) {
+            firstPeakMs = timeMs
+            lastPeakMs = timeMs
+            return false
+        }
+        // Second peak inside the window: shake.
+        firstPeakMs = -1L
+        lastPeakMs = -1L
+        cooldownUntilMs = timeMs + COOLDOWN_MS
+        return true
+    }
+
+    companion object {
+        const val WINDOW_MS = 700L
+        const val MIN_PEAK_GAP_MS = 120L
+        const val COOLDOWN_MS = 900L
+    }
 }

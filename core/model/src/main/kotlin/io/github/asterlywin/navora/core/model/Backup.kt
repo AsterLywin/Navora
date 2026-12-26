@@ -56,6 +56,8 @@ data class BackupPlaylist(
     val resumeTrack: BackupTrackRef? = null,
     val resumePositionMs: Long = 0L,
     val resumeIndex: Int = -1,
+    /** Per-playlist shuffle; false in older backups. */
+    val shuffle: Boolean = false,
 )
 
 data class BackupBookmark(
@@ -86,11 +88,12 @@ data class BackupNetworkSource(
     val passwordRequired: Boolean = false,
 )
 
-/** One internet-radio station. */
+/** One internet-radio station. [mimeType] carries a sniffed HLS type. */
 data class BackupRadioStation(
     val id: String,
     val name: String,
     val url: String,
+    val mimeType: String? = null,
 )
 
 /**
@@ -143,6 +146,10 @@ data class BackupWidgetConfig(
     val showArtwork: Boolean,
     val opacityPercent: Int,
     val showQueueInfo: Boolean,
+    /** Custom colors (ARGB); 0 = theme/default, also in older backups. */
+    val backgroundColorArgb: Int = 0,
+    val textColorArgb: Int = 0,
+    val accentColorArgb: Int = 0,
 )
 
 /**
@@ -190,4 +197,69 @@ data class RestoreReport(
     val bookmarksSkipped: Int,
     val queueTracksRestored: Int = 0,
     val queueTracksSkipped: Int = 0,
+    /** Merge mode: playlists folded into an existing same-identity one. */
+    val playlistsMerged: Int = 0,
+    /** Merge mode: bookmarks already present, not duplicated. */
+    val bookmarksDuplicated: Int = 0,
 )
+
+/** One restorable section of a backup file (selective restore). */
+enum class BackupSection {
+    SETTINGS,
+    PLAYLISTS,
+    TRACK_DATA,
+    BOOKMARKS,
+    NETWORK_SOURCES,
+    RADIO_STATIONS,
+    FILE_THEMES,
+    QUEUE,
+    WIDGET_CONFIGS,
+    PROXY,
+}
+
+/** How a restore treats data already on this install. */
+enum class BackupRestoreMode {
+    /** Carried sections replace current data (the original behaviour). */
+    REPLACE,
+
+    /**
+     * Carried sections fold into current data: playlists/bookmarks/queue
+     * dedupe by identity, track data keeps the better value of each side,
+     * sources/stations/themes absent from the backup survive. Singleton
+     * sections (settings, proxy, widgets) still apply their value.
+     */
+    MERGE,
+}
+
+/**
+ * Selective restore choices. Sections absent from the file are never
+ * applied even when listed here; [availableSections] is what the UI
+ * offers. The default (all sections, replace) is the historic restore.
+ */
+data class BackupRestoreOptions(
+    val sections: Set<BackupSection> = BackupSection.entries.toSet(),
+    val mode: BackupRestoreMode = BackupRestoreMode.REPLACE,
+) {
+    fun includes(section: BackupSection): Boolean = section in sections
+
+    val merge: Boolean get() = mode == BackupRestoreMode.MERGE
+
+    companion object {
+        /** Sections this backup actually carries, in display order. */
+        fun availableSections(backup: NavoraBackup): List<BackupSection> =
+            BackupSection.entries.filter { section ->
+                when (section) {
+                    BackupSection.SETTINGS -> backup.settings.isNotEmpty()
+                    BackupSection.PLAYLISTS -> true
+                    BackupSection.TRACK_DATA -> true
+                    BackupSection.BOOKMARKS -> true
+                    BackupSection.NETWORK_SOURCES -> backup.networkSources != null
+                    BackupSection.RADIO_STATIONS -> backup.radioStations != null
+                    BackupSection.FILE_THEMES -> backup.fileThemes != null
+                    BackupSection.QUEUE -> backup.queue != null
+                    BackupSection.WIDGET_CONFIGS -> backup.widgetConfigs != null
+                    BackupSection.PROXY -> backup.proxy != null
+                }
+            }
+    }
+}

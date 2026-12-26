@@ -7,8 +7,16 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -16,10 +24,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
+import io.github.asterlywin.navora.core.settingsschema.AppearanceLogic
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.AppFont
+import io.github.asterlywin.navora.core.settingsschema.LayoutForce
+import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
+import io.github.asterlywin.navora.core.ui.LocalIsTabletLayout
+import io.github.asterlywin.navora.core.ui.LocalLayoutForce
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.NightBoundary
 import io.github.asterlywin.navora.core.ui.rememberNightBoundaryTick
@@ -53,6 +66,32 @@ private fun paletteForFileTheme(theme: FileTheme): Palette = Palette(
 )
 
 private fun paletteFor(readyTheme: ReadyTheme, dark: Boolean): Palette = when {
+    // Day-slot (light) variants keep each ready theme's hue family, so a
+    // separate day theme is visibly its own theme, not one shared light.
+    !dark && readyTheme == ReadyTheme.MIDNIGHT -> Palette(
+        background = Color(0xFFEDF1F8),
+        card = Color(0xFFFFFFFF),
+        border = Color(0xFFC3CFE2),
+        text = Color(0xFF16233A),
+        textSecondary = Color(0xFF5A6E8F),
+        silver = Color(0xFF46618C),
+    )
+    !dark && readyTheme == ReadyTheme.CRIMSON -> Palette(
+        background = Color(0xFFF8EDEF),
+        card = Color(0xFFFFFFFF),
+        border = Color(0xFFE2C4CB),
+        text = Color(0xFF38161E),
+        textSecondary = Color(0xFF8F5A66),
+        silver = Color(0xFF9C4256),
+    )
+    !dark && readyTheme == ReadyTheme.GRAPHITE -> Palette(
+        background = Color(0xFFEEEEEE),
+        card = Color(0xFFFFFFFF),
+        border = Color(0xFFC9CBCF),
+        text = Color(0xFF1B1C1E),
+        textSecondary = Color(0xFF66696E),
+        silver = Color(0xFF55585E),
+    )
     readyTheme == ReadyTheme.PORCELAIN || !dark -> Palette(
         background = NavoraIdentity.LightBackground,
         card = NavoraIdentity.LightCard,
@@ -115,6 +154,22 @@ fun NavoraTheme(
     nightScheduleEnabled: Boolean = false,
     nightStartHour: Int = 22,
     nightEndHour: Int = 7,
+    // Batch E (audit item 15): separate day/night themes. Each slot has
+    // its own ready theme and optional file theme; the night schedule
+    // picks the night slot even over a light file theme / PORCELAIN.
+    separateDayNightThemes: Boolean = false,
+    dayReadyTheme: ReadyTheme = ReadyTheme.PORCELAIN,
+    nightReadyTheme: ReadyTheme = ReadyTheme.SHADOW_MASK,
+    dayFileTheme: FileTheme? = null,
+    nightFileTheme: FileTheme? = null,
+    /** Tint accent + surfaces from the current cover (see [coverTintArgb]). */
+    adaptiveCoverTint: Boolean = false,
+    /** Dominant cover color from [dominantCoverTint]; null = no tint. */
+    coverTintArgb: Long? = null,
+    /** Whole-UI density scale percent, 85..130 (not just text). */
+    uiScalePercent: Int = 100,
+    /** Force phone/tablet layout; provided via LocalLayoutForce. */
+    layoutForce: LayoutForce = LayoutForce.AUTO,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -127,13 +182,59 @@ fun NavoraTheme(
         NightBoundary.isNightAt(
             LocalDateTime.now().hour, nightStartHour, nightEndHour,
         )
-    val dark = fileTheme?.dark ?: ((when (themeMode) {
-        ThemeMode.SYSTEM -> systemDark
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-    } || nightNow) && readyTheme != ReadyTheme.PORCELAIN)
-    val palette = fileTheme?.let(::paletteForFileTheme) ?: paletteFor(readyTheme, dark)
-    val primary = fileTheme?.let { Color(it.accent) } ?: Color(accent.argb)
+    // One pure resolver decides slot/painter/darkness (unit-tested in
+    // settings-schema); this composable only paints its verdict.
+    val resolution = AppearanceLogic.resolveTheme(
+        settings = NavoraSettings(
+            themeMode = themeMode,
+            readyTheme = readyTheme,
+            activeFileThemeId = fileTheme?.id,
+            nightScheduleEnabled = nightScheduleEnabled,
+            nightStartHour = nightStartHour,
+            nightEndHour = nightEndHour,
+            separateDayNightThemes = separateDayNightThemes,
+            dayReadyTheme = dayReadyTheme,
+            nightReadyTheme = nightReadyTheme,
+            dayFileThemeId = dayFileTheme?.id,
+            nightFileThemeId = nightFileTheme?.id,
+        ),
+        systemDark = systemDark,
+        nightNow = nightNow,
+        legacyFileThemeDark = fileTheme?.dark,
+        dayFileThemeDark = dayFileTheme?.dark,
+        nightFileThemeDark = nightFileTheme?.dark,
+    )
+    val dark = resolution.dark
+    val activeFileTheme = when (resolution.fileThemeId) {
+        null -> null
+        dayFileTheme?.id -> dayFileTheme
+        nightFileTheme?.id -> nightFileTheme
+        else -> fileTheme
+    }
+    val basePalette = activeFileTheme?.let(::paletteForFileTheme)
+        ?: paletteFor(resolution.readyTheme, dark)
+    val tint = if (adaptiveCoverTint) coverTintArgb else null
+    val palette = if (tint != null) {
+        basePalette.copy(
+            background = Color(
+                AppearanceLogic.blendArgb(
+                    basePalette.background.toArgb().toLong(), tint,
+                    if (dark) 0.10f else 0.07f,
+                ),
+            ),
+            card = Color(
+                AppearanceLogic.blendArgb(
+                    basePalette.card.toArgb().toLong(), tint,
+                    if (dark) 0.14f else 0.09f,
+                ),
+            ),
+        )
+    } else {
+        basePalette
+    }
+    val primary = tint?.let { Color(it) }
+        ?: activeFileTheme?.let { Color(it.accent) }
+        ?: Color(accent.argb)
     val scheme = if (dark) {
         darkColorScheme(
             primary = primary,
@@ -189,7 +290,7 @@ fun NavoraTheme(
     }
     // Sharp, low-radius corners everywhere — nothing soft or round. A file
     // theme may widen them within its validated 0..24dp range.
-    val radius = fileTheme?.cornerRadiusDp?.coerceIn(0, 24) ?: 8
+    val radius = activeFileTheme?.cornerRadiusDp?.coerceIn(0, 24) ?: 8
     val shapes = Shapes(
         extraSmall = RoundedCornerShape((radius / 2).dp),
         small = RoundedCornerShape(((radius * 3) / 4).dp),
@@ -198,13 +299,13 @@ fun NavoraTheme(
         extraLarge = RoundedCornerShape(radius.dp),
     )
     // Bold, tight headings; numbers/times use monospace at their call sites.
-    val fontFamily = when (fileTheme?.font ?: fontChoice) {
+    val fontFamily = when (activeFileTheme?.font ?: fontChoice) {
         AppFont.SYSTEM -> FontFamily.Default
         AppFont.SANS -> FontFamily.SansSerif
         AppFont.SERIF -> FontFamily.Serif
         AppFont.MONOSPACE -> FontFamily.Monospace
     }
-    val scale = (fileTheme?.textScalePercent ?: textScalePercent).coerceIn(85, 130) / 100f
+    val scale = (activeFileTheme?.textScalePercent ?: textScalePercent).coerceIn(85, 130) / 100f
     fun scaled(style: TextStyle): TextStyle = style.copy(
         fontFamily = if (style.fontFamily == FontFamily.Monospace) {
             FontFamily.Monospace
@@ -256,5 +357,55 @@ fun NavoraTheme(
         labelMedium = scaled(baseTypography.labelMedium),
         labelSmall = scaled(baseTypography.labelSmall),
     )
-    MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typography, content = content)
+    // Widget/notification surfaces cannot read DataStore synchronously;
+    // mirror the resolved accent where Surfaces.kt paints from, so the
+    // widget follows the theme accent (custom widget colors still win).
+    val context = LocalContext.current
+    val primaryArgb = primary.toArgb()
+    SideEffect {
+        val prefs = context.getSharedPreferences("navora_widget", 0)
+        if (prefs.getInt("theme_accent_argb", 0) != primaryArgb) {
+            prefs.edit().putInt("theme_accent_argb", primaryArgb).apply()
+        }
+    }
+    // Whole-UI scale: density multiplies, so every dp (and sp through it)
+    // scales; the separate text-size setting still applies on top.
+    val baseDensity = LocalDensity.current
+    val scaledDensity = Density(
+        density = baseDensity.density *
+            AppearanceLogic.uiScaleFactor(uiScalePercent),
+        fontScale = baseDensity.fontScale,
+    )
+    val widthDp = LocalConfiguration.current.screenWidthDp
+    CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
+        LocalLayoutForce provides layoutForce,
+        LocalIsTabletLayout provides
+            AppearanceLogic.isTabletLayout(layoutForce, widthDp),
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            shapes = shapes,
+            typography = typography,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Dominant tint of a cover [bitmap] for the adaptive theme, or null for
+ * grayscale/near-black art. Downscales first; call off the main thread
+ * for full-size covers. The host passes the result as `coverTintArgb`
+ * (with `adaptiveCoverTint` from settings) and re-tints per track.
+ */
+fun dominantCoverTint(bitmap: Bitmap, dark: Boolean): Long? {
+    val small = if (bitmap.width > 48 || bitmap.height > 48) {
+        Bitmap.createScaledBitmap(bitmap, 48, 48, true)
+    } else {
+        bitmap
+    }
+    val pixels = IntArray(small.width * small.height)
+    small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+    if (small !== bitmap) small.recycle()
+    return AppearanceLogic.coverTintArgb(pixels, dark)
 }

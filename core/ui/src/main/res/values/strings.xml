@@ -33,6 +33,8 @@
     <string name="menu_back">Back</string>
     <string name="selection_count">%1$d selected</string>
     <string name="selection_mode">Multiple selection mode</string>
+    <string name="multi_select_title">Multi-select</string>
+    <string name="action_home">Home</string>
     <string name="action_select_all">Select all</string>
     <string name="action_invert_selection">Invert selection</string>
     <string name="action_close_selection">Close selection</string>

@@ -4,13 +4,12 @@ import java.text.Collator
 import java.util.Locale
 
 /**
- * AIMP playlist sorting templates (audit §4-1, 16 options). Two of the
- * sixteen cannot be honoured with the data Navora stores and are
- * deliberately absent instead of faked: "Last modified date" (no file
- * mtime on [Track]) and "Date added to the list" (no per-playlist added
- * timestamp); "(Default)" is the caller's stored template, so it needs no
- * entry of its own. [DATE_ADDED] is the library date-added, labelled as
- * such in the UI. See docs/SORT-FILTER-fa.md.
+ * AIMP playlist sorting templates (audit §4-1, 16 options). "(Default)" is
+ * the caller's stored template, so it needs no entry of its own; the other
+ * fifteen are all real since Room v6 stored the file mtime/name and the
+ * playlist membership timestamp. [DATE_ADDED] is the library date-added,
+ * [DATE_ADDED_TO_LIST] the per-playlist one — labelled distinctly in the
+ * UI. See docs/SORT-FILTER-fa.md.
  */
 enum class SortTemplate {
     /** (none): keep the current order; reverse flips it. */
@@ -27,6 +26,10 @@ enum class SortTemplate {
     DURATION,
     ALBUM,
     ALBUM_TRACK,
+    /** File last-modified date ([Track.dateModifiedMs]). */
+    DATE_MODIFIED,
+    /** Date added to this list ([Track.playlistAddedAtMs]). */
+    DATE_ADDED_TO_LIST,
     SHUFFLE,
 }
 

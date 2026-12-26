@@ -16,4 +16,7 @@
   <string name="notification_stop">توقف</string>
   <string name="notification_favorite_add">افزودن به علاقه‌مندی‌ها</string>
   <string name="notification_favorite_remove">حذف از علاقه‌مندی‌ها</string>
+  <string name="notification_shuffle">پخش تصادفی</string>
+  <string name="notification_repeat">تکرار</string>
+  <string name="notification_bookmark_add">افزودن بوک‌مارک</string>
 </resources>

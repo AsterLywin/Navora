@@ -34,6 +34,10 @@ data class DspSettings(
      * or without a USB device it simply does not engage.
      */
     val bitPerfect: Boolean = false,
+    /** Switch EQ preset from the playing track's genre (see GenreEq). */
+    val eqAutoByGenre: Boolean = false,
+    /** Analyze untagged local files for ReplayGain while they play. */
+    val replayGainAnalyze: Boolean = false,
 ) {
     /** Pitch as a frequency ratio for the player. */
     val pitchRatio: Float get() = 2f.pow(sanitizePitch(pitchSemitones) / 12f)

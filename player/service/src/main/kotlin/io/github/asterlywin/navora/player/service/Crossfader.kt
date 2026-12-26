@@ -53,11 +53,25 @@ internal class Crossfader(
     private val onHelperStart: () -> Unit = {},
     /** Play/pause fade multiplier composed into both players' volume. */
     private val externalGain: () -> Float = { 1f },
+    /**
+     * A manual skip whose helper never levelled in time: the service
+     * performs the plain seek to this index instead, so the skip is
+     * delayed at most [MANUAL_LEVEL_TIMEOUT_MS], never lost.
+     */
+    private val onManualSkipAborted: (Int) -> Unit = {},
 ) {
+    /** Automatic track-end fade length; 0 = gapless. */
     var fadeMs: Long = 0L
         set(value) {
             field = value.coerceIn(0L, CrossfadeRules.MAX_CROSSFADE_MS)
-            if (field <= 0L) stop() else watch()
+            if (field <= 0L && manualFadeMs <= 0L) stop() else watch()
+        }
+
+    /** Manual-skip fade length; 0 = skips cut instantly. */
+    var manualFadeMs: Long = 0L
+        set(value) {
+            field = value.coerceIn(0L, CrossfadeRules.MAX_CROSSFADE_MS)
+            if (field <= 0L && fadeMs <= 0L) stop() else watch()
         }
 
     private var helper: ExoPlayer? = null
@@ -68,6 +82,12 @@ internal class Crossfader(
     private var fadeStartedAt = 0L
     private var fadeLengthMs = 0L
     private var nextStartedAt = 0L
+    // Manual skip in flight: helper is levelling on the current track
+    // while the main player keeps playing it at full gain; once level,
+    // the swap seeks the main player to [manualTargetIndex].
+    private var manualTargetIndex = C.INDEX_UNSET
+    private var manualFadeLengthMs = 0L
+    private var levellingStartedAt = 0L
 
     private enum class Phase { IDLE, LEVELLING, LEVEL, FADING }
 
@@ -126,12 +146,50 @@ internal class Crossfader(
     }
 
     private fun watch() {
-        if (fadeMs <= 0L || watcher?.isActive == true) return
+        if ((fadeMs <= 0L && manualFadeMs <= 0L) || watcher?.isActive == true) return
         watcher = scope.launch {
-            while (isActive && fadeMs > 0L) {
+            while (isActive && (fadeMs > 0L || manualFadeMs > 0L)) {
                 delay(tick())
             }
         }
+    }
+
+    /**
+     * Start a manual-skip crossfade to [targetIndex] with length
+     * [lengthMs] (already rule-checked by the caller). Returns false
+     * when it cannot be done cleanly — not playing, already fading,
+     * no such target — and the caller cuts instantly instead. The
+     * current track keeps playing while the helper levels; the skip
+     * lands when the swap happens, or via [onManualSkipAborted] if
+     * levelling times out.
+     */
+    fun tryManualSkip(targetIndex: Int, lengthMs: Long): Boolean {
+        if (lengthMs < MIN_FADE_MS || phase != Phase.IDLE) return false
+        if (!main.isPlaying || !main.playWhenReady) return false
+        if (targetIndex == C.INDEX_UNSET ||
+            targetIndex == main.currentMediaItemIndex ||
+            targetIndex !in 0 until main.mediaItemCount
+        ) {
+            return false
+        }
+        manualTargetIndex = targetIndex
+        manualFadeLengthMs = lengthMs.coerceAtMost(CrossfadeRules.MAX_CROSSFADE_MS)
+        startLevelling()
+        if (phase == Phase.IDLE) {
+            // startLevelling could not begin (no current item).
+            manualTargetIndex = C.INDEX_UNSET
+            return false
+        }
+        watch()
+        return true
+    }
+
+    /** Abort a manual skip that never levelled; plain-seek instead. */
+    private fun abortManualSkip() {
+        val target = manualTargetIndex
+        manualTargetIndex = C.INDEX_UNSET
+        stop()
+        if (target != C.INDEX_UNSET) onManualSkipAborted(target)
     }
 
     /** One watcher step; returns how long to sleep before the next. */
@@ -156,9 +214,29 @@ internal class Crossfader(
             }
             Phase.LEVELLING, Phase.LEVEL -> {
                 val h = helper ?: run { stop(); return ACTIVE_POLL_MS }
-                if (h.playerError != null) { stop(); return ACTIVE_POLL_MS }
-                val remaining = remainingMs() ?: run { stop(); return ACTIVE_POLL_MS }
-                if (main.currentMediaItemIndex != levellingIndex) { stop(); return ACTIVE_POLL_MS }
+                val manual = manualTargetIndex != C.INDEX_UNSET
+                if (h.playerError != null) {
+                    if (manual) abortManualSkip() else stop()
+                    return ACTIVE_POLL_MS
+                }
+                val remaining = remainingMs() ?: run {
+                    if (manual) abortManualSkip() else stop()
+                    return ACTIVE_POLL_MS
+                }
+                if (main.currentMediaItemIndex != levellingIndex) {
+                    // The track ended (or was seeked) under us: the
+                    // manual skip is moot, never seek again on top.
+                    manualTargetIndex = C.INDEX_UNSET
+                    stop()
+                    return ACTIVE_POLL_MS
+                }
+                if (manual && phase != Phase.LEVEL &&
+                    SystemClock.elapsedRealtime() - levellingStartedAt >
+                    MANUAL_LEVEL_TIMEOUT_MS
+                ) {
+                    abortManualSkip()
+                    return ACTIVE_POLL_MS
+                }
                 if (h.isPlaying) {
                     val drift = h.currentPosition - main.currentPosition
                     val user = userParameters()
@@ -174,8 +252,16 @@ internal class Crossfader(
                     }
                 }
                 when {
-                    phase == Phase.LEVEL && remaining <= fadeMs -> beginFade(remaining)
-                    remaining < MIN_FADE_MS -> stop()
+                    // Manual: swap as soon as the helper is level,
+                    // however much of the track remains.
+                    manual && phase == Phase.LEVEL ->
+                        beginFade(manualFadeLengthMs, manualTargetIndex)
+                    phase == Phase.LEVEL && remaining <= fadeMs ->
+                        beginFade(remaining, C.INDEX_UNSET)
+                    // A manual skip near the track end still gets its
+                    // chance until the levelling timeout; the natural
+                    // advance above cancels it if the track ends first.
+                    !manual && remaining < MIN_FADE_MS -> stop()
                 }
             }
             Phase.FADING -> {
@@ -244,6 +330,7 @@ internal class Crossfader(
         val h = helper ?: newHelper().also { helper = it }
         onHelperStart()
         levellingIndex = main.currentMediaItemIndex
+        levellingStartedAt = SystemClock.elapsedRealtime()
         setHelperGain(0f)
         h.playbackParameters = userParameters()
         h.setMediaItem(item, main.currentPosition + LEAD_MS)
@@ -252,19 +339,29 @@ internal class Crossfader(
         phase = Phase.LEVELLING
     }
 
-    private fun beginFade(remaining: Long) {
+    /**
+     * Swap the levelled audio to the helper and move the main player
+     * on: to the next item for an automatic fade ([targetIndex]
+     * unset), or to the manual skip's target.
+     */
+    private fun beginFade(lengthMs: Long, targetIndex: Int) {
         helper ?: run { stop(); return }
+        manualTargetIndex = C.INDEX_UNSET
         // The same audio, level in both players: swap it to the helper.
         // Gains compose with the play/pause fade via refreshVolumes().
         setHelperGain(1f)
         setMainGain(0f)
-        fadeLengthMs = remaining.coerceAtLeast(MIN_FADE_MS)
+        fadeLengthMs = lengthMs.coerceAtLeast(MIN_FADE_MS)
         fadeStartedAt = SystemClock.elapsedRealtime()
         nextStartedAt = 0L
         phase = Phase.FADING
         movingOn = true
         try {
-            main.seekToNextMediaItem()
+            if (targetIndex == C.INDEX_UNSET) {
+                main.seekToNextMediaItem()
+            } else {
+                main.seekTo(targetIndex, 0L)
+            }
         } finally {
             movingOn = false
         }
@@ -284,6 +381,7 @@ internal class Crossfader(
 
     /** End anything under way: helper silent, main at the fade gain. */
     fun stop() {
+        manualTargetIndex = C.INDEX_UNSET
         if (phase != Phase.IDLE) finish()
         setMainGain(1f)
     }
@@ -303,5 +401,7 @@ internal class Crossfader(
         const val FADE_POLL_MS = 50L
         const val MIN_FADE_MS = 500L
         const val LEAD_MS = 250L
+        /** A manual skip waits at most this long for the helper. */
+        const val MANUAL_LEVEL_TIMEOUT_MS = 1_500L
     }
 }

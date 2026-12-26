@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QueueMetaEntity::class,
         BookmarkEntity::class,
     ],
-    version = 5,
+    version = 7,
     exportSchema = true,
 )
 abstract class NavoraDatabase : RoomDatabase() {
@@ -142,6 +142,41 @@ abstract class NavoraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 5 -> 6: sort data the audit found missing — real file name and
+         * file mtime on tracks (filled by the next scan; old rows read
+         * ""/0 and sort last until then), and the playlist membership
+         * timestamp. Pure additions with defaults; no data rewritten and
+         * no destructive fallback.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE tracks ADD COLUMN fileName TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE tracks ADD COLUMN dateModifiedMs INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE playlist_tracks ADD COLUMN addedAtMs INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
+        /**
+         * 6 -> 7: per-playlist shuffle flag. Pure addition with a
+         * default — existing playlists keep playing in order until
+         * the user turns shuffle on for them.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE playlists ADD COLUMN shuffle " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         @Volatile
         private var instance: NavoraDatabase? = null
 
@@ -151,7 +186,10 @@ abstract class NavoraDatabase : RoomDatabase() {
                     context.applicationContext,
                     NavoraDatabase::class.java,
                     "navora.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                )
                     .build().also { instance = it }
             }
     }

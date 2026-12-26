@@ -2,15 +2,8 @@ package io.github.asterlywin.navora
 
 import android.content.Context
 import android.util.Log
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
-import io.github.asterlywin.navora.player.api.ControlBus
-import io.github.asterlywin.navora.player.api.ControlSettings
-import io.github.asterlywin.navora.player.api.DspBus
-import io.github.asterlywin.navora.player.api.StreamBus
-import io.github.asterlywin.navora.player.api.StreamSettings
+import io.github.asterlywin.navora.player.service.PersistedSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,8 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
-private val Context.dataStore by preferencesDataStore(name = "navora_settings")
+import kotlinx.coroutines.withContext
 
 /** Keys whose value differs between two flat settings maps (pure, tested). */
 internal fun changedSettingKeys(
@@ -30,16 +22,60 @@ internal fun changedSettingKeys(
 ): Map<String, String> = next.filter { (key, value) -> previous[key] != value }
 
 /**
- * Persists [NavoraSettings] in DataStore as the schema's flat string map, and mirrors
- * DSP values into [DspBus] so the playback service reshapes audio live. Language is
- * also mirrored to plain preferences so the activity can apply it before first draw.
+ * Settings whose loss to a fast process kill would change behaviour
+ * the user just chose (start/auto-close/Auto visibility/headset/
+ * shake/crossfade/language). These persist on a short debounce;
+ * slider-drag values keep the longer coalescing window.
+ */
+internal fun isCriticalSettingKey(key: String): Boolean = key in CRITICAL_SETTING_KEYS
+
+private val CRITICAL_SETTING_KEYS = setOf(
+    NavoraSettings.KEY_LANGUAGE,
+    NavoraSettings.KEY_RESUME,
+    NavoraSettings.KEY_START_ACTION,
+    NavoraSettings.KEY_AUTO_CLOSE_IDLE_MINUTES,
+    NavoraSettings.KEY_SHOW_LIBRARY_IN_AUTO,
+    NavoraSettings.KEY_SHOW_FAVORITES_IN_AUTO,
+    NavoraSettings.KEY_SHOW_FOLDERS_IN_AUTO,
+    NavoraSettings.KEY_HEADSET_SINGLE,
+    NavoraSettings.KEY_HEADSET_DOUBLE,
+    NavoraSettings.KEY_HEADSET_TRIPLE,
+    NavoraSettings.KEY_SHAKE_ENABLED,
+    NavoraSettings.KEY_MANUAL_CROSSFADE_ENABLED,
+    NavoraSettings.KEY_IMPORT_PLAY_IMMEDIATELY,
+    NavoraSettings.KEY_AUTO_BOOKMARK,
+    NavoraSettings.KEY_SMART_SHUFFLE,
+)
+
+/** Debounce before a coalesced persist, by what changed (pure, tested). */
+internal fun persistDebounceMs(changedKeys: Set<String>): Long =
+    if (changedKeys.any { isCriticalSettingKey(it) }) {
+        CRITICAL_PERSIST_DEBOUNCE_MS
+    } else {
+        PERSIST_DEBOUNCE_MS
+    }
+
+internal const val PERSIST_DEBOUNCE_MS = 300L
+internal const val CRITICAL_PERSIST_DEBOUNCE_MS = 50L
+
+/**
+ * Persists [NavoraSettings] in DataStore as the schema's flat string
+ * map, and mirrors it into the playback buses through
+ * [PersistedSettings.publish] — the same mirror the service's cold
+ * load uses, so warm and cold behaviour cannot drift apart. The
+ * DataStore delegate itself lives in player:service (the service
+ * reads it cold; two delegates for one file would throw). Language
+ * is also mirrored to plain preferences so the activity can apply
+ * it before first draw.
  *
- * Writes are coalesced: a slider drag fires update() per tick, and writing
- * the whole map to DataStore (plus a SharedPreferences edit) per tick was
- * pure churn — in-memory state and the buses still update immediately, only
- * the disk write waits [PERSIST_DEBOUNCE_MS] for the value to settle and
- * then writes just the changed keys. No-op updates (a stepped slider
- * reporting the same value) are dropped entirely.
+ * Writes are coalesced: a slider drag fires update() per tick, and
+ * writing the whole map per tick was pure churn — in-memory state
+ * and the buses still update immediately, only the disk write waits
+ * for the value to settle ([persistDebounceMs]: short for critical
+ * keys, longer for drags) and then writes just the changed keys.
+ * [flush] forces the pending write out; the Activity calls it on
+ * pause/stop so a fast kill cannot eat the last change (audit
+ * item 21). No-op updates are dropped entirely.
  */
 class SettingsStore(private val context: Context) {
 
@@ -47,85 +83,67 @@ class SettingsStore(private val context: Context) {
     private val _settings = MutableStateFlow(NavoraSettings())
     val settings: StateFlow<NavoraSettings> = _settings
 
-    private var loaded = false
-    // Transforms applied before the initial load finished; replayed on top
-    // of the loaded settings instead of being overwritten by them.
-    private val pendingTransforms = mutableListOf<(NavoraSettings) -> NavoraSettings>()
+    private val _loaded = MutableStateFlow(false)
+    /**
+     * True once persisted settings are in. Cold decisions in the
+     * Activity (external-file play-immediately) wait on this instead
+     * of reading defaults.
+     */
+    val loaded: StateFlow<Boolean> = _loaded
+
+    private var pendingTransforms = mutableListOf<(NavoraSettings) -> NavoraSettings>()
     private var lastPersistedMap: Map<String, String> = emptyMap()
     private var persistJob: Job? = null
     private var lastLanguageName: String? = null
 
     init {
+        // The service may already be loading (or have loaded) the
+        // same file; ensureLoaded is idempotent either way.
+        PersistedSettings.ensureLoaded(context)
         scope.launch {
-            // A corrupted DataStore file throws IOException here; defaults
-            // beat a crash loop on every launch.
-            val prefs = runCatching { context.dataStore.data.first() }
-                .onFailure { Log.e(TAG, "Reading settings failed, using defaults", it) }
-                .getOrNull()
+            // A corrupted DataStore file throws IOException here;
+            // defaults beat a crash loop on every launch.
+            val prefs = runCatching {
+                PersistedSettings.dataStore(context).data.first()
+            }.onFailure {
+                Log.e(TAG, "Reading settings failed, using defaults", it)
+            }.getOrNull()
             val map = prefs?.asMap()?.entries
                 ?.mapNotNull { (key, value) -> (value as? String)?.let { key.name to it } }
                 ?.toMap()
                 ?: emptyMap()
             var initial = NavoraSettings.fromMap(map)
             lastPersistedMap = initial.toMap()
-            loaded = true
+            _loaded.value = true
             if (pendingTransforms.isEmpty()) {
                 apply(initial, persist = false)
             } else {
-                // The user changed something against the defaults before
-                // the load landed; replay those transforms on the real
-                // settings so neither side is lost.
+                // The user changed something against the defaults
+                // before the load landed; replay those transforms on
+                // the real settings so neither side is lost.
                 pendingTransforms.forEach { initial = it(initial) }
-                pendingTransforms.clear()
+                pendingTransforms = mutableListOf()
                 apply(initial, persist = true)
             }
         }
     }
 
     fun update(transform: (NavoraSettings) -> NavoraSettings) {
-        if (!loaded) pendingTransforms += transform
+        if (!_loaded.value) pendingTransforms += transform
         val next = transform(_settings.value)
-        // Stepped sliders repeat the same value many ticks in a row; an
-        // equal settings object must not re-emit, re-mirror or re-persist.
+        // Stepped sliders repeat the same value many ticks in a row;
+        // an equal settings object must not re-emit or re-persist.
         if (next == _settings.value) return
         apply(next, persist = true)
     }
 
     private fun apply(settings: NavoraSettings, persist: Boolean) {
         _settings.value = settings
-        DspBus.settings.value = settings.dsp
-        ControlBus.settings.value = ControlSettings(
-            resumeOnHeadsetConnect = settings.resumeOnHeadsetConnect,
-            pauseOnHeadsetDisconnect = settings.pauseOnHeadsetDisconnect,
-            resumeOnBluetoothConnect = settings.resumeOnBluetoothConnect,
-            pauseOnBluetoothDisconnect = settings.pauseOnBluetoothDisconnect,
-            headsetDoublePressNext = settings.headsetDoublePressNext,
-            seekStepSeconds = settings.seekStepSeconds,
-            pauseOnMute = settings.pauseOnMute,
-            playOnUnmute = settings.playOnUnmute,
-            headsetTriplePressPrev = settings.headsetTriplePressPrev,
-            jumpBackAfterLongPause = settings.jumpBackAfterLongPause,
-            autoBookmarkThresholdSeconds = settings.autoBookmarkThresholdSeconds,
-            autoCloseIdleMinutes = settings.autoCloseIdleMinutes,
-            showLibraryInAuto = settings.showLibraryInAuto,
-            showFavoritesInAuto = settings.showFavoritesInAuto,
-            showFoldersInAuto = settings.showFoldersInAuto,
-            resumeOnStart = settings.resumeOnStart,
-            sleepTimerMinutes = settings.sleepTimerMinutes,
-            playPauseFadeMs = settings.playPauseFadeMs,
-            headsetSinglePress = settings.headsetSinglePress,
-            headsetDoublePress = settings.headsetDoublePress,
-            headsetTriplePress = settings.headsetTriplePress,
-        ).sanitized()
-        StreamBus.settings.value = StreamSettings(
-            bufferSeconds = settings.streamBufferSeconds,
-            reconnect = settings.streamReconnect,
-            reconnectAttempts = settings.streamReconnectAttempts,
-            networkTimeoutSeconds = settings.networkTimeoutSeconds,
-            userAgent = settings.userAgent.headerValue(),
-        ).sanitized()
-        // Bootstrap language mirror: only when it actually changed, not on
-        // every slider tick.
+        // One mirror for warm and cold paths. A pre-load edit is
+        // published for immediacy but does not open the loaded gate:
+        // it was computed against defaults.
+        PersistedSettings.publish(settings, markLoaded = _loaded.value)
+        // Bootstrap language mirror: only when it actually changed.
         if (settings.language.name != lastLanguageName) {
             lastLanguageName = settings.language.name
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -138,26 +156,45 @@ class SettingsStore(private val context: Context) {
 
     private fun schedulePersist(settings: NavoraSettings) {
         persistJob?.cancel()
+        val changedKeys = changedSettingKeys(lastPersistedMap, settings.toMap()).keys
         persistJob = scope.launch(Dispatchers.IO) {
-            delay(PERSIST_DEBOUNCE_MS)
-            val map = settings.toMap()
-            val changed = changedSettingKeys(lastPersistedMap, map)
-            if (changed.isEmpty()) return@launch
-            runCatching {
-                context.dataStore.edit { prefs ->
-                    changed.forEach { (key, value) ->
-                        prefs[stringPreferencesKey(key)] = value
-                    }
-                }
-            }.onSuccess {
-                lastPersistedMap = map
-            }.onFailure { Log.e(TAG, "Saving settings failed", it) }
+            delay(persistDebounceMs(changedKeys))
+            writeChanged()
         }
+    }
+
+    /**
+     * Write any pending change to disk now (Activity pause/stop).
+     * Fire-and-forget on IO: the write itself is the durability,
+     * and blocking the lifecycle callback on DataStore would jank.
+     */
+    fun flush() {
+        if (!_loaded.value) return
+        val settings = _settings.value
+        if (changedSettingKeys(lastPersistedMap, settings.toMap()).isEmpty()) return
+        persistJob?.cancel()
+        persistJob = scope.launch(Dispatchers.IO) { writeChanged() }
+    }
+
+    private suspend fun writeChanged() {
+        // Always write the latest value, never the snapshot that
+        // scheduled this job: a newer edit may have landed while
+        // the debounce ran, and writing the old map after it would
+        // resurrect stale keys.
+        val map = _settings.value.toMap()
+        val changed = changedSettingKeys(lastPersistedMap, map)
+        if (changed.isEmpty()) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                PersistedSettings.writeChangedKeys(context, changed)
+            }
+        }.onSuccess {
+            lastPersistedMap = map
+        }.onFailure { Log.e(TAG, "Saving settings failed", it) }
     }
 
     companion object {
         private const val TAG = "SettingsStore"
-        private const val PERSIST_DEBOUNCE_MS = 300L
         const val PREFS_NAME = "navora_bootstrap"
         const val KEY_LANGUAGE = "language"
     }

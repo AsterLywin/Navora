@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -165,9 +166,19 @@ class W6GesturesEqTest {
         compose.waitForIdle()
         compose.onNodeWithText("Controls").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Allow gestures").performScrollTo().assertExists()
-        compose.onNodeWithText("Swipe right-to-left").performScrollTo().assertExists()
-        compose.onNodeWithText("Shake for next track").performScrollTo().assertExists()
+        // Settings pages are LazyColumns: scroll the list to each leaf
+        // (off-screen leaves are not composed, so performScrollTo on the
+        // leaf itself cannot find them).
+        listOf("Allow gestures", "Swipe right-to-left", "Shake for next track")
+            .forEach { label ->
+                compose.onNode(
+                    androidx.compose.ui.test.hasScrollAction(),
+                ).performScrollToNode(
+                    androidx.compose.ui.test.hasText(label),
+                )
+                compose.waitForIdle()
+                compose.onNodeWithText(label).assertExists()
+            }
     }
 
     @Test

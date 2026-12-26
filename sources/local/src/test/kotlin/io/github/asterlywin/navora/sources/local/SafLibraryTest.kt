@@ -187,6 +187,65 @@ class SafLibraryTest {
     }
 
     @Test
+    fun `scan hidden off skips dot folders and dot files`() = runBlocking {
+        provider.addFolder("hiddenDir", "root", ".secret")
+        provider.addFile("hiddenSong", "hiddenDir", "hidden.mp3", "audio/mpeg")
+        provider.addFile("dotSong", "root", ".dot.mp3", "audio/mpeg")
+
+        val shown = library.scan(rootUri).getOrThrow()
+        assertTrue(shown.tracks.any { it.title == "hidden" })
+        assertTrue(shown.tracks.any { it.fileName == ".dot.mp3" })
+
+        val hidden = library.scan(rootUri, showHiddenFolders = false)
+            .getOrThrow()
+        assertTrue(hidden.tracks.none { it.title == "hidden" })
+        assertTrue(hidden.tracks.none { it.fileName == ".dot.mp3" })
+        assertEquals(5, hidden.tracks.size)
+    }
+
+    @Test
+    fun `scan fills sort fields and skip-short drops known-short cue`() =
+        runBlocking {
+            val result = library.scan(rootUri).getOrThrow()
+            val song = result.tracks.single { it.title == "song" }
+            assertEquals("song.mp3", song.fileName)
+            assertEquals(1_700_000_000_000L, song.dateModifiedMs)
+
+            // Cue "First" is a known 90s; a 120s threshold drops it while
+            // unknown-duration tracks (fake bytes) are kept.
+            val skipped = library.scan(
+                rootUri,
+                skipShortTracksSeconds = 120,
+            ).getOrThrow()
+            assertTrue(skipped.tracks.none { it.title == "First" })
+            assertTrue(skipped.tracks.any { it.title == "song" })
+            assertTrue(skipped.skipped > result.skipped)
+        }
+
+    @Test
+    fun `create folder and delete document`() = runBlocking {
+        val created = library.createDirectory(rootUri, null, "New Folder")
+            .getOrThrow()
+        assertEquals("New Folder", created.name)
+        assertTrue(created.isDirectory)
+        assertTrue(
+            library.children(rootUri).getOrThrow()
+                .any { it.name == "New Folder" && it.isDirectory },
+        )
+        assertTrue(library.createDirectory(rootUri, null, "a/b").isFailure)
+        assertTrue(library.createDirectory(rootUri, null, "  ").isFailure)
+
+        val song = library.children(rootUri).getOrThrow()
+            .single { it.name == "song.mp3" }
+        assertTrue(library.deleteDocument(song.uri).getOrThrow())
+        assertTrue(
+            library.children(rootUri).getOrThrow()
+                .none { it.name == "song.mp3" },
+        )
+        assertTrue(library.deleteDocument("not a uri").isFailure)
+    }
+
+    @Test
     fun `readText returns content and honours the byte cap`() = runBlocking {
         val song = library.children(rootUri).getOrThrow().single { it.name == "song.lrc" }
         assertEquals("[00:01.00]hello", library.readText(song.uri).getOrThrow())
@@ -228,8 +287,36 @@ class SafLibraryTest {
                 content = "not audio".toByteArray())
         }
 
+        fun addFolder(id: String, parentId: String, name: String) {
+            extraNodes += Node(id, parentId, name, dir)
+        }
+
+        override fun createDocument(
+            parentDocumentId: String,
+            mimeType: String,
+            displayName: String,
+        ): String {
+            checkAccess()
+            val id = "created-${extraNodes.size}"
+            extraNodes += Node(id, parentDocumentId, displayName, mimeType)
+            return id
+        }
+
+        override fun deleteDocument(documentId: String) {
+            checkAccess()
+            val removed = extraNodes.removeAll { it.id == documentId }
+            if (!removed) {
+                // Base-tree nodes: remember deletions via a tombstone list.
+                deletedIds += documentId
+            }
+        }
+
+        private val deletedIds = mutableSetOf<String>()
+
         private val nodes: Map<String, Node>
-            get() = (baseNodes + extraNodes).associateBy { it.id }
+            get() = (baseNodes + extraNodes)
+                .filter { it.id !in deletedIds }
+                .associateBy { it.id }
 
         private val baseNodes = listOf(
             Node("root", null, "Music", dir),
@@ -330,7 +417,12 @@ class SafLibraryTest {
                     DocumentsContract.Document.COLUMN_MIME_TYPE to node.mimeType,
                     DocumentsContract.Document.COLUMN_SIZE to node.sizeBytes,
                     DocumentsContract.Document.COLUMN_LAST_MODIFIED to node.lastModifiedMs,
-                    DocumentsContract.Document.COLUMN_FLAGS to 0,
+                    DocumentsContract.Document.COLUMN_FLAGS to
+                        if (node.mimeType == dir) {
+                            DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE
+                        } else {
+                            DocumentsContract.Document.FLAG_SUPPORTS_DELETE
+                        },
                 )
                 cursor.addRow(columns.map { values[it] }.toTypedArray())
             }

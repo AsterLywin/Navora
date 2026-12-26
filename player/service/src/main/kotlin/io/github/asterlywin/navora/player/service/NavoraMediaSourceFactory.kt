@@ -13,12 +13,16 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import io.github.asterlywin.navora.core.media.NavoraExtractorsFactory
 import io.github.asterlywin.navora.sources.network.HlsStream
 
 /**
  * Media-source routing: HLS items (.m3u8 path or HLS MIME type, see
  * [HlsStream]) go through [HlsMediaSource], everything else keeps
- * [DefaultMediaSourceFactory]. Both share the caller's data-source
+ * [DefaultMediaSourceFactory] with [NavoraExtractorsFactory] — the
+ * Media3 defaults plus Navora's AIFF extractor (Media3 has none, so
+ * scanned AIFF files used to fail at playback). Both share the caller's
+ * data-source
  * factory, so HLS playlists and segments travel the exact same
  * OkHttp User-Agent/proxy path (and navora-net:// resolution) as
  * progressive radio/network streams — no second HTTP stack.
@@ -33,7 +37,7 @@ internal class NavoraMediaSourceFactory(
 ) : MediaSource.Factory {
 
     private val progressive: DefaultMediaSourceFactory =
-        DefaultMediaSourceFactory(context)
+        DefaultMediaSourceFactory(context, NavoraExtractorsFactory)
             .setDataSourceFactory(dataSourceFactory)
 
     private val hls: HlsMediaSource.Factory =

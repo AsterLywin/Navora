@@ -1,16 +1,24 @@
 package io.github.asterlywin.navora.feature.files
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +37,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
@@ -39,6 +51,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -128,6 +141,7 @@ private data class BrowseLevel(val rootUri: String, val documentUri: String?, va
  * add folders with persisted permission, browse, play, scan into the library,
  * and open file info / tag editing. Shadow-mask identity throughout.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FilesScreen(
     roots: List<String>,
@@ -143,6 +157,8 @@ fun FilesScreen(
     networkTimeoutMs: Int = 15_000,
     /** W5: false hides dot-entries in the file browser. */
     showHiddenFolders: Boolean = true,
+    /** W5 skip-short, forwarded to the network scan. */
+    skipShortTracksSeconds: Int = 0,
     /** W5: User-Agent for WebDAV/radio HTTP requests. */
     userAgent: String = "Navora",
     /** Current proxy (config + Keystore password), read at connect time. */
@@ -296,6 +312,13 @@ fun FilesScreen(
             mimeType = entry.mimeType,
             source = TrackSource.SAF,
             sourceRoot = root,
+            fileName = entry.name,
+            dateModifiedMs = entry.lastModifiedMs.coerceAtLeast(0L),
+            dateAddedSec = if (entry.lastModifiedMs > 0) {
+                entry.lastModifiedMs / 1000
+            } else {
+                0L
+            },
         )
     }
 
@@ -404,11 +427,118 @@ fun FilesScreen(
         }
     }
 
+    // ---- Multi-select (long-press an entry): batch play/queue/playlist/
+    // delete. Selection is per-folder; navigating away clears it.
+    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchBusy by remember { mutableStateOf(false) }
+    var showCreateFolder by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showPlaylistPicker by remember { mutableStateOf(false) }
+    val playlists by repository.observePlaylists()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    LaunchedEffect(level) { selectedUris = emptySet() }
+    val selectionMode = selectedUris.isNotEmpty()
+    BackHandler(enabled = selectionMode) { selectedUris = emptySet() }
+    val selectedEntries = visibleEntries.filter { it.uri in selectedUris }
+    val selectedAudio = selectedEntries.filter { it.isAudio() }
+
+    val batchFailedText = stringResource(R.string.files_batch_failed)
+    val deleteDoneText = stringResource(R.string.files_delete_done, 0)
+    val deleteFailedText = stringResource(R.string.files_delete_failed)
+    val folderCreatedText = stringResource(R.string.files_folder_created)
+    val folderCreateFailedText =
+        stringResource(R.string.files_folder_create_failed)
+    val addedToQueueText = stringResource(R.string.files_added_to_queue, 0)
+    val addedToPlaylistText =
+        stringResource(R.string.files_added_to_playlist, 0)
+
+    fun toggleSelection(entry: SafEntry) {
+        selectedUris = toggleSelected(selectedUris, entry.uri)
+    }
+
+    /** Selected audio as library tracks (upserted), tag reads bounded. */
+    suspend fun selectedTracks(root: String): List<Track> {
+        val tracks = coroutineScope {
+            val gate = Semaphore(4)
+            selectedAudio.map { entry ->
+                async { gate.withPermit { entryTrack(entry, root) } }
+            }.awaitAll()
+        }
+        tracks.forEach { track ->
+            runCatching { repository.upsertExternal(track) }
+                .onFailure { Log.e(TAG, "Batch track upsert failed", it) }
+        }
+        return tracks
+    }
+
+    fun batchAction(root: String, action: suspend (List<Track>) -> Unit) {
+        if (batchBusy || selectedAudio.isEmpty()) return
+        batchBusy = true
+        scope.launch {
+            try {
+                action(selectedTracks(root))
+                selectedUris = emptySet()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch action failed", e)
+                snackbar.showSnackbar(batchFailedText)
+            } finally {
+                batchBusy = false
+            }
+        }
+    }
+
+    fun deleteSelected() {
+        if (batchBusy || selectedEntries.isEmpty()) return
+        batchBusy = true
+        val targets = selectedEntries
+        scope.launch {
+            var deleted = 0
+            try {
+                for (entry in targets) {
+                    val ok = safLibrary.deleteDocument(entry.uri)
+                        .getOrDefault(false)
+                    if (ok) {
+                        deleted++
+                        // Drop the library row too, or the next scan
+                        // resurrects a ghost until it prunes it.
+                        libraryByUri[entry.uri]?.let { track ->
+                            runCatching { repository.deleteTracks(listOf(track.id)) }
+                        }
+                    }
+                }
+                selectedUris = emptySet()
+                reloadCounter++
+                snackbar.showSnackbar(
+                    if (deleted == targets.size) {
+                        deleteDoneText.format(deleted)
+                    } else {
+                        deleteFailedText
+                    },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch delete failed", e)
+                snackbar.showSnackbar(deleteFailedText)
+            } finally {
+                batchBusy = false
+            }
+        }
+    }
+
     Box(modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (level != null) {
-                    IconButton(onClick = { stack = stack.dropLast(1) }) {
+                    IconButton(onClick = {
+                        if (selectionMode) {
+                            selectedUris = emptySet()
+                        } else {
+                            stack = stack.dropLast(1)
+                        }
+                    }) {
                         Icon(
                             Icons.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.files_back),
@@ -423,6 +553,14 @@ fun FilesScreen(
                     modifier = Modifier.weight(1f),
                 )
                 if (level != null) {
+                    IconButton(onClick = { showCreateFolder = true }) {
+                        Icon(
+                            Icons.Filled.CreateNewFolder,
+                            contentDescription = stringResource(
+                                R.string.files_create_folder,
+                            ),
+                        )
+                    }
                     Box {
                         IconButton(onClick = { sortMenuOpen = true }) {
                             Icon(
@@ -495,6 +633,76 @@ fun FilesScreen(
                 }
             }
             CrackDivider()
+            if (level != null && selectionMode) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.files_selected_count,
+                            selectedEntries.size,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    TextButton(
+                        onClick = {
+                            batchAction(level.rootUri) { tracks ->
+                                controller.playQueue(tracks, 0)
+                                onTrackPlayed()
+                            }
+                        },
+                        enabled = !batchBusy && selectedAudio.isNotEmpty(),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Text(stringResource(R.string.files_select_play))
+                    }
+                    TextButton(
+                        onClick = {
+                            batchAction(level.rootUri) { tracks ->
+                                controller.addAllToQueue(tracks)
+                                snackbar.showSnackbar(
+                                    addedToQueueText.format(tracks.size),
+                                )
+                            }
+                        },
+                        enabled = !batchBusy && selectedAudio.isNotEmpty(),
+                    ) {
+                        Icon(Icons.Filled.QueueMusic, contentDescription = null)
+                        Text(stringResource(R.string.files_select_queue))
+                    }
+                    TextButton(
+                        onClick = { showPlaylistPicker = true },
+                        enabled = !batchBusy && selectedAudio.isNotEmpty(),
+                    ) {
+                        Icon(Icons.Filled.PlaylistAdd, contentDescription = null)
+                        Text(stringResource(R.string.files_select_playlist))
+                    }
+                    TextButton(
+                        onClick = { showDeleteConfirm = true },
+                        enabled = !batchBusy,
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null)
+                        Text(stringResource(R.string.files_select_delete))
+                    }
+                    IconButton(
+                        onClick = { selectedUris = emptySet() },
+                        enabled = !batchBusy,
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(
+                                R.string.files_select_clear,
+                            ),
+                        )
+                    }
+                    if (batchBusy) {
+                        CircularProgressIndicator(Modifier.size(20.dp))
+                    }
+                }
+            }
             Spacer(Modifier.size(12.dp))
 
             if (networkStore != null && level == null) {
@@ -536,6 +744,7 @@ fun FilesScreen(
                     repository = repository,
                     timeoutMs = networkTimeoutMs,
                     showHiddenFolders = showHiddenFolders,
+                    skipShortTracksSeconds = skipShortTracksSeconds,
                     userAgent = userAgent,
                     proxyProvider = proxyProvider,
                     showMessage = { message ->
@@ -675,20 +884,45 @@ fun FilesScreen(
                         }
                     else -> LazyColumn(Modifier.fillMaxSize()) {
                         itemsIndexed(visibleEntries, key = { _, it -> it.uri }) { _, entry ->
+                            val selected = entry.uri in selectedUris
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        when {
-                                            entry.isDirectory -> stack = stack + BrowseLevel(
-                                                level.rootUri, entry.uri, entry.name,
-                                            )
-                                            entry.isAudio() -> playEntry(entry, level.rootUri)
-                                        }
-                                    }
+                                    .background(
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.background
+                                        },
+                                    )
+                                    .combinedClickable(
+                                        onClick = {
+                                            when {
+                                                selectionMode ->
+                                                    toggleSelection(entry)
+                                                entry.isDirectory ->
+                                                    stack = stack + BrowseLevel(
+                                                        level.rootUri,
+                                                        entry.uri,
+                                                        entry.name,
+                                                    )
+                                                entry.isAudio() ->
+                                                    playEntry(entry, level.rootUri)
+                                            }
+                                        },
+                                        onLongClick = { toggleSelection(entry) },
+                                    )
                                     .padding(vertical = 10.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (selectionMode) {
+                                    Checkbox(
+                                        checked = selected,
+                                        onCheckedChange = {
+                                            toggleSelection(entry)
+                                        },
+                                    )
+                                }
                                 Icon(
                                     if (entry.isDirectory) {
                                         Icons.Filled.Folder
@@ -775,6 +1009,147 @@ fun FilesScreen(
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 
+    if (showCreateFolder && level != null) {
+        var folderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolder = false },
+            title = { Text(stringResource(R.string.files_create_folder)) },
+            text = {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text(stringResource(R.string.files_folder_name)) },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val name = folderName
+                        showCreateFolder = false
+                        scope.launch {
+                            safLibrary.createDirectory(
+                                level.rootUri,
+                                level.documentUri,
+                                name,
+                            ).onSuccess {
+                                reloadCounter++
+                                snackbar.showSnackbar(folderCreatedText)
+                            }.onFailure { error ->
+                                Log.e(TAG, "Create folder failed", error)
+                                snackbar.showSnackbar(folderCreateFailedText)
+                            }
+                        }
+                    },
+                    enabled = folderName.isNotBlank(),
+                ) { Text(stringResource(R.string.files_create)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolder = false }) {
+                    Text(stringResource(R.string.files_recent_cancel))
+                }
+            },
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.files_delete_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.files_delete_confirm_text,
+                        selectedEntries.size,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    deleteSelected()
+                }) { Text(stringResource(R.string.files_select_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.files_recent_cancel))
+                }
+            },
+        )
+    }
+
+    if (showPlaylistPicker && level != null) {
+        var newPlaylistName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showPlaylistPicker = false },
+            title = { Text(stringResource(R.string.files_select_playlist)) },
+            text = {
+                Column(
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    playlists.filter { !it.isSmart }.forEach { playlist ->
+                        TextButton(
+                            onClick = {
+                                showPlaylistPicker = false
+                                batchAction(level.rootUri) { tracks ->
+                                    repository.addToPlaylist(
+                                        playlist.id,
+                                        tracks.map { it.id },
+                                    )
+                                    snackbar.showSnackbar(
+                                        addedToPlaylistText.format(tracks.size),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                playlist.name,
+                                Modifier.fillMaxWidth(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = {
+                            Text(stringResource(R.string.files_playlist_name))
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(
+                        onClick = {
+                            val name = newPlaylistName.trim()
+                            showPlaylistPicker = false
+                            batchAction(level.rootUri) { tracks ->
+                                val playlistId = repository.createPlaylist(name)
+                                repository.addToPlaylist(
+                                    playlistId,
+                                    tracks.map { it.id },
+                                )
+                                snackbar.showSnackbar(
+                                    addedToPlaylistText.format(tracks.size),
+                                )
+                            }
+                        },
+                        enabled = newPlaylistName.isNotBlank(),
+                    ) { Text(stringResource(R.string.files_new_playlist)) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showPlaylistPicker = false }) {
+                    Text(stringResource(R.string.files_recent_cancel))
+                }
+            },
+        )
+    }
+
     infoTrack?.let { track ->
         FileInfoDialog(
             track = track,
@@ -843,6 +1218,12 @@ fun FileInfoDialog(
     tagEditor: TagEditor,
     onDismiss: () -> Unit,
     onEdited: (AudioTags, Boolean) -> Unit = { _, _ -> },
+    /**
+     * Custom album/artist thumbnail (audit 18): (forArtist, imageUri)
+     * with null uri resetting to the scanned cover. Null hides the
+     * buttons (host without a repository).
+     */
+    onSetGroupArtwork: ((Boolean, String?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -858,6 +1239,7 @@ fun FileInfoDialog(
     var albumArtist by remember(track.uri) { mutableStateOf("") }
     var genre by remember(track.uri) { mutableStateOf("") }
     var composer by remember(track.uri) { mutableStateOf("") }
+    var lyricist by remember(track.uri) { mutableStateOf("") }
     var year by remember(track.uri) { mutableStateOf("") }
     var trackNumber by remember(track.uri) { mutableStateOf("") }
     var discNumber by remember(track.uri) { mutableStateOf("") }
@@ -885,6 +1267,7 @@ fun FileInfoDialog(
             albumArtist = loaded.albumArtist
             genre = loaded.genre
             composer = loaded.composer
+            lyricist = loaded.lyricist
             year = if (loaded.year > 0) loaded.year.toString() else ""
             trackNumber = if (loaded.trackNumber > 0) loaded.trackNumber.toString() else ""
             discNumber = if (loaded.discNumber > 0) loaded.discNumber.toString() else ""
@@ -952,6 +1335,7 @@ fun FileInfoDialog(
             albumArtist = changed(albumArtist, original.albumArtist),
             genre = changed(genre, original.genre),
             composer = changed(composer, original.composer),
+            lyricist = changed(lyricist, original.lyricist),
             year = year.trim().toIntOrNull()?.takeIf { it != original.year }
                 ?: if (year.isBlank() && original.year != 0) 0 else null,
             trackNumber = trackNumber.trim().toIntOrNull()
@@ -1045,11 +1429,15 @@ fun FileInfoDialog(
                         }
                         CoverEditor(
                             artwork = newArtwork ?: if (removeArtwork) null else tags?.artwork,
+                            artworkMimeType = newArtworkMime
+                                ?: tags?.artworkMimeType,
                             onChange = { coverLauncher.launch("image/*") },
                             onRemove = {
                                 removeArtwork = true
                                 newArtwork = null
                             },
+                            onMessage = { message = it },
+                            onSetGroupArtwork = onSetGroupArtwork,
                         )
                         TagField(R.string.tag_title, title) { title = it }
                         TagField(R.string.tag_artist, artist) { artist = it }
@@ -1057,6 +1445,7 @@ fun FileInfoDialog(
                         TagField(R.string.tag_album_artist, albumArtist) { albumArtist = it }
                         TagField(R.string.tag_genre, genre) { genre = it }
                         TagField(R.string.tag_composer, composer) { composer = it }
+                        TagField(R.string.tag_lyricist, lyricist) { lyricist = it }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(Modifier.weight(1f)) {
                                 TagField(R.string.tag_year, year) { year = it }
@@ -1109,6 +1498,39 @@ fun FileInfoDialog(
                         if (track.durationMs > 0) {
                             InfoRow(R.string.file_duration, formatDuration(track.durationMs))
                         }
+                        if ((tags?.bitrateKbps ?: 0) > 0) {
+                            InfoRow(
+                                R.string.file_bitrate,
+                                stringResource(
+                                    R.string.file_bitrate_value,
+                                    tags?.bitrateKbps ?: 0,
+                                ),
+                            )
+                        }
+                        if ((tags?.sampleRateHz ?: 0) > 0) {
+                            InfoRow(
+                                R.string.file_sample_rate,
+                                stringResource(
+                                    R.string.file_sample_rate_value,
+                                    tags?.sampleRateHz ?: 0,
+                                ),
+                            )
+                        }
+                        if ((tags?.bitDepth ?: 0) > 0) {
+                            InfoRow(
+                                R.string.file_bit_depth,
+                                stringResource(
+                                    R.string.file_bit_depth_value,
+                                    tags?.bitDepth ?: 0,
+                                ),
+                            )
+                        }
+                        if ((tags?.channels ?: 0) > 0) {
+                            InfoRow(
+                                R.string.file_channels,
+                                (tags?.channels ?: 0).toString(),
+                            )
+                        }
                         InfoRow(
                             R.string.file_editable,
                             stringResource(
@@ -1121,6 +1543,14 @@ fun FileInfoDialog(
                         )
                     }
                 }
+                if (tags != null && tags?.editable != true) {
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        text = stringResource(R.string.info_not_editable),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 message?.let {
                     Spacer(Modifier.size(12.dp))
                     Text(
@@ -1132,7 +1562,12 @@ fun FileInfoDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { save() }, enabled = tags != null && !saving) {
+            // Disabled upfront for formats whose tags cannot be written
+            // safely (audit 11), not only after a failed attempt.
+            Button(
+                onClick = { save() },
+                enabled = tags?.editable == true && !saving,
+            ) {
                 if (saving) {
                     CircularProgressIndicator(Modifier.size(16.dp))
                     Spacer(Modifier.size(8.dp))
@@ -1149,57 +1584,174 @@ fun FileInfoDialog(
 }
 
 @Composable
-private fun CoverEditor(artwork: ByteArray?, onChange: () -> Unit, onRemove: () -> Unit) {
-    // Bounds-decode + sample down to <=512px off the main thread: embedded
-    // covers can be multi-megapixel and must not jank/OOM the dialog.
-    val bitmap by produceState<Bitmap?>(null, artwork) {
-        value = artwork?.let { bytes ->
-            withContext(Dispatchers.IO) {
-                runCatching { decodeSampledArtwork(bytes) }
-                    .onFailure { Log.e(TAG, "Cover decode failed", it) }
-                    .getOrNull()
+private fun CoverEditor(
+    artwork: ByteArray?,
+    artworkMimeType: String?,
+    onChange: () -> Unit,
+    onRemove: () -> Unit,
+    onMessage: (String) -> Unit,
+    onSetGroupArtwork: ((Boolean, String?) -> Unit)?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedMessage = stringResource(R.string.tag_cover_saved)
+    val copiedMessage = stringResource(R.string.tag_cover_copied)
+    val failedMessage = stringResource(R.string.tag_cover_save_failed)
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val bytes = artwork
+        if (uri == null || bytes == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri, "wt")
+                        ?.use { it.write(bytes) } != null
+                }.getOrDefault(false)
             }
+            onMessage(if (ok) savedMessage else failedMessage)
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(84.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
+    var groupForArtist by remember { mutableStateOf(false) }
+    val groupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        onSetGroupArtwork?.invoke(groupForArtist, uri.toString())
+    }
+    Column {
+        Text(
+            text = stringResource(R.string.tag_cover),
+            style = MaterialTheme.typography.labelLarge,
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val bitmap = remember(artwork) {
+                artwork?.let {
+                    runCatching {
+                        BitmapFactory.decodeByteArray(it, 0, it.size)
+                    }.getOrNull()
+                }
+            }
             if (bitmap != null) {
                 Image(
-                    bitmap = bitmap!!.asImageBitmap(),
+                    bitmap = bitmap.asImageBitmap(),
                     contentDescription = stringResource(R.string.tag_cover),
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(8.dp)),
                 )
             } else {
-                DiscEmblem(Modifier.size(56.dp))
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            RoundedCornerShape(8.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tag_no_cover),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
-        }
-        Spacer(Modifier.size(12.dp))
-        Column {
-            Text(
-                text = if (bitmap == null) {
-                    stringResource(R.string.tag_no_cover)
-                } else {
-                    stringResource(R.string.tag_cover)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Row {
+            Spacer(Modifier.size(12.dp))
+            Column {
                 TextButton(onClick = onChange) {
                     Text(stringResource(R.string.tag_change_cover))
                 }
-                if (bitmap != null) {
+                if (artwork != null) {
                     TextButton(onClick = onRemove) {
                         Text(stringResource(R.string.tag_remove_cover))
                     }
                 }
+            }
+        }
+        if (artwork != null) {
+            // Save cover to a file / copy it to the clipboard (audit 18).
+            Row {
+                TextButton(onClick = {
+                    val ext = when (artworkMimeType?.lowercase()) {
+                        "image/png" -> "png"
+                        "image/webp" -> "webp"
+                        else -> "jpg"
+                    }
+                    saveLauncher.launch("cover.$ext")
+                }) {
+                    Text(stringResource(R.string.tag_save_cover))
+                }
+                TextButton(onClick = {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val ext = when (artworkMimeType?.lowercase()) {
+                                    "image/png" -> "png"
+                                    "image/webp" -> "webp"
+                                    else -> "jpg"
+                                }
+                                val dir = File(context.cacheDir, "covers")
+                                    .apply { mkdirs() }
+                                val file = File(
+                                    dir,
+                                    "cover-" + artwork.contentHashCode()
+                                        .toString(16) + "." + ext,
+                                )
+                                file.writeBytes(artwork)
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    context.packageName + ".fileprovider",
+                                    file,
+                                )
+                                val clipboard = context.getSystemService(
+                                    Context.CLIPBOARD_SERVICE,
+                                ) as ClipboardManager
+                                clipboard.setPrimaryClip(
+                                    ClipData.newUri(
+                                        context.contentResolver,
+                                        "cover",
+                                        uri,
+                                    ),
+                                )
+                                true
+                            }.getOrDefault(false)
+                        }
+                        onMessage(if (ok) copiedMessage else failedMessage)
+                    }
+                }) {
+                    Text(stringResource(R.string.tag_copy_cover))
+                }
+            }
+        }
+        if (onSetGroupArtwork != null) {
+            // Custom album/artist thumbnail (audit 18): applies to every
+            // track of the album/artist and survives rescans.
+            Row {
+                TextButton(onClick = {
+                    groupForArtist = false
+                    groupLauncher.launch("image/*")
+                }) {
+                    Text(stringResource(R.string.tag_album_cover))
+                }
+                TextButton(onClick = {
+                    groupForArtist = true
+                    groupLauncher.launch("image/*")
+                }) {
+                    Text(stringResource(R.string.tag_artist_cover))
+                }
+            }
+            TextButton(onClick = {
+                onSetGroupArtwork(false, null)
+                onSetGroupArtwork(true, null)
+            }) {
+                Text(stringResource(R.string.tag_reset_group_covers))
             }
         }
     }
@@ -1279,6 +1831,10 @@ private fun writeArtworkCacheFile(
  * locale-aware names; unknown size/date (0) last in both directions and
  * name as the stable tiebreak. Pure so it is unit-testable.
  */
+/** Multi-select toggle: pure so the selection logic is unit-testable. */
+internal fun toggleSelected(selected: Set<String>, uri: String): Set<String> =
+    if (uri in selected) selected - uri else selected + uri
+
 internal fun sortSafEntries(
     entries: List<SafEntry>,
     sort: FileBrowserSort,

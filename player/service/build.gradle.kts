@@ -37,6 +37,8 @@ kotlin {
 dependencies {
     api(project(":player:api"))
     implementation(project(":core:database"))
+    // AIFF extractor registration (NavoraExtractorsFactory).
+    implementation(project(":core:media"))
     implementation(project(":core:domain"))
     implementation(project(":sources:network"))
     implementation(libs.media3.common)
@@ -52,6 +54,10 @@ dependencies {
     implementation("androidx.media:media:1.7.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.service)
+    // The service reads persisted settings itself on a cold start
+    // (widget/headset/Auto before any Activity); the DataStore
+    // delegate lives here and :app writes through the same instance.
+    implementation(libs.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

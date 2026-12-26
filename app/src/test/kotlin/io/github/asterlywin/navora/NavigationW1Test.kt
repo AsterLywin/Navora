@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
@@ -69,25 +70,35 @@ class NavigationFlowTest {
         compose.activityRule.scenario.recreate()
         compose.waitForIdle()
 
-        // Library is the root destination.
-        compose.onAllNodesWithText("Library")[0].assertIsDisplayed()
+        // AIMP-structure shell: library tabs are the root surface.
+        compose.onAllNodesWithText("Tracks")[0].assertIsDisplayed()
 
-        // Go to Settings, then system back must return to Library,
-        // not close the app.
-        compose.onAllNodesWithText("Settings").let { it[it.fetchSemanticsNodes().lastIndex] }.performClick()
+        // Every library tab is reachable from the top bar.
+        listOf("Folders", "Genres", "Albums", "Artists", "Tracks").forEach { label ->
+            compose.onAllNodesWithText(label)[0].performClick()
+            compose.waitForIdle()
+            compose.onAllNodesWithText(label)[0].assertIsDisplayed()
+        }
+
+        // Drawer -> Settings, then system back must return to the
+        // library, not close the app.
+        compose.onNodeWithContentDescription("Open menu").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Settings")
+            .let { it[it.fetchSemanticsNodes().lastIndex] }.performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Search settings").assertIsDisplayed()
         (compose.activity as ComponentActivity).onBackPressedDispatcher.onBackPressed()
         compose.waitForIdle()
-        compose.onAllNodesWithText("Library")[0].assertIsDisplayed()
+        compose.onAllNodesWithText("Tracks")[0].assertIsDisplayed()
         assertFalse(compose.activity.isFinishing)
 
-        // Every remaining destination is reachable from the nav bar/rail.
-        listOf("Playlists", "Files", "Sound", "Settings", "Library").forEach { label ->
-            compose.onAllNodesWithText(label)
-                .let { it[it.fetchSemanticsNodes().lastIndex] }.performClick()
-            compose.waitForIdle()
-            compose.onAllNodesWithText(label)[0].assertIsDisplayed()
-        }
+        // Drawer entries for the other destinations exist.
+        compose.onNodeWithContentDescription("Open menu").performClick()
+        compose.waitForIdle()
+        listOf("Home", "My music", "Sound effects", "Favorites", "Playback queue")
+            .forEach { label ->
+                compose.onAllNodesWithText(label)[0].assertExists()
+            }
     }
 }

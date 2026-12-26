@@ -48,6 +48,13 @@ fun WaveformSeekBar(
     abEndFraction: Float? = null,
     /** Real decoded peaks (0..1 buckets); null = seeded placeholder. */
     peaks: FloatArray? = null,
+    /**
+     * Zoom level (1 = whole track, see [WaveformZoom]); the visible
+     * window follows the playhead and touches map through it. Pinch on
+     * the bar reports through [onZoomChange]; buttons live in the host.
+     */
+    zoom: Float = WaveformZoom.MIN_ZOOM,
+    onZoomChange: (Float) -> Unit = {},
 ) {
     val played = MaterialTheme.colorScheme.primary
     val unplayed = MaterialTheme.colorScheme.outline
@@ -57,16 +64,36 @@ fun WaveformSeekBar(
     // seeking with the previous track's duration after a track change.
     val currentOnSeek by rememberUpdatedState(onSeekFraction)
     val currentOnScrub by rememberUpdatedState(onScrubFraction)
+    val currentZoom by rememberUpdatedState(zoom)
+    val currentOnZoom by rememberUpdatedState(onZoomChange)
     var size by remember { mutableStateOf(IntSize.Zero) }
     val barCount = (size.width / 5).coerceAtLeast(1)
-    val barAmps = remember(peaks, seed, barCount) {
+    // Zoom window follows the playhead (not the scrub preview, so the
+    // window cannot run away from the finger mid-drag).
+    val (windowStart, windowEnd) = WaveformZoom.window(fraction, zoom)
+    val barAmps = remember(peaks, seed, barCount, windowStart, windowEnd) {
         val real = peaks?.takeIf { it.isNotEmpty() }
         if (real != null) {
-            val down = WaveformPeaks.downsample(real, barCount)
+            val down = WaveformZoom.windowPeaks(real, windowStart, windowEnd, barCount)
             FloatArray(down.size) { (0.08f + 0.92f * down[it]).coerceIn(0.08f, 1f) }
         } else {
-            WaveformPeaks.seededPeaks(seed, barCount)
+            // Seeded shape at window resolution so zooming reveals bars
+            // instead of stretching the same ones.
+            val span = (windowEnd - windowStart).coerceAtLeast(0.01f)
+            val full = WaveformPeaks.seededPeaks(
+                seed,
+                (barCount / span).toInt().coerceIn(barCount, barCount * 16),
+            )
+            WaveformZoom.windowPeaks(full, windowStart, windowEnd, barCount)
         }
+    }
+    // pointerInput(Unit) captures this lambda once; read the window
+    // through updated state or zoomed touches map through the old window.
+    val currentWindow by rememberUpdatedState(windowStart to windowEnd)
+    fun xToFraction(x: Float): Float = if (size.width > 0) {
+        WaveformZoom.xToFraction(x / size.width, currentWindow.first, currentWindow.second)
+    } else {
+        0f
     }
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     val clamped = (dragFraction ?: fraction).coerceIn(0f, 1f)
@@ -84,7 +111,7 @@ fun WaveformSeekBar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     if (size.width > 0) {
-                        currentOnSeek((offset.x / size.width).coerceIn(0f, 1f))
+                        currentOnSeek(xToFraction(offset.x))
                     }
                 }
             }
@@ -92,7 +119,7 @@ fun WaveformSeekBar(
                 detectDragGestures(
                     onDragStart = { offset ->
                         if (size.width > 0) {
-                            val target = (offset.x / size.width).coerceIn(0f, 1f)
+                            val target = xToFraction(offset.x)
                             dragFraction = target
                             currentOnScrub(target)
                         }
@@ -105,9 +132,38 @@ fun WaveformSeekBar(
                 ) { change, _ ->
                     change.consume()
                     if (size.width > 0) {
-                        val target = (change.position.x / size.width).coerceIn(0f, 1f)
+                        val target = xToFraction(change.position.x)
                         dragFraction = target
                         currentOnScrub(target)
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                // Two-finger pinch zoom. Single-pointer events are left
+                // untouched for tap/drag above; only a changing
+                // two-pointer distance reports a zoom.
+                awaitPointerEventScope {
+                    var lastDistance = 0f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            val distance = (pressed[0].position - pressed[1].position)
+                                .getDistance()
+                            if (lastDistance > 0f && distance > 0f) {
+                                val factor = distance / lastDistance
+                                if (factor < 0.98f || factor > 1.02f) {
+                                    currentOnZoom(
+                                        WaveformZoom.pinch(currentZoom, factor),
+                                    )
+                                    lastDistance = distance
+                                }
+                            } else {
+                                lastDistance = distance
+                            }
+                        } else {
+                            lastDistance = 0f
+                        }
                     }
                 }
             },
@@ -115,9 +171,14 @@ fun WaveformSeekBar(
         val barWidth = 3f
         val gap = 2f
         val count = barCount
-        val liveX = clamped * size.width
-        val abStartX = abStartFraction?.let { it.coerceIn(0f, 1f) * size.width }
-        val abEndX = abEndFraction?.let { it.coerceIn(0f, 1f) * size.width }
+        val liveX = WaveformZoom.fractionToX(clamped, windowStart, windowEnd) *
+            size.width
+        val abStartX = abStartFraction?.let {
+            WaveformZoom.fractionToX(it, windowStart, windowEnd) * size.width
+        }
+        val abEndX = abEndFraction?.let {
+            WaveformZoom.fractionToX(it, windowStart, windowEnd) * size.width
+        }
         if (abStartX != null) {
             val end = abEndX ?: liveX
             drawRect(

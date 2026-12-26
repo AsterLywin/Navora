@@ -85,6 +85,7 @@
     <string name="playlist_search_hint">جستجو در لیست پخش</string>
     <string name="playlist_clear_search">پاک کردن جستجو</string>
     <string name="playlists_play_shuffled">پخش تصادفی</string>
+    <string name="playlist_shuffle_always">همیشه تصادفی پخش شود</string>
     <string name="playlists_add_to_queue">افزودن به صف</string>
     <string name="playlists_action_failed">بارگذاری این پلی‌لیست ممکن نشد.</string>
     <string name="manager_sort">مرتب‌سازی بر اساس…</string>
@@ -134,6 +135,8 @@
     <string name="sort_last_played">آخرین پخش</string>
     <string name="sort_size">حجم</string>
     <string name="sort_track_number">شماره ترک</string>
+    <string name="sort_date_modified">آخرین تاریخ تغییر</string>
+    <string name="sort_date_added_to_playlist">تاریخ اضافه شدن به لیست</string>
     <string name="sort_reverse">ترتیب معکوس</string>
     <string name="playlist_sort_templates">مرتب‌سازی پلی‌لیست…</string>
     <string name="playlist_sort_note">مرتب‌سازی خودِ پلی‌لیست را جابه‌جا می‌کند و ذخیره می‌شود.</string>
@@ -146,6 +149,8 @@
     <string name="template_artist_year_album_track">هنرمند / سال / آلبوم / شماره ترک</string>
     <string name="template_folder_displayed">پوشه / متن نمایشی</string>
     <string name="template_album_track">آلبوم / شماره ترک</string>
+    <string name="template_date_modified">آخرین تاریخ تغییر</string>
+    <string name="template_date_added_to_list">تاریخ اضافه شدن به لیست</string>
     <string name="template_shuffle">تصادفی</string>
     <string name="queue_sort">مرتب‌سازی صف…</string>
     <string name="queue_sort_count">%1$d آهنگ در صف</string>
@@ -167,4 +172,16 @@
     <string name="playlist_deleted">پلی‌لیست «%1$s» حذف شد</string>
     <string name="playlist_deleted_count">%1$d پلی‌لیست حذف شد</string>
     <string name="playlist_undo">واگردانی</string>
+  <string name="playlist_group_headers">هدر گروه‌ها</string>
+  <string name="playlist_group_none">بدون هدر</string>
+  <string name="playlist_group_album">بر اساس آلبوم</string>
+  <string name="playlist_group_artist">بر اساس هنرمند</string>
+  <string name="playlist_group_genre">بر اساس ژانر</string>
+  <string name="playlist_group_folder">بر اساس پوشه</string>
+  <string name="playlist_sort_inside_groups">سورت داخل گروه‌ها</string>
+  <string name="playlist_add_shortcut">افزودن میانبر لانچر</string>
+  <string name="playlist_shortcut_done">میانبر افزوده شد.</string>
+  <string name="playlist_shortcut_failed">لانچر میانبر پین‌شده را پشتیبانی نمی‌کند.</string>
+  <string name="playlist_aimpbpl_unsupported">فایل .aimpbpl ای‌آی‌ام‌پی قالب باینری اختصاصی است و وارد نمی‌شود. از AIMP خروجی M3U/XSPF بگیرید.</string>
+  <string name="playlist_group_unknown">نامشخص</string>
 </resources>

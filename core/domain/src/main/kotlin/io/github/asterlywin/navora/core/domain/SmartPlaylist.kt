@@ -184,11 +184,24 @@ object SmartPlaylistEngine {
  */
 object PlaybackStatsPolicy {
 
-    /** A play counts after 30s, or half the track when the track is short. */
-    fun countsAsPlay(listenedMs: Long, durationMs: Long, completed: Boolean): Boolean {
+    /** Default play-count threshold, seconds (the historic fixed value). */
+    const val DEFAULT_THRESHOLD_SECONDS = 30
+
+    /**
+     * A play counts after [thresholdSeconds] (user setting, audit 18), or
+     * half the track when the track is short. Both the service's play
+     * counting and the app's scrobble observer pass the user's setting.
+     */
+    fun countsAsPlay(
+        listenedMs: Long,
+        durationMs: Long,
+        completed: Boolean,
+        thresholdSeconds: Int = DEFAULT_THRESHOLD_SECONDS,
+    ): Boolean {
         if (completed) return listenedMs > 0
         if (listenedMs <= 0) return false
-        val threshold = if (durationMs > 0) minOf(30_000L, durationMs / 2) else 30_000L
+        val capMs = thresholdSeconds.coerceIn(1, 600) * 1_000L
+        val threshold = if (durationMs > 0) minOf(capMs, durationMs / 2) else capMs
         return listenedMs >= threshold.coerceAtLeast(1_000L)
     }
 

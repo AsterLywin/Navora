@@ -229,8 +229,11 @@ class W3FlowTest {
         compose.onNodeWithContentDescription("Repeat").performClick()
         assertEquals(RepeatMode.ALL, controller.state.value.repeat)
 
-        // Speed row cycles presets; A-B cycles A -> B -> clear.
+        // Speed value opens the tempo slider; setting it changes speed.
         compose.onNodeWithText("1.00×").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Playback speed")
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(1.25f) }
         compose.waitForIdle()
         assertEquals(1.25f, speed)
         compose.onNodeWithText("A-B").performClick()

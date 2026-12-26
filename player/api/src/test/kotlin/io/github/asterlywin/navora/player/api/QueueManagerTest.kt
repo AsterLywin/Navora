@@ -227,6 +227,29 @@ class QueueManagerTest {
     }
 
     @Test
+    fun `updateReplayGain fills untagged copies and keeps tag gain`() {
+        val q = QueueManager()
+        val tagged = track(2).copy(replayGainTrackDb = -3f)
+        q.setQueue(listOf(track(1), tagged, track(1)), startIndex = 0)
+        q.updateReplayGain(1, -7.5f, 0.9f)
+        assertEquals(-7.5f, q.current?.replayGainTrackDb)
+        assertEquals(0.9f, q.current?.replayGainTrackPeak)
+        assertEquals(
+            listOf(-7.5f, -3f, -7.5f),
+            q.queue.map { it.replayGainTrackDb },
+        )
+        assertEquals(
+            listOf(-7.5f, -3f, -7.5f),
+            q.originalQueue.map { it.replayGainTrackDb },
+        )
+        // A later analysis never overwrites a gain already present.
+        q.updateReplayGain(1, -1f, 0.5f)
+        q.updateReplayGain(2, -1f, 0.5f)
+        assertEquals(-7.5f, q.current?.replayGainTrackDb)
+        assertEquals(-3f, q.queue[1].replayGainTrackDb)
+    }
+
+    @Test
     fun `empty queue is safe`() {
         val q = QueueManager()
         assertNull(q.advanceOnEnded())

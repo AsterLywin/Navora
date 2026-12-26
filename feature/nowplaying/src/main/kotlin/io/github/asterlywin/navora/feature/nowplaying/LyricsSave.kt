@@ -86,6 +86,7 @@ internal fun audioFormatLabel(format: AudioTagFormat): String = when (format) {
     AudioTagFormat.OGG_OPUS -> "OGG Opus"
     AudioTagFormat.MP4 -> "MP4/M4A"
     AudioTagFormat.WAV -> "WAV"
+    AudioTagFormat.AIFF -> "AIFF"
     AudioTagFormat.UNKNOWN -> "?"
 }
 

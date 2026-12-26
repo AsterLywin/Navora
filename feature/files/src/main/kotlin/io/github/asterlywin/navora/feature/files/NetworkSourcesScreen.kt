@@ -1,5 +1,10 @@
 package io.github.asterlywin.navora.feature.files
 
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -63,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.ProxyConfig
+import io.github.asterlywin.navora.core.model.ScanRules
+import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.network.NetworkClient
@@ -73,10 +81,23 @@ import io.github.asterlywin.navora.sources.network.NetworkKind
 import io.github.asterlywin.navora.sources.network.NetworkSourceConfig
 import io.github.asterlywin.navora.sources.network.NetworkSourceStore
 import io.github.asterlywin.navora.sources.network.RadioStation
+import io.github.asterlywin.navora.core.media.AudioTagCodec
+import io.github.asterlywin.navora.sources.network.HlsStream
 import io.github.asterlywin.navora.sources.network.fetchRadioPlaylist
+import io.github.asterlywin.navora.sources.network.probeHls
 import io.github.asterlywin.navora.sources.network.networkClient
 import io.github.asterlywin.navora.sources.network.toTrack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 /** fa/en text for a network failure kind, captured for async callbacks. */
 @Composable
@@ -110,6 +131,7 @@ fun RadioContent(
     val invalidUrlText = stringResource(R.string.radio_invalid_url)
     val importDoneText = stringResource(R.string.radio_import_done, 0)
     val importEmptyText = stringResource(R.string.radio_import_empty)
+    val hlsDetectedText = stringResource(R.string.radio_hls_detected)
     var addOpen by rememberSaveable { mutableStateOf(false) }
     var importOpen by rememberSaveable { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
@@ -221,10 +243,31 @@ fun RadioContent(
                     if (!RadioStation.isStreamUrl(url)) {
                         showMessage(invalidUrlText)
                     } else {
-                        store.upsertStation(
-                            RadioStation(NetworkSourceStore.newId(), name, url),
+                        val station = RadioStation(
+                            NetworkSourceStore.newId(), name, url,
                         )
+                        store.upsertStation(station)
                         addOpen = false
+                        // Extensionless stream: probe once for HLS
+                        // (audit 20) and tag the station if it is one.
+                        if (HlsStream.needsSniff(url)) {
+                            scope.launch {
+                                val (proxyConfig, proxyPassword) =
+                                    proxyProvider()
+                                if (probeHls(
+                                        url, timeoutMs, userAgent,
+                                        proxyConfig, proxyPassword,
+                                    )
+                                ) {
+                                    store.upsertStation(
+                                        station.copy(
+                                            mimeType = HlsStream.MIME_TYPE,
+                                        ),
+                                    )
+                                    showMessage(hlsDetectedText)
+                                }
+                            }
+                        }
                     }
                 }) { Text(stringResource(R.string.network_save)) }
             },
@@ -261,7 +304,30 @@ fun RadioContent(
                             url, timeoutMs, userAgent, proxyConfig, proxyPassword,
                         )
                             .onSuccess { imported ->
-                                val added = store.importStations(imported)
+                                // Probe extensionless entries for HLS,
+                                // bounded to the first 32 (audit 20).
+                                val withMime = coroutineScope {
+                                    imported.mapIndexed { index, (name, url) ->
+                                        async {
+                                            val mime = if (
+                                                index < 32 &&
+                                                HlsStream.needsSniff(url) &&
+                                                probeHls(
+                                                    url, timeoutMs,
+                                                    userAgent, proxyConfig,
+                                                    proxyPassword,
+                                                )
+                                            ) {
+                                                HlsStream.MIME_TYPE
+                                            } else {
+                                                null
+                                            }
+                                            Triple(name, url, mime)
+                                        }
+                                    }.awaitAll()
+                                }
+                                val added = store
+                                    .importStationsWithMime(withMime)
                                 showMessage(
                                     if (added > 0) {
                                         importDoneText.format(added)
@@ -300,6 +366,8 @@ fun NetworkContent(
     timeoutMs: Int,
     showMessage: (String) -> Unit,
     showHiddenFolders: Boolean = true,
+    /** W5 skip-short for scan-into-library; durations are unknown here. */
+    skipShortTracksSeconds: Int = 0,
     userAgent: String = "Navora",
     proxyProvider: () -> Pair<ProxyConfig, String?> = { ProxyConfig() to null },
     clientFactory: (NetworkSourceConfig, String?) -> NetworkClient =
@@ -474,22 +542,55 @@ fun NetworkContent(
                     IconButton(onClick = {
                         scanning = true
                         scope.launch {
-                            clientFor(config).walkAudio(level?.path ?: "")
-                                .onSuccess { found ->
-                                    found.forEach { entry ->
+                            val client = clientFor(config)
+                            val walk = client.walkAudio(level?.path ?: "")
+                            walk.onFailure { error ->
+                                showMessage(
+                                    errorTexts[errorKindOf(error)]
+                                        ?: errorTexts.getValue(
+                                            NetworkErrorKind.UNKNOWN,
+                                        ),
+                                )
+                            }
+                            walk.onSuccess { found ->
+                                scope.launch {
+                                    // Network track tags (audit 20):
+                                    // fetch each file head (bounded)
+                                    // and parse real tags instead of
+                                    // filename-only rows.
+                                    val enriched = enrichNetworkTracks(
+                                        client, config, found,
+                                    )
+                                    // Same hidden/skip-short rules as the
+                                    // local scans. Network durations are
+                                    // unknown, so skip-short keeps them
+                                    // (only known-short tracks are dropped).
+                                    val kept = enriched
+                                        .filter { track ->
+                                            showHiddenFolders ||
+                                                !ScanRules.isHiddenPath(
+                                                    track.folderPath + "/" +
+                                                        track.fileName,
+                                                )
+                                        }
+                                        .filter { track ->
+                                            ScanRules.keepScanned(
+                                                track,
+                                                showHiddenFolders = true,
+                                                skipShortTracksSeconds =
+                                                    skipShortTracksSeconds,
+                                            )
+                                        }
+                                    kept.forEach { track ->
                                         runCatching {
-                                            repository.upsertExternal(entry.toTrack(config))
+                                            repository.upsertExternal(track)
                                         }
                                     }
-                                    showMessage(scanDoneText.format(found.size))
+                                    showMessage(scanDoneText.format(kept.size))
+                                    scanning = false
                                 }
-                                .onFailure { error ->
-                                    showMessage(
-                                        errorTexts[errorKindOf(error)]
-                                            ?: errorTexts.getValue(NetworkErrorKind.UNKNOWN),
-                                    )
-                                }
-                            scanning = false
+                            }
+                            if (walk.isFailure) scanning = false
                         }
                     }) {
                         Icon(
@@ -606,6 +707,16 @@ fun NetworkContent(
                         }
                 }
             },
+            onListShares = { config, password, onResult ->
+                scope.launch {
+                    val effectivePassword = password
+                        ?: store.passwordFor(config.id)
+                    onResult(
+                        clientFactory(config, effectivePassword)
+                            .listShares(),
+                    )
+                }
+            },
             showMessage = showMessage,
         )
     }
@@ -618,6 +729,9 @@ private fun SourceFormDialog(
     onDismiss: () -> Unit,
     onSave: (NetworkSourceConfig, String?) -> Unit,
     onTest: (NetworkSourceConfig, String?) -> Unit,
+    onListShares: (
+        NetworkSourceConfig, String?, (Result<List<String>>) -> Unit,
+    ) -> Unit = { _, _, _ -> },
     showMessage: (String) -> Unit,
 ) {
     var kindName by rememberSaveable(initial?.id) {
@@ -768,6 +882,21 @@ private fun SourceFormDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    SmbDiscoveryRow(
+                        onHostPicked = { host = it },
+                        onListShares = {
+                            val config = buildConfig()
+                            if (config == null) {
+                                showMessage(invalidText)
+                                null
+                            } else {
+                                config to password.takeIf { it.isNotEmpty() }
+                            }
+                        },
+                        listShares = onListShares,
+                        onSharePicked = { basePath = it },
+                        showMessage = showMessage,
+                    )
                 }
                 if (kind != NetworkKind.SMB) {
                     Row(
@@ -827,4 +956,202 @@ private fun SourceFormDialog(
             }
         },
     )
+}
+
+/**
+ * Network track tags (audit 20): fetches the head of each file
+ * (384 KB cap, first 500 files, 4 at a time) and parses real tags.
+ * Failures and files past the bound keep filename-only tracks. MP4
+ * files with the moov atom at the end may not parse from the head.
+ */
+private suspend fun enrichNetworkTracks(
+    client: NetworkClient,
+    config: NetworkSourceConfig,
+    entries: List<NetworkEntry>,
+): List<Track> = coroutineScope {
+    val semaphore = Semaphore(4)
+    entries.mapIndexed { index, entry ->
+        async {
+            val base = entry.toTrack(config)
+            if (index >= 500) return@async base
+            semaphore.withPermit {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val opened = client.openStream(entry.path, 0)
+                        val head = opened.stream.use { stream ->
+                            val buffer = ByteArray(384 * 1024)
+                            var read = 0
+                            while (read < buffer.size) {
+                                val n = stream.read(
+                                    buffer, read, buffer.size - read,
+                                )
+                                if (n < 0) break
+                                read += n
+                            }
+                            buffer.copyOf(read)
+                        }
+                        val tags = AudioTagCodec.read(head, entry.name)
+                        base.copy(
+                            title = tags.title.ifBlank { base.title },
+                            artist = tags.artist,
+                            album = tags.album,
+                            albumArtist = tags.albumArtist
+                                .ifBlank { tags.artist },
+                            genre = tags.genre.ifBlank { null },
+                            year = tags.year,
+                            trackNumber = tags.trackNumber,
+                            discNumber = tags.discNumber,
+                            durationMs = if (tags.durationMs > 0) {
+                                tags.durationMs
+                            } else {
+                                base.durationMs
+                            },
+                        )
+                    }.getOrDefault(base)
+                }
+            }
+        }
+    }.awaitAll()
+}
+
+/** SMB server discovery (mDNS _smb._tcp) + share listing (audit 20). */
+@Composable
+private fun SmbDiscoveryRow(
+    onHostPicked: (String) -> Unit,
+    onListShares: () -> Pair<NetworkSourceConfig, String?>?,
+    listShares: (
+        NetworkSourceConfig, String?, (Result<List<String>>) -> Unit,
+    ) -> Unit,
+    onSharePicked: (String) -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var hosts by remember { mutableStateOf<List<String>>(emptyList()) }
+    var shares by remember { mutableStateOf<List<String>>(emptyList()) }
+    val noHostsText = stringResource(R.string.network_discover_none)
+    val noSharesText = stringResource(R.string.network_shares_none)
+    val sharesFailedText = stringResource(R.string.network_shares_failed)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(
+            enabled = !busy,
+            onClick = {
+                busy = true
+                scope.launch {
+                    hosts = discoverSmbHosts(context)
+                    if (hosts.isEmpty()) showMessage(noHostsText)
+                    busy = false
+                }
+            },
+        ) { Text(stringResource(R.string.network_discover_hosts)) }
+        TextButton(
+            enabled = !busy,
+            onClick = {
+                val request = onListShares() ?: return@TextButton
+                busy = true
+                listShares(request.first, request.second) { result ->
+                    busy = false
+                    result.onSuccess { found ->
+                        shares = found
+                        if (found.isEmpty()) showMessage(noSharesText)
+                    }.onFailure { showMessage(sharesFailedText) }
+                }
+            },
+        ) { Text(stringResource(R.string.network_list_shares)) }
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp))
+    }
+    hosts.forEach { found ->
+        TextButton(onClick = { onHostPicked(found) }) { Text(found) }
+    }
+    shares.forEach { share ->
+        TextButton(onClick = { onSharePicked(share) }) { Text(share) }
+    }
+}
+
+/**
+ * mDNS discovery of SMB servers (_smb._tcp), 4-second bound. Returns
+ * host addresses/names; empty when nothing answers (common on filtered
+ * networks) — manual host entry stays available.
+ */
+private suspend fun discoverSmbHosts(context: Context): List<String> {
+    val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+        ?: return emptyList()
+    val wifi = context.applicationContext
+        .getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val lock = wifi?.createMulticastLock("navora-smb-discovery")
+        ?.apply { setReferenceCounted(false) }
+    val found = linkedSetOf<String>()
+    try {
+        runCatching { lock?.acquire() }
+        withTimeoutOrNull(4_000) {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                val listener = object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(serviceType: String) = Unit
+                    override fun onServiceFound(info: NsdServiceInfo) {
+                        resolveSmbHost(nsd, info) { host ->
+                            if (host != null) synchronized(found) {
+                                found.add(host)
+                            }
+                        }
+                    }
+                    override fun onServiceLost(info: NsdServiceInfo) = Unit
+                    override fun onDiscoveryStopped(serviceType: String) {
+                        if (continuation.isActive) continuation.resume(Unit)
+                    }
+                    override fun onStartDiscoveryFailed(
+                        serviceType: String, errorCode: Int,
+                    ) {
+                        if (continuation.isActive) continuation.resume(Unit)
+                    }
+                    override fun onStopDiscoveryFailed(
+                        serviceType: String, errorCode: Int,
+                    ) = Unit
+                }
+                continuation.invokeOnCancellation {
+                    runCatching { nsd.stopServiceDiscovery(listener) }
+                }
+                runCatching {
+                    nsd.discoverServices(
+                        "_smb._tcp", NsdManager.PROTOCOL_DNS_SD, listener,
+                    )
+                }.onFailure {
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
+                // Stop after the window so the timeout returns hosts.
+                Thread {
+                    Thread.sleep(3_500)
+                    runCatching { nsd.stopServiceDiscovery(listener) }
+                }.start()
+            }
+        }
+    } finally {
+        runCatching { if (lock?.isHeld == true) lock.release() }
+    }
+    return synchronized(found) { found.toList() }
+}
+
+private fun resolveSmbHost(
+    nsd: NsdManager,
+    info: NsdServiceInfo,
+    onResolved: (String?) -> Unit,
+) {
+    val callback = object : NsdManager.ResolveListener {
+        override fun onResolveFailed(
+            serviceInfo: NsdServiceInfo, errorCode: Int,
+        ) = onResolved(null)
+
+        override fun onServiceResolved(resolved: NsdServiceInfo) {
+            val address = if (Build.VERSION.SDK_INT >= 34) {
+                resolved.hostAddresses.firstOrNull()
+            } else {
+                @Suppress("DEPRECATION") resolved.host
+            }
+            onResolved(
+                address?.hostAddress ?: resolved.serviceName,
+            )
+        }
+    }
+    runCatching { nsd.resolveService(info, callback) }
+        .onFailure { onResolved(null) }
 }

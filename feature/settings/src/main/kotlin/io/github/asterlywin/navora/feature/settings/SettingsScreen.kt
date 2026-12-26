@@ -1,7 +1,6 @@
 package io.github.asterlywin.navora.feature.settings
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.domain.UpdateRelease
 import io.github.asterlywin.navora.core.dspmath.EqQuality
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.model.FolderExclusions
 import io.github.asterlywin.navora.core.model.LibraryLayout
 import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.ProxyType
@@ -74,9 +74,13 @@ import io.github.asterlywin.navora.core.settingsschema.ButtonAction
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.GestureSlot
+import io.github.asterlywin.navora.core.settingsschema.LayoutForce
+import io.github.asterlywin.navora.core.settingsschema.NotificationButton
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.settingsschema.ReadyTheme
 import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
+import io.github.asterlywin.navora.core.settingsschema.StartAction
+import io.github.asterlywin.navora.core.settingsschema.effectiveStartAction
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.CrackDivider
@@ -369,9 +373,38 @@ fun SettingsScreen(
         children = children,
     )
 
+    fun readyThemeLabel(theme: ReadyTheme): Int = when (theme) {
+        ReadyTheme.SHADOW_MASK -> R.string.ready_theme_shadow
+        ReadyTheme.MIDNIGHT -> R.string.ready_theme_midnight
+        ReadyTheme.CRIMSON -> R.string.ready_theme_crimson
+        ReadyTheme.GRAPHITE -> R.string.ready_theme_graphite
+        ReadyTheme.PORCELAIN -> R.string.ready_theme_porcelain
+    }
+
     // -- The tree: 12 AIMP sections + About. --------------------------------
-    val roots: List<SettingsPage> = listOf(
-        page(
+    // Perf (audit item 21): pages are builders, not values. Building all
+    // 13 sections (109 leaves, each resolving strings and capturing
+    // settings) on every recomposition made every slider tick rebuild
+    // the whole tree. Now only what is on screen is built: nothing at
+    // the root (metadata below paints it), the drilled section on a
+    // page, and everything only while searching / picking a choice.
+    val rootSections: List<Triple<String, Int, Int>> = listOf(
+        Triple("interface", R.string.settings_section_interface, R.string.settings_section_interface_desc),
+        Triple("sound", R.string.settings_section_sound, R.string.settings_section_sound_desc),
+        Triple("playback", R.string.settings_section_playback, R.string.settings_section_playback_desc),
+        Triple("adding_files", R.string.settings_section_adding_files, R.string.settings_section_adding_files_desc),
+        Triple("playlists", R.string.settings_section_playlists, R.string.settings_section_playlists_desc),
+        Triple("library", R.string.settings_section_library, R.string.settings_section_library_desc),
+        Triple("bookmarks", R.string.settings_section_bookmarks, R.string.settings_section_bookmarks_desc),
+        Triple("album_arts", R.string.settings_section_album_arts, R.string.settings_section_album_arts_desc),
+        Triple("control", R.string.settings_section_controls, R.string.settings_section_controls_desc),
+        Triple("integration", R.string.settings_section_integration, R.string.settings_section_integration_desc),
+        Triple("network", R.string.settings_section_network, R.string.settings_section_network_desc),
+        Triple("backup", R.string.settings_section_backup, R.string.settings_section_backup_desc),
+        Triple("about", R.string.settings_section_about, R.string.settings_section_about_desc),
+    )
+    val rootBuilders: List<Pair<String, @Composable () -> SettingsPage>> = listOf(
+        "interface" to { page(
             id = "interface",
             titleRes = R.string.settings_section_interface,
             descRes = R.string.settings_section_interface_desc,
@@ -437,6 +470,50 @@ fun SettingsScreen(
                         value = settings.textScalePercent.toFloat(),
                         range = 85f..130f, steps = 8,
                     ) { set(settings.copy(textScalePercent = it.toInt())) },
+                    slider(
+                        "ui_scale", R.string.settings_ui_scale,
+                        R.string.settings_ui_scale_desc,
+                        valueText = stringResource(
+                            R.string.settings_value_percent, settings.uiScalePercent,
+                        ),
+                        value = settings.uiScalePercent.toFloat(),
+                        range = 85f..130f, steps = 8,
+                    ) { set(settings.copy(uiScalePercent = it.toInt())) },
+                    choice(
+                        "layout_force", R.string.settings_layout_force,
+                        LayoutForce.entries, settings.layoutForce,
+                        labelRes = {
+                            when (it) {
+                                LayoutForce.AUTO -> R.string.settings_layout_auto
+                                LayoutForce.PHONE -> R.string.settings_layout_phone
+                                LayoutForce.TABLET -> R.string.settings_layout_tablet
+                            }
+                        },
+                    ) { set(settings.copy(layoutForce = it)) },
+                    sw(
+                        "adaptive_cover_tint", R.string.settings_adaptive_cover_tint,
+                        R.string.settings_adaptive_cover_tint_desc,
+                        settings.adaptiveCoverTint,
+                    ) { set(settings.copy(adaptiveCoverTint = it)) },
+                    sw(
+                        "separate_day_night", R.string.settings_separate_day_night,
+                        R.string.settings_separate_day_night_desc,
+                        settings.separateDayNightThemes,
+                    ) { set(settings.copy(separateDayNightThemes = it)) },
+                    choice(
+                        "day_theme", R.string.settings_day_theme,
+                        ReadyTheme.entries, settings.dayReadyTheme,
+                        labelRes = { readyThemeLabel(it) },
+                    ) { set(settings.copy(dayReadyTheme = it)) },
+                    choice(
+                        "night_theme", R.string.settings_night_theme,
+                        ReadyTheme.entries, settings.nightReadyTheme,
+                        labelRes = { readyThemeLabel(it) },
+                    ) { set(settings.copy(nightReadyTheme = it)) },
+                    custom(
+                        "day_night_file_themes", R.string.settings_day_file_theme,
+                        R.string.settings_separate_day_night_desc,
+                    ),
                 ),
                 grp(
                     R.string.settings_group_night,
@@ -488,8 +565,8 @@ fun SettingsScreen(
                     ),
                 ),
             ),
-        ),
-        page(
+        ) },
+        "sound" to { page(
             id = "sound",
             titleRes = R.string.settings_section_sound,
             descRes = R.string.settings_section_sound_desc,
@@ -676,6 +753,54 @@ fun SettingsScreen(
                                 value = settings.crossfadeMs.toFloat(),
                                 range = 0f..12_000f, steps = 23,
                             ) { set(settings.copy(crossfadeMs = it.toLong())) },
+                            sw(
+                                "manual_crossfade",
+                                R.string.settings_manual_crossfade,
+                                R.string.settings_manual_crossfade_desc,
+                                settings.manualCrossfadeEnabled,
+                            ) {
+                                set(settings.copy(manualCrossfadeEnabled = it))
+                            },
+                            slider(
+                                "manual_crossfade_ms",
+                                R.string.settings_manual_crossfade_length,
+                                null,
+                                valueText = if (settings.manualCrossfadeMs <= 0L) {
+                                    stringResource(R.string.settings_off)
+                                } else {
+                                    stringResource(
+                                        R.string.settings_value_seconds_decimal,
+                                        settings.manualCrossfadeMs / 1000f,
+                                    )
+                                },
+                                value = settings.manualCrossfadeMs.toFloat(),
+                                range = 0f..12_000f, steps = 23,
+                            ) {
+                                set(settings.copy(manualCrossfadeMs = it.toLong()))
+                            },
+                            slider(
+                                "pause_between_tracks",
+                                R.string.settings_pause_between_tracks,
+                                R.string.settings_pause_between_tracks_desc,
+                                valueText = if (
+                                    settings.pauseBetweenTracksMs <= 0
+                                ) {
+                                    stringResource(R.string.settings_off)
+                                } else {
+                                    stringResource(
+                                        R.string.settings_value_seconds_decimal,
+                                        settings.pauseBetweenTracksMs / 1000f,
+                                    )
+                                },
+                                value = settings.pauseBetweenTracksMs.toFloat(),
+                                range = 0f..30_000f, steps = 59,
+                            ) {
+                                set(
+                                    settings.copy(
+                                        pauseBetweenTracksMs = it.toInt(),
+                                    ),
+                                )
+                            },
                             slider(
                                 "speed", R.string.settings_speed, null,
                                 valueText = stringResource(
@@ -697,18 +822,42 @@ fun SettingsScreen(
                     ),
                 ),
             ),
-        ),
-        page(
+        ) },
+        "playback" to { page(
             id = "playback",
             titleRes = R.string.settings_section_playback,
             descRes = R.string.settings_section_playback_desc,
             groups = listOf(
                 grp(
                     R.string.settings_group_startup,
-                    sw(
-                        "resume_on_start", R.string.settings_resume,
-                        R.string.settings_resume_hint, settings.resumeOnStart,
-                    ) { set(settings.copy(resumeOnStart = it)) },
+                    choice(
+                        "start_action", R.string.settings_start_action,
+                        StartAction.entries,
+                        effectiveStartAction(
+                            settings.resumeOnStart, settings.startAction,
+                        ),
+                        labelRes = {
+                            when (it) {
+                                StartAction.RESUME ->
+                                    R.string.settings_start_resume
+                                StartAction.PAUSE ->
+                                    R.string.settings_start_pause
+                                StartAction.PLAY ->
+                                    R.string.settings_start_play
+                                StartAction.SHUFFLE ->
+                                    R.string.settings_start_shuffle
+                            }
+                        },
+                    ) {
+                        // Write both fields so the legacy toggle and
+                        // the picker can never disagree (batch A).
+                        set(
+                            settings.copy(
+                                startAction = it,
+                                resumeOnStart = it == StartAction.RESUME,
+                            ),
+                        )
+                    },
                     slider(
                         "sleep_timer", R.string.settings_sleep_timer,
                         R.string.settings_sleep_timer_desc,
@@ -743,6 +892,24 @@ fun SettingsScreen(
                         value = settings.seekStepSeconds.toFloat(),
                         range = 5f..60f, steps = 10,
                     ) { set(settings.copy(seekStepSeconds = it.toInt())) },
+                    slider(
+                        "previous_restart_threshold",
+                        R.string.settings_previous_restart,
+                        R.string.settings_previous_restart_desc,
+                        valueText = stringResource(
+                            R.string.settings_value_seconds,
+                            settings.previousRestartThresholdSeconds,
+                        ),
+                        value = settings.previousRestartThresholdSeconds
+                            .toFloat(),
+                        range = 0f..30f, steps = 29,
+                    ) {
+                        set(
+                            settings.copy(
+                                previousRestartThresholdSeconds = it.toInt(),
+                            ),
+                        )
+                    },
                 ),
                 grp(
                     R.string.settings_group_volume,
@@ -782,8 +949,8 @@ fun SettingsScreen(
                     ) { set(settings.copy(wordByWordLyrics = it)) },
                 ),
             ),
-        ),
-        page(
+        ) },
+        "adding_files" to { page(
             id = "adding_files",
             titleRes = R.string.settings_section_adding_files,
             descRes = R.string.settings_section_adding_files_desc,
@@ -809,8 +976,8 @@ fun SettingsScreen(
                     ) { set(settings.copy(showFoldersInAuto = it)) },
                 ),
             ),
-        ),
-        page(
+        ) },
+        "playlists" to { page(
             id = "playlists",
             titleRes = R.string.settings_section_playlists,
             descRes = R.string.settings_section_playlists_desc,
@@ -847,8 +1014,8 @@ fun SettingsScreen(
                     ) { set(settings.copy(askPlaylistName = it)) },
                 ),
             ),
-        ),
-        page(
+        ) },
+        "library" to { page(
             id = "library",
             titleRes = R.string.settings_section_library,
             descRes = R.string.settings_section_library_desc,
@@ -915,7 +1082,9 @@ fun SettingsScreen(
                     R.string.settings_section_appearance,
                     choice(
                         "library_sort", R.string.library_default_sort,
-                        TrackSort.entries, settings.librarySort,
+                        TrackSort.entries.filter {
+                            it != TrackSort.DATE_ADDED_TO_PLAYLIST
+                        }, settings.librarySort,
                         labelRes = {
                             when (it) {
                                 TrackSort.TITLE -> R.string.sort_title
@@ -933,6 +1102,9 @@ fun SettingsScreen(
                                 TrackSort.LAST_PLAYED -> R.string.sort_last_played
                                 TrackSort.SIZE -> R.string.sort_size
                                 TrackSort.TRACK_NUMBER -> R.string.sort_track_number
+                                TrackSort.DATE_MODIFIED -> R.string.sort_date_modified
+                                TrackSort.DATE_ADDED_TO_PLAYLIST ->
+                                    R.string.sort_date_added_to_playlist
                             }
                         },
                     ) { set(settings.copy(librarySort = it)) },
@@ -965,8 +1137,8 @@ fun SettingsScreen(
                     ) { set(settings.copy(showLibraryInAuto = it)) },
                 ),
             ),
-        ),
-        page(
+        ) },
+        "bookmarks" to { page(
             id = "bookmarks",
             titleRes = R.string.settings_section_bookmarks,
             descRes = R.string.settings_section_bookmarks_desc,
@@ -994,8 +1166,8 @@ fun SettingsScreen(
                     ) { set(settings.copy(autoBookmarkThresholdSeconds = it.toInt())) },
                 ),
             ),
-        ),
-        page(
+        ) },
+        "album_arts" to { page(
             id = "album_arts",
             titleRes = R.string.settings_section_album_arts,
             descRes = R.string.settings_section_album_arts_desc,
@@ -1012,8 +1184,8 @@ fun SettingsScreen(
                     ),
                 ),
             ),
-        ),
-        page(
+        ) },
+        "control" to { page(
             id = "control",
             titleRes = R.string.settings_section_controls,
             descRes = R.string.settings_section_controls_desc,
@@ -1281,8 +1453,8 @@ fun SettingsScreen(
                     ),
                 ),
             ),
-        ),
-        page(
+        ) },
+        "integration" to { page(
             id = "integration",
             titleRes = R.string.settings_section_integration,
             descRes = R.string.settings_section_integration_desc,
@@ -1310,6 +1482,74 @@ fun SettingsScreen(
                 ),
                 grp(
                     R.string.settings_group_system,
+                    sw(
+                        "notif_favorite", R.string.settings_notif_favorite,
+                        R.string.settings_notification_buttons_desc,
+                        NotificationButton.FAVORITE in settings.notificationButtons,
+                    ) { on ->
+                        set(
+                            settings.copy(
+                                notificationButtons = if (on) {
+                                    settings.notificationButtons +
+                                        NotificationButton.FAVORITE
+                                } else {
+                                    settings.notificationButtons -
+                                        NotificationButton.FAVORITE
+                                },
+                            ),
+                        )
+                    },
+                    sw(
+                        "notif_stop", R.string.settings_notif_stop,
+                        R.string.settings_notification_buttons_desc,
+                        NotificationButton.STOP in settings.notificationButtons,
+                    ) { on ->
+                        set(
+                            settings.copy(
+                                notificationButtons = if (on) {
+                                    settings.notificationButtons +
+                                        NotificationButton.STOP
+                                } else {
+                                    settings.notificationButtons -
+                                        NotificationButton.STOP
+                                },
+                            ),
+                        )
+                    },
+                    sw(
+                        "notif_shuffle", R.string.settings_notif_shuffle,
+                        R.string.settings_notification_buttons_desc,
+                        NotificationButton.SHUFFLE in settings.notificationButtons,
+                    ) { on ->
+                        set(
+                            settings.copy(
+                                notificationButtons = if (on) {
+                                    settings.notificationButtons +
+                                        NotificationButton.SHUFFLE
+                                } else {
+                                    settings.notificationButtons -
+                                        NotificationButton.SHUFFLE
+                                },
+                            ),
+                        )
+                    },
+                    sw(
+                        "notif_repeat", R.string.settings_notif_repeat,
+                        R.string.settings_notification_buttons_desc,
+                        NotificationButton.REPEAT in settings.notificationButtons,
+                    ) { on ->
+                        set(
+                            settings.copy(
+                                notificationButtons = if (on) {
+                                    settings.notificationButtons +
+                                        NotificationButton.REPEAT
+                                } else {
+                                    settings.notificationButtons -
+                                        NotificationButton.REPEAT
+                                },
+                            ),
+                        )
+                    },
                     action(
                         "notification_settings", R.string.settings_notification_settings,
                         R.string.settings_notification_settings_desc,
@@ -1325,8 +1565,8 @@ fun SettingsScreen(
                     ),
                 ),
             ),
-        ),
-        page(
+        ) },
+        "network" to { page(
             id = "network",
             titleRes = R.string.settings_section_network,
             descRes = R.string.settings_section_network_desc,
@@ -1384,8 +1624,8 @@ fun SettingsScreen(
                     ) { set(settings.copy(networkTimeoutSeconds = it.toInt())) },
                 ),
             ),
-        ),
-        page(
+        ) },
+        "backup" to { page(
             id = "backup",
             titleRes = R.string.settings_section_backup,
             descRes = R.string.settings_section_backup_desc,
@@ -1419,8 +1659,8 @@ fun SettingsScreen(
                     custom("update", R.string.update_check, R.string.settings_update_desc),
                 ),
             ),
-        ),
-        page(
+        ) },
+        "about" to { page(
             id = "about",
             titleRes = R.string.settings_section_about,
             descRes = R.string.settings_section_about_desc,
@@ -1437,8 +1677,17 @@ fun SettingsScreen(
                     ),
                 ),
             ),
-        ),
+        ) },
     )
+
+    val roots: List<SettingsPage> = when {
+        searchQuery.isNotBlank() || choiceLeafId != null ->
+            rootBuilders.map { it.second() }
+        path.isNotEmpty() -> rootBuilders
+            .filter { it.first == path.first() }
+            .map { it.second() }
+        else -> emptyList()
+    }
 
     // -- Flatten pages + build the search registry from the same tree. ------
     // roots is rebuilt every recomposition (leaves capture live settings),
@@ -1575,9 +1824,26 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // Local drag value: the thumb follows the finger from
+                // row-local state, so a tick does not wait on the
+                // settings round-trip to repaint this row.
+                var dragValue by remember(leaf.id) {
+                    mutableStateOf(leaf.value)
+                }
+                if (dragValue != leaf.value &&
+                    kotlin.math.abs(dragValue - leaf.value) > 0.0001f
+                ) {
+                    // External change (reset/import) while not dragging:
+                    // the stepped commit echoes back equal, so only a
+                    // real outside change lands here.
+                    dragValue = leaf.value
+                }
                 Slider(
-                    value = leaf.value,
-                    onValueChange = leaf.onChange,
+                    value = dragValue,
+                    onValueChange = { value ->
+                        dragValue = value
+                        leaf.onChange(value)
+                    },
                     valueRange = leaf.range,
                     steps = leaf.steps,
                 )
@@ -1640,6 +1906,76 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    "day_night_file_themes" -> Column {
+                        // Per-slot file theme: None + installed themes as
+                        // chips. A slot file theme wins over that slot's
+                        // ready theme; the night schedule picks the slot.
+                        listOf(
+                            R.string.settings_day_file_theme to
+                                settings.dayFileThemeId,
+                            R.string.settings_night_file_theme to
+                                settings.nightFileThemeId,
+                        ).forEach { (labelRes, selectedId) ->
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val options: List<Pair<String?, String>> =
+                                    listOf(
+                                        null to stringResource(
+                                            R.string.settings_file_theme_none,
+                                        ),
+                                    ) + installedThemes.map { it.id to it.name }
+                                options.forEach { (id, name) ->
+                                    val selected = selectedId == id
+                                    Text(
+                                        text = name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier
+                                            .border(
+                                                width = if (selected) 2.dp else 1.dp,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outline
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                            )
+                                            .clickable {
+                                                set(
+                                                    if (labelRes ==
+                                                        R.string.settings_day_file_theme
+                                                    ) {
+                                                        settings.copy(
+                                                            dayFileThemeId = id,
+                                                        )
+                                                    } else {
+                                                        settings.copy(
+                                                            nightFileThemeId = id,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                            .padding(
+                                                horizontal = 10.dp,
+                                                vertical = 6.dp,
+                                            ),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.size(12.dp))
+                        }
+                    }
                     "folders" -> Column {
                         if (folders.isEmpty()) {
                             Text(
@@ -1682,7 +2018,7 @@ fun SettingsScreen(
                                 Text(
                                     text = folder.ifBlank {
                                         stringResource(R.string.settings_folder_root)
-                                    },
+                                    }.let { FolderExclusions.displayName(it) },
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
@@ -1782,8 +2118,10 @@ fun SettingsScreen(
     val currentPage = path.lastOrNull()?.let { pagesById[it] }
     // Root scroll survives drilling in and back (remember(path) reset it
     // on every navigation); page scroll resets per page as before.
-    val rootScrollState = rememberScrollState()
-    val pageScrollState = remember(path) { ScrollState(0) }
+    val rootListState = rememberLazyListState()
+    val pageListState = remember(path) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
     val searchListState = rememberLazyListState()
     Column(
         modifier
@@ -1854,11 +2192,22 @@ fun SettingsScreen(
         Spacer(Modifier.size(8.dp))
         Box(Modifier.weight(1f)) {
             when {
-                currentPage != null -> Column(
-                    Modifier.fillMaxSize().verticalScroll(pageScrollState),
+                currentPage != null -> LazyColumn(
+                    state = pageListState,
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    currentPage.groups.forEach { GroupCard(it) }
-                    Spacer(Modifier.size(24.dp))
+                    // Lazy groups: off-screen sections (and their slider
+                    // rows) do not compose on every settings tick.
+                    items(
+                        currentPage.groups,
+                        key = { group ->
+                            (group.titleRes?.toString() ?: "group") + ":" +
+                                group.leaves.joinToString(",") { it.id }
+                        },
+                    ) { group -> GroupCard(group) }
+                    item(key = "page-bottom-spacer") {
+                        Spacer(Modifier.size(24.dp))
+                    }
                 }
                 searchQuery.isNotBlank() -> {
                     // Search filters every leaf in the tree by title, summary
@@ -1931,10 +2280,13 @@ fun SettingsScreen(
                         }
                     }
                 }
-                else -> Column(
-                    Modifier.fillMaxSize().verticalScroll(rootScrollState),
+                else -> LazyColumn(
+                    state = rootListState,
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    roots.forEach { section ->
+                    // Root paints from section metadata only; no page
+                    // tree is built until a section is opened.
+                    items(rootSections, key = { it.first }) { section ->
                         Spacer(Modifier.size(8.dp))
                         Row(
                             Modifier
@@ -1946,14 +2298,16 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(6.dp),
                                 )
                                 .clickable {
-                                    path = listOf(section.id)
+                                    path = listOf(section.first)
                                     highlightLeafId = null
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RowTexts(
-                                section.titleText, section.descText, Modifier.weight(1f),
+                                stringResource(section.second),
+                                stringResource(section.third),
+                                Modifier.weight(1f),
                             )
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1962,7 +2316,9 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.size(24.dp))
+                    item(key = "root-bottom-spacer") {
+                        Spacer(Modifier.size(24.dp))
+                    }
                 }
             }
         }

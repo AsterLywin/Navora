@@ -35,7 +35,7 @@ object TrackSorting {
     private enum class Field {
         TITLE, ARTIST, ALBUM_ARTIST, ALBUM, GENRE, FOLDER, FILE_NAME, DISPLAYED,
         YEAR, DURATION, DATE_ADDED, RATING, PLAY_COUNT, LAST_PLAYED, SIZE,
-        DISC_TRACK,
+        DISC_TRACK, DATE_MODIFIED, DATE_ADDED_TO_LIST,
     }
 
     /** Precomputed sort keys: one pass per track, never per comparison. */
@@ -73,6 +73,8 @@ object TrackSorting {
             Field.PLAY_COUNT -> track.playCount.coerceAtLeast(0).toLong()
             Field.LAST_PLAYED -> track.lastPlayedAtMs.coerceAtLeast(0L)
             Field.SIZE -> track.sizeBytes.coerceAtLeast(0L)
+            Field.DATE_MODIFIED -> track.dateModifiedMs.coerceAtLeast(0L)
+            Field.DATE_ADDED_TO_LIST -> track.playlistAddedAtMs.coerceAtLeast(0L)
             else -> 0L
         }
 
@@ -99,6 +101,8 @@ object TrackSorting {
         TrackSort.LAST_PLAYED -> listOf(Field.LAST_PLAYED)
         TrackSort.SIZE -> listOf(Field.SIZE)
         TrackSort.TRACK_NUMBER -> listOf(Field.DISC_TRACK, Field.ALBUM)
+        TrackSort.DATE_MODIFIED -> listOf(Field.DATE_MODIFIED)
+        TrackSort.DATE_ADDED_TO_PLAYLIST -> listOf(Field.DATE_ADDED_TO_LIST)
     }
 
     private fun chain(template: SortTemplate): List<Field> = when (template) {
@@ -118,6 +122,8 @@ object TrackSorting {
         SortTemplate.DURATION -> listOf(Field.DURATION)
         SortTemplate.ALBUM -> listOf(Field.ALBUM)
         SortTemplate.ALBUM_TRACK -> listOf(Field.ALBUM, Field.DISC_TRACK)
+        SortTemplate.DATE_MODIFIED -> listOf(Field.DATE_MODIFIED)
+        SortTemplate.DATE_ADDED_TO_LIST -> listOf(Field.DATE_ADDED_TO_LIST)
     }
 
     private fun compareField(
@@ -231,13 +237,17 @@ object TrackSorting {
     }
 
     /**
-     * Best-effort file name from the track URI. SAF document URIs decode to
-     * a path whose last segment is the real name; file/http URIs likewise.
-     * A bare numeric MediaStore id is NOT a name — the scanner does not
-     * store DISPLAY_NAME — so those tracks report "" (missing, sorts last)
-     * instead of pretending the row id is a file name.
+     * The stored real file name ([Track.fileName], Room v6) when the scan
+     * knew it; otherwise best-effort from the track URI. SAF document URIs
+     * decode to a path whose last segment is the real name; file/http URIs
+     * likewise. A bare numeric MediaStore id is NOT a name, so pre-v6
+     * MediaStore rows report "" (missing, sorts last) instead of
+     * pretending the row id is a file name — until the next rescan fills
+     * DISPLAY_NAME in.
      */
     fun fileNameOf(track: Track): String {
+        val stored = track.fileName.trim()
+        if (stored.isNotEmpty()) return stored
         val raw = track.uri.substringBefore('?').substringBefore('#')
         val decoded = percentDecode(raw)
         val last = decoded.trimEnd('/').substringAfterLast('/')

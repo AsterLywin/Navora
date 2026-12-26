@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.test.core.app.ApplicationProvider
+import io.github.asterlywin.navora.core.settingsschema.NotificationButton
 import io.github.asterlywin.navora.player.api.ControlCommand
 import io.github.asterlywin.navora.player.api.RepeatMode
 import java.io.ByteArrayOutputStream
@@ -100,6 +101,86 @@ class MediaNotificationTest {
         val favorite = navoraMediaButtons(defaultBaseButtons(), true, "Remove", "Stop")
         assertEquals(CommandButton.ICON_HEART_FILLED, favorite[0].icon)
         assertEquals("Remove", favorite[0].displayName.toString())
+    }
+
+    @Test
+    fun `media buttons honour the selected set and state icons`() {
+        val all = navoraMediaButtons(
+            base = defaultBaseButtons(),
+            favorite = true,
+            favoriteLabel = "Remove",
+            stopLabel = "Stop",
+            buttons = NotificationButton.entries.toSet(),
+            shuffleOn = true,
+            repeat = RepeatMode.ONE,
+            shuffleLabel = "Shuffle",
+            repeatLabel = "Repeat",
+        )
+        // Favorite + shuffle before transport, stop + repeat after.
+        assertEquals(7, all.size)
+        assertEquals(
+            PlaybackService.COMMAND_PREFIX +
+                ControlCommand.TOGGLE_FAVORITE.name,
+            all[0].sessionCommand?.customAction,
+        )
+        assertEquals(
+            PlaybackService.COMMAND_PREFIX +
+                ControlCommand.TOGGLE_SHUFFLE.name,
+            all[1].sessionCommand?.customAction,
+        )
+        assertEquals(CommandButton.ICON_SHUFFLE_ON, all[1].icon)
+        assertEquals("Shuffle", all[1].displayName.toString())
+        assertEquals(Player.COMMAND_SEEK_TO_PREVIOUS, all[2].playerCommand)
+        assertEquals(
+            PlaybackService.COMMAND_PREFIX + ControlCommand.STOP.name,
+            all[5].sessionCommand?.customAction,
+        )
+        assertEquals(
+            PlaybackService.COMMAND_PREFIX +
+                ControlCommand.CYCLE_REPEAT.name,
+            all[6].sessionCommand?.customAction,
+        )
+        assertEquals(CommandButton.ICON_REPEAT_ONE, all[6].icon)
+        // Empty set = bare transport; off states use the off icons.
+        assertEquals(
+            3,
+            navoraMediaButtons(
+                defaultBaseButtons(), false, "Add", "Stop",
+                buttons = emptySet(),
+            ).size,
+        )
+        val off = navoraMediaButtons(
+            defaultBaseButtons(), false, "Add", "Stop",
+            buttons = setOf(
+                NotificationButton.SHUFFLE, NotificationButton.REPEAT,
+            ),
+            shuffleLabel = "Shuffle",
+            repeatLabel = "Repeat",
+        )
+        assertEquals(CommandButton.ICON_SHUFFLE_OFF, off[0].icon)
+        assertEquals(CommandButton.ICON_REPEAT_OFF, off[4].icon)
+    }
+
+    @Test
+    fun `own notification carries the mirrored accent color`() {
+        context.getSharedPreferences("navora_widget", Context.MODE_PRIVATE)
+            .edit().putInt("theme_accent_argb", 0xFF336699.toInt()).apply()
+        val notification = buildOwnMediaNotification(
+            context = context,
+            channelId = "navora_playback_command",
+            title = "Song",
+            text = "Artist",
+            largeIcon = null,
+            isPlaying = true,
+            sessionToken = null,
+            contentIntent = null,
+            deleteIntent = pendingIntent(301),
+            previousIntent = pendingIntent(302),
+            toggleIntent = pendingIntent(303),
+            nextIntent = pendingIntent(304),
+        )
+        assertEquals(0xFF336699.toInt(), notification.color)
+        assertEquals(0xFF336699.toInt(), mirroredAccentArgb(context))
     }
 
     @Test

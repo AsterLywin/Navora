@@ -1,6 +1,9 @@
 package io.github.asterlywin.navora.desktop
 
+import io.github.asterlywin.navora.core.dspmath.CrossfadeRules
+import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
@@ -22,9 +25,26 @@ import java.util.TimerTask
  * and repeat come from the shared [QueueManager]; only decoding is desktop.
  */
 class DesktopPlayer(
-    private val engine: AudioEngine = JavaSoundEngine(),
+    engine: AudioEngine = JavaSoundEngine(),
     private val strings: DesktopStrings = DesktopStrings(persian = true),
+    private val engineFactory: () -> AudioEngine = { JavaSoundEngine() },
 ) : PlaybackController {
+
+    /** Primary engine; swapped with the fading engine during crossfade. */
+    private var engine: AudioEngine = engine
+    private var fadingEngine: AudioEngine? = null
+    private var crossfadeArmedForIndex: Int = -1
+
+    @Volatile
+    var dspSettings: DspSettings = DspSettings()
+        private set
+
+    /** Session headers per stream URL (WebDAV Basic auth; never persisted). */
+    @Volatile
+    var streamHeaders: (String) -> Map<String, String> = { emptyMap() }
+
+    private var streamTitle: String? = null
+    private var volumePercent: Int = 80
 
     private val queueManager = QueueManager()
     private val _state = MutableStateFlow(PlaybackState())
@@ -34,27 +54,128 @@ class DesktopPlayer(
     private var sleepState: SleepTimerState? = null
 
     init {
+        wireEngine(engine)
+    }
+
+    private fun wireEngine(target: AudioEngine) {
         // Engine callbacks arrive on the decode worker thread; serialize
         // them with the UI-thread entry points (all @Synchronized) so
-        // queue/state mutations cannot interleave mid-operation.
-        engine.onEnded = { synchronized(this) { onTrackEnded() } }
-        engine.onError = { key, detail ->
+        // queue/state mutations cannot interleave mid-operation. Only the
+        // primary engine may advance the queue; a fading-out engine's end
+        // is expected and ignored.
+        target.onEnded = {
             synchronized(this) {
-                publish(error = strings.format(key, detail), playing = false)
+                if (target === fadingEngine) {
+                    fadingEngine = null
+                } else if (target === engine) {
+                    onTrackEnded()
+                }
             }
         }
-        engine.onPosition = { position, duration ->
+        target.onError = { key, detail ->
             synchronized(this) {
-                _state.value = _state.value.copy(
-                    positionMs = position,
-                    durationMs = if (duration > 0) duration else _state.value.durationMs,
-                )
+                if (target === engine) {
+                    publish(error = strings.format(key, detail), playing = false)
+                }
+            }
+        }
+        target.onPosition = { position, duration ->
+            synchronized(this) {
+                if (target === engine) {
+                    _state.value = _state.value.copy(
+                        positionMs = position,
+                        durationMs = if (duration > 0) duration
+                        else _state.value.durationMs,
+                    )
+                    maybeStartCrossfade(position, duration)
+                }
+            }
+        }
+        target.onStreamTitle = { title ->
+            synchronized(this) {
+                if (target === engine) {
+                    streamTitle = title
+                    _state.value = _state.value.copy(streamTitle = title)
+                }
             }
         }
     }
 
     @Synchronized
+    fun applyDsp(settings: DspSettings) {
+        dspSettings = settings.sanitized()
+        engine.applyDsp(dspSettings)
+        fadingEngine?.applyDsp(dspSettings)
+        queueManager.current?.let { track ->
+            engine.setTrackReplayGain(
+                track.replayGainTrackDb, track.replayGainAlbumDb,
+                track.replayGainTrackPeak, track.replayGainAlbumPeak,
+            )
+        }
+    }
+
+    private fun stopFading() {
+        fadingEngine?.stop()
+        fadingEngine = null
+        crossfadeArmedForIndex = -1
+    }
+
+    /**
+     * Crossfade (shared CrossfadeRules): when the remaining time fits the
+     * configured fade, the next track starts on a second engine with an
+     * equal-power fade-in while this one fades out. Gapless album joins,
+     * short tracks, repeat-one, sleep-stop and streams never crossfade.
+     */
+    private fun maybeStartCrossfade(positionMs: Long, durationMs: Long) {
+        val fadeMs = dspSettings.crossfadeMs
+        if (fadeMs <= 0 || durationMs <= 0 || fadingEngine != null) return
+        if (queueManager.repeat == RepeatMode.ONE || queueManager.suspended) return
+        if (sleepState?.stopAtCurrentTrackEnd == true) return
+        val current = queueManager.current ?: return
+        if (current.source == TrackSource.RADIO || Streams.isStreamUrl(current.uri)) return
+        if (crossfadeArmedForIndex == queueManager.currentIndex) return
+        val remaining = durationMs - positionMs
+        if (remaining <= 0 || remaining > fadeMs + 300) return
+        val queue = queueManager.queue
+        val nextIndex = when {
+            queueManager.currentIndex < queue.lastIndex -> queueManager.currentIndex + 1
+            queueManager.repeat == RepeatMode.ALL && queue.isNotEmpty() -> 0
+            else -> return
+        }
+        val next = queue[nextIndex]
+        if (next.source == TrackSource.RADIO || Streams.isStreamUrl(next.uri)) return
+        val allowed = CrossfadeRules.fadeDurationMs(
+            requestedMs = fadeMs,
+            currentDurationMs = durationMs,
+            nextDurationMs = next.durationMs,
+            sameAlbumGapless = CrossfadeRules.isGaplessContinuation(
+                current.album, current.artistDisplay, current.trackNumber,
+                next.album, next.artistDisplay, next.trackNumber,
+            ),
+            userSkipped = false,
+        )
+        if (allowed <= 0) return
+        val fade = minOf(allowed, remaining).coerceAtLeast(1L)
+        crossfadeArmedForIndex = queueManager.currentIndex
+        val old = engine
+        val incoming = engineFactory()
+        wireEngine(incoming)
+        incoming.applyDsp(dspSettings)
+        incoming.setVolume(volumePercent)
+        engine = incoming
+        fadingEngine = old
+        old.setFade(1f, 0f, fade)
+        val advanced = queueManager.advanceOnEnded() ?: run {
+            engine = old; fadingEngine = null; return
+        }
+        incoming.setFade(0f, 1f, fade)
+        streamTitle = null
+        start(advanced, 0L)
+    }
+
+    @Synchronized
     override fun playQueue(tracks: List<Track>, startIndex: Int, startPositionMs: Long) {
+        stopFading()
         queueManager.setQueue(tracks, startIndex)
         queueManager.current?.let { start(it, startPositionMs) } ?: publish(playing = false)
     }
@@ -91,6 +212,7 @@ class DesktopPlayer(
 
     @Synchronized
     override fun clearQueue() {
+        stopFading()
         queueManager.clear()
         engine.stop()
         publish(playing = false)
@@ -100,12 +222,14 @@ class DesktopPlayer(
     override fun play() {
         if (queueManager.current == null) return
         engine.play()
+        fadingEngine?.play()
         publish(playing = true)
     }
 
     @Synchronized
     override fun pause() {
         engine.pause()
+        fadingEngine?.pause()
         publish(playing = false)
     }
 
@@ -114,6 +238,7 @@ class DesktopPlayer(
 
     @Synchronized
     override fun next() {
+        stopFading()
         // Suspended queue / sleep-stop: next must not consume the queue.
         if (queueManager.suspended || sleepState?.stopAtCurrentTrackEnd == true) {
             publish()
@@ -131,6 +256,7 @@ class DesktopPlayer(
 
     @Synchronized
     override fun previous() {
+        stopFading()
         if (engine.positionMs > 3000) {
             seekTo(0L)
             return
@@ -146,6 +272,7 @@ class DesktopPlayer(
 
     @Synchronized
     override fun seekToIndex(index: Int) {
+        stopFading()
         queueManager.seekToIndex(index)?.let { start(it, 0L) }
     }
 
@@ -205,6 +332,7 @@ class DesktopPlayer(
 
     @Synchronized
     override fun stop() {
+        stopFading()
         engine.stop()
         publish(playing = false, positionMs = 0L)
     }
@@ -228,7 +356,11 @@ class DesktopPlayer(
     override fun stopAndClear() = clearQueue()
 
     @Synchronized
-    fun setVolume(percent: Int) = engine.setVolume(percent)
+    fun setVolume(percent: Int) {
+        volumePercent = percent.coerceIn(0, 100)
+        engine.setVolume(volumePercent)
+        fadingEngine?.setVolume(volumePercent)
+    }
 
     private fun onTrackEnded() {
         // Sleep-stop and suspension win over repeat/advance (W7).
@@ -256,8 +388,24 @@ class DesktopPlayer(
     }
 
     private fun start(track: Track, positionMs: Long) {
+        streamTitle = null
         publish(playing = true, positionMs = positionMs, error = null)
-        engine.load(File(track.uri), positionMs)
+        engine.applyDsp(dspSettings)
+        engine.setTrackReplayGain(
+            track.replayGainTrackDb, track.replayGainAlbumDb,
+            track.replayGainTrackPeak, track.replayGainAlbumPeak,
+        )
+        if (Streams.isStreamUrl(track.uri)) {
+            engine.loadStream(
+                url = track.uri,
+                extHint = track.mimeType?.takeIf { it.isNotBlank() }
+                    ?: Formats.extensionOfName(track.uri).ifBlank { "mp3" },
+                headers = streamHeaders(track.uri),
+                icy = track.source == TrackSource.RADIO,
+            )
+        } else {
+            engine.load(File(track.uri), positionMs)
+        }
         // A refused format reports through onError and flips isPlaying off.
         if (_state.value.errorMessage == null) {
             _state.value = _state.value.copy(
@@ -286,6 +434,7 @@ class DesktopPlayer(
             sleepTimer = sleepState,
             queueSuspended = queueManager.suspended,
             errorMessage = error,
+            streamTitle = streamTitle,
         )
     }
 }

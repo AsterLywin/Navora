@@ -38,6 +38,9 @@ class SortFilterTest {
         playCount: Int = 0,
         lastPlayed: Long = 0,
         artwork: String? = null,
+        fileName: String = "",
+        dateModifiedMs: Long = 0,
+        playlistAddedAtMs: Long = 0,
     ) = Track(
         id = id, title = title, artist = artist, album = album,
         albumArtist = albumArtist, genre = genre, year = year,
@@ -46,6 +49,8 @@ class SortFilterTest {
         folderPath = folder, dateAddedSec = dateAdded, sizeBytes = size,
         mimeType = mime, isFavorite = favorite, rating = rating,
         playCount = playCount, lastPlayedAtMs = lastPlayed,
+        fileName = fileName, dateModifiedMs = dateModifiedMs,
+        playlistAddedAtMs = playlistAddedAtMs,
     )
 
     private fun ids(tracks: List<Track>) = tracks.map { it.id }
@@ -476,6 +481,74 @@ class SortFilterTest {
             listOf("A", "B", "C"),
             GroupSorting.albums(albums, TrackSort.PLAY_COUNT, ascending = false)
                 .map { it.title },
+        )
+    }
+
+    @Test
+    fun `date modified sort uses real mtime, unknown last both ways`() {
+        val tracks = listOf(
+            track(1, dateModifiedMs = 3000),
+            track(2, dateModifiedMs = 0),
+            track(3, dateModifiedMs = 1000),
+        )
+        assertEquals(
+            listOf(3L, 1L, 2L),
+            ids(TrackSorting.sort(tracks, TrackSort.DATE_MODIFIED, true)),
+        )
+        assertEquals(
+            listOf(1L, 3L, 2L),
+            ids(TrackSorting.sort(tracks, TrackSort.DATE_MODIFIED, false)),
+        )
+        assertEquals(
+            listOf(3L, 1L, 2L),
+            ids(TrackSorting.sortByTemplate(tracks, SortTemplate.DATE_MODIFIED)),
+        )
+    }
+
+    @Test
+    fun `date added to list sort uses membership timestamp`() {
+        val tracks = listOf(
+            track(1, playlistAddedAtMs = 2000),
+            track(2, playlistAddedAtMs = 0),
+            track(3, playlistAddedAtMs = 5000),
+        )
+        assertEquals(
+            listOf(1L, 3L, 2L),
+            ids(
+                TrackSorting.sort(
+                    tracks,
+                    TrackSort.DATE_ADDED_TO_PLAYLIST,
+                    true,
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(1L, 3L, 2L),
+            ids(
+                TrackSorting.sortByTemplate(
+                    tracks,
+                    SortTemplate.DATE_ADDED_TO_LIST,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `file name sort uses stored display name for mediastore tracks`() {
+        // MediaStore URIs end in a numeric id; the stored DISPLAY_NAME is
+        // the real file name and must win.
+        val tracks = listOf(
+            track(9, fileName = "zebra.mp3"),
+            track(10, fileName = "apple.mp3"),
+            track(11, fileName = ""),
+        )
+        assertEquals(
+            listOf(10L, 9L, 11L),
+            ids(TrackSorting.sort(tracks, TrackSort.FILE_NAME, true)),
+        )
+        assertEquals(
+            "apple.mp3",
+            TrackSorting.fileNameOf(tracks[1]),
         )
     }
 }

@@ -58,7 +58,40 @@ object AutoBrowse {
         val showLibrary: Boolean = true,
         val showFavorites: Boolean = true,
         val showFolders: Boolean = false,
-    )
+    ) {
+        /** Any category visible at all; all-off hides everything. */
+        val anyVisible: Boolean get() = showLibrary || showFavorites || showFolders
+
+        /**
+         * Whether [track] may surface through search/item/playback
+         * expansion (audit item 6). A track is reachable when any
+         * visible category contains it: the library contains all,
+         * favorites only favorites, folders every track that lives
+         * in a folder. With all three off nothing is reachable, so
+         * a cached/stale id cannot bypass the switches.
+         */
+        fun canSee(track: Track): Boolean =
+            showLibrary ||
+                (showFavorites && track.isFavorite) ||
+                (showFolders && track.folderPath.isNotBlank())
+    }
+
+    /**
+     * Playback resumption (the car's "resume" entry) is part of the
+     * Auto surface: with every category hidden it must not hand back
+     * a queue either. Any visible category keeps resumption working —
+     * it is the user's own last queue, not library browsing.
+     */
+    fun canResume(visibility: Visibility): Boolean = visibility.anyVisible
+
+    /** True for ids this tree minted (vs an explicit external item). */
+    fun isBrowseId(mediaId: String): Boolean =
+        mediaId == ROOT_ID || mediaId == SONGS_ID || mediaId == ALBUMS_ID ||
+            mediaId == ARTISTS_ID || mediaId == PLAYLISTS_ID ||
+            mediaId == FAVORITES_ID || mediaId == FOLDERS_ID ||
+            mediaId.startsWith("track:") || mediaId.startsWith("album:") ||
+            mediaId.startsWith("artist:") || mediaId.startsWith("playlist:") ||
+            mediaId.startsWith("folder:")
 
     fun root(titles: Titles): AutoNode = AutoNode(
         mediaId = ROOT_ID,
@@ -223,7 +256,10 @@ object AutoBrowse {
     ): AutoNode? {
         if (mediaId == ROOT_ID) return root(titles)
         trackIdOf(mediaId)?.let { id ->
-            return tracks.firstOrNull { it.id == id }?.let { trackNode(it) }
+            val track = tracks.firstOrNull { it.id == id } ?: return null
+            // A stale track id must not resolve past the switches.
+            if (!visibility.canSee(track)) return null
+            return trackNode(track)
         }
         // Category and container ids resolve through their parent listing —
         // only the one parent that can contain this id (building all five
@@ -239,11 +275,21 @@ object AutoBrowse {
             .firstOrNull { it.mediaId == mediaId }
     }
 
-    /** Voice/text search: every word must appear in title/artist/album. */
-    fun search(query: String, tracks: List<Track>): List<AutoNode> {
+    /**
+     * Voice/text search: every word must appear in title/artist/album.
+     * The pool is only what the visibility switches expose (audit
+     * item 6): all-off searches nothing, favorites-only searches
+     * favorites, and so on — voice must not bypass the tree.
+     */
+    fun search(
+        query: String,
+        tracks: List<Track>,
+        visibility: Visibility = Visibility(),
+    ): List<AutoNode> {
         val words = normalize(query).split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty()) return emptyList()
+        if (words.isEmpty() || !visibility.anyVisible) return emptyList()
         return sorted(tracks.filter { track ->
+            if (!visibility.canSee(track)) return@filter false
             // Field-wise match: no per-track haystack string is built.
             val fields = listOf(
                 normalize(track.title),
@@ -270,8 +316,15 @@ object AutoBrowse {
     ): Pair<List<Track>, Int>? {
         trackIdOf(mediaId)?.let { id ->
             val track = tracks.firstOrNull { it.id == id } ?: return null
+            // Playing a stale/hidden track id is gated exactly like
+            // browsing it (audit item 6); the album context it would
+            // expand into is filtered to visible tracks as well.
+            if (!visibility.canSee(track)) return null
             val albumTracks = LibraryGrouping.sortTracks(
-                tracks.filter { it.album == track.album && it.albumArtist == track.albumArtist },
+                tracks.filter {
+                    it.album == track.album && it.albumArtist == track.albumArtist &&
+                        visibility.canSee(it)
+                },
                 TrackSort.ALBUM,
             )
             val queue = albumTracks.ifEmpty { listOf(track) }

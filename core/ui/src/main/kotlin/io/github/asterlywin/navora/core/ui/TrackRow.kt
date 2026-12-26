@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -44,13 +45,21 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
+import io.github.asterlywin.navora.core.media.ArtworkReloadSignal
 import io.github.asterlywin.navora.core.model.Track
 
-/** W5 flush cover cache: clear Coil's memory + disk caches (call off main). */
+/**
+ * W5 flush cover cache: clear Coil's memory + disk caches (call off
+ * main) and request embedded-cover re-extraction on the next scan.
+ * The row artwork cache files themselves are left in place — stored
+ * artworkUris keep resolving until the rescan rewrites them — only the
+ * reload signal is raised (ArtworkReloadSignal).
+ */
 fun clearArtworkCache(context: Context) {
     val loader = SingletonImageLoader.get(context)
     loader.memoryCache?.clear()
     loader.diskCache?.clear()
+    ArtworkReloadSignal.requestReload()
 }
 
 /** Which emblem stands in for missing cover art. */
@@ -159,8 +168,13 @@ fun TrackRow(
                 .height(53.3.dp)
                 .background(
                     when {
-                        selected == true -> MaterialTheme.colorScheme.secondaryContainer
-                        isCurrent -> MaterialTheme.colorScheme.surfaceVariant
+                        // Full-bleed identity tint for the playing track
+                        // (AIMP highlight, Navora red instead of orange);
+                        // text stays onSurface so it remains readable.
+                        // Current wins over selected: the checkbox already
+                        // carries the selection state.
+                        isCurrent -> NavoraIdentity.LiveRed.copy(alpha = 0.22f)
+                        selected == true -> NavoraIdentity.LiveRed.copy(alpha = 0.10f)
                         else -> MaterialTheme.colorScheme.background
                     },
                 )
@@ -177,6 +191,39 @@ fun TrackRow(
                 )
                 Spacer(Modifier.width(6.dp))
             }
+            if (selected != null) {
+                // AIMP multi-select: a leading sharp square per row
+                // (Navora identity: silver outline, red fill + check
+                // when selected), before the cover — not a badge on it.
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .background(
+                            if (selected) NavoraIdentity.LiveRed else Color.Transparent,
+                            RoundedCornerShape(2.dp),
+                        )
+                        .border(
+                            2.dp,
+                            if (selected) {
+                                NavoraIdentity.LiveRed
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            RoundedCornerShape(2.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = NavoraIdentity.TextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+            }
             if (queueNumber != null) {
                 Text(
                     text = queueNumber.toString(),
@@ -191,44 +238,12 @@ fun TrackRow(
                     modifier = Modifier.width(28.dp),
                 )
             }
-            Box {
-                Artwork(
-                    artworkUri = track.artworkUri,
-                    contentDescription = null,
-                    modifier = Modifier.size(42.7.dp),
-                    requestSizePx = 128,
-                )
-                if (selected != null) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(18.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                            )
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline,
-                                RoundedCornerShape(4.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-                }
-            }
+            Artwork(
+                artworkUri = track.artworkUri,
+                contentDescription = null,
+                modifier = Modifier.size(42.7.dp),
+                requestSizePx = 128,
+            )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -237,17 +252,13 @@ fun TrackRow(
                         fontSize = 15.sp,
                         lineHeight = 18.sp,
                     ),
-                    color = if (isCurrent) {
-                        NavoraIdentity.LiveRed
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val subtitle = listOf(track.artistDisplay, track.album)
                     .filter { it.isNotBlank() }
-                    .joinToString(" \u2022 ")
+                    .joinToString(" - ")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (subtitle.isNotEmpty()) {
                         Text(
@@ -333,7 +344,7 @@ fun TrackRow(
         Box(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 65.dp)
+                .padding(start = if (selected != null) 101.dp else 65.dp)
                 .height(0.7.dp)
                 .background(MaterialTheme.colorScheme.outlineVariant),
         )

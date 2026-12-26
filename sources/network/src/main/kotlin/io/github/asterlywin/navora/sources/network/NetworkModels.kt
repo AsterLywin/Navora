@@ -49,10 +49,18 @@ data class RadioStation(
     val id: String,
     val name: String,
     val url: String,
+    /**
+     * Sniffed stream MIME type (audit 20): set when an extensionless
+     * endpoint probed as an HLS playlist, so playback routes to the HLS
+     * source without guessing from the URL. Only the HLS type is kept.
+     */
+    val mimeType: String? = null,
 ) {
     fun sanitized(): RadioStation = copy(
         name = name.trim().take(120).ifBlank { url.trim() },
         url = url.trim().take(2048),
+        mimeType = mimeType?.takeIf { HlsStream.isHlsMimeType(it) }
+            ?.let { HlsStream.MIME_TYPE },
     )
 
     val isValid: Boolean get() = id.isNotBlank() && isStreamUrl(url)
@@ -67,8 +75,13 @@ data class RadioStation(
         source = TrackSource.RADIO,
         sourceRoot = id,
         // HLS stations carry their MIME type so the player routes them
-        // to the HLS source even if the URL is later rewritten.
-        mimeType = if (HlsStream.isHls(url)) HlsStream.MIME_TYPE else null,
+        // to the HLS source even if the URL is later rewritten; a
+        // sniffed type covers extensionless endpoints (audit 20).
+        mimeType = if (HlsStream.isHls(url, mimeType)) {
+            HlsStream.MIME_TYPE
+        } else {
+            null
+        },
     )
 
     companion object {
@@ -186,6 +199,8 @@ fun NetworkEntry.toTrack(source: NetworkSourceConfig): Track {
         folderPath = path.substringBeforeLast('/', ""),
         sizeBytes = sizeBytes,
         dateAddedSec = if (modifiedMs > 0) modifiedMs / 1000 else 0L,
+        fileName = name,
+        dateModifiedMs = modifiedMs.coerceAtLeast(0L),
         source = TrackSource.NETWORK,
         sourceRoot = source.id,
         mimeType = if (HlsStream.isHls(path)) HlsStream.MIME_TYPE else null,
@@ -229,15 +244,20 @@ object NetworkStoreCodec {
 
     fun encodeStations(stations: List<RadioStation>): String =
         stations.take(MAX_STATIONS).joinToString("\n") { s ->
-            listOf(s.id, s.name, s.url).joinToString("\t") { encodeField(it) }
+            listOf(s.id, s.name, s.url, s.mimeType.orEmpty())
+                .joinToString("\t") { encodeField(it) }
         }
 
     fun decodeStations(raw: String?): List<RadioStation> {
         if (raw.isNullOrBlank()) return emptyList()
         return raw.lineSequence().take(MAX_STATIONS * 4).mapNotNull { line ->
             val parts = line.split("\t").map { decodeField(it) ?: return@mapNotNull null }
-            if (parts.size != 3) return@mapNotNull null
-            RadioStation(parts[0], parts[1], parts[2]).sanitized().takeIf { it.isValid }
+            // 3 fields = pre-sniff store; 4th carries the HLS mime type.
+            if (parts.size !in 3..4) return@mapNotNull null
+            RadioStation(
+                parts[0], parts[1], parts[2],
+                parts.getOrNull(3)?.takeIf { it.isNotEmpty() },
+            ).sanitized().takeIf { it.isValid }
         }.toList().distinctBy { it.id }.take(MAX_STATIONS)
     }
 

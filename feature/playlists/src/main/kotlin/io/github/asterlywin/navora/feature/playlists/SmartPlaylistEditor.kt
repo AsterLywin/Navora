@@ -194,7 +194,9 @@ fun SmartPlaylistEditor(
                     )
                     ChoiceMenu(
                         label = stringResource(sortLabelRes(sort)),
-                        options = TrackSort.entries.map { it to sortLabelRes(it) },
+                        options = TrackSort.entries
+                            .filter { it != TrackSort.DATE_ADDED_TO_PLAYLIST }
+                            .map { it to sortLabelRes(it) },
                         onPick = { sort = it },
                     )
                     TextButton(onClick = { ascending = !ascending }) {
@@ -405,4 +407,6 @@ private fun sortLabelRes(sort: TrackSort): Int = when (sort) {
     TrackSort.LAST_PLAYED -> R.string.sort_last_played
     TrackSort.SIZE -> R.string.sort_size
     TrackSort.TRACK_NUMBER -> R.string.sort_track_number
+    TrackSort.DATE_MODIFIED -> R.string.sort_date_modified
+    TrackSort.DATE_ADDED_TO_PLAYLIST -> R.string.sort_date_added_to_playlist
 }

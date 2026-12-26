@@ -50,6 +50,9 @@
   <string name="nowplaying_queue_position">%1$d / %2$d</string>
   <string name="nowplaying_speed">Playback speed</string>
   <string name="nowplaying_seek">Seek</string>
+  <string name="nowplaying_waveform_zoom_in">Zoom waveform in</string>
+  <string name="nowplaying_waveform_zoom_out">Zoom waveform out</string>
+  <string name="nowplaying_waveform_zoom_reset">Reset waveform zoom</string>
     <string name="queue_manager_title">Queue manager</string>
     <string name="queue_suspended_warning">[!] Queue has been suspended</string>
     <string name="queue_suspend">Suspend queue</string>

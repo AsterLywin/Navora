@@ -49,6 +49,17 @@ interface NetworkClient {
 
     suspend fun test(): Result<Unit> = list("").map { }
 
+    /**
+     * Share names on this server (SMB only, audit 20). Other protocols
+     * have no share concept and fail with INVALID; the UI only offers
+     * this for SMB sources.
+     */
+    suspend fun listShares(): Result<List<String>> = Result.failure(
+        NetworkException(
+            NetworkErrorKind.INVALID, "Share listing is SMB-only",
+        ),
+    )
+
     /** Opens [path] (source-relative) at [offset] for streaming playback. */
     fun openStream(path: String, offset: Long): OpenedStream
 
@@ -544,5 +555,68 @@ suspend fun fetchRadioPlaylist(
             } ?: throw NetworkException(NetworkErrorKind.PROTOCOL, "Empty response")
             RadioPlaylist.parse(bytes.decodeToString())
         }
+    }
+}
+
+/**
+ * Bounded HLS probe for an extensionless stream URL (audit 20): one
+ * GET, at most 16 KB read, decided by Content-Type first and by
+ * [HlsStream.sniffPlaylist] on the head otherwise. Any failure is
+ * "not proven HLS" (false), never an error the user must act on: the
+ * station is still added and plays as a progressive stream.
+ */
+suspend fun probeHls(
+    url: String,
+    timeoutMs: Int,
+    userAgent: String = "Navora",
+    proxy: ProxyConfig = ProxyConfig(),
+    proxyPassword: String? = null,
+): Boolean {
+    if (!RadioStation.isStreamUrl(url) || !HlsStream.needsSniff(url)) {
+        return HlsStream.isHls(url)
+    }
+    return try {
+        networkCall {
+            val timeout = timeoutMs.coerceIn(3_000, 30_000).toLong()
+            val http = sharedHttp.newBuilder()
+                .applyProxy(proxy, proxyPassword)
+                .connectTimeout(timeout, TimeUnit.MILLISECONDS)
+                .readTimeout(timeout, TimeUnit.MILLISECONDS)
+                .callTimeout(timeout * 2, TimeUnit.MILLISECONDS)
+                .build()
+            val cleanUserAgent = userAgent.filter { it >= ' ' && it != '\u007F' }
+                .trim().take(256).ifBlank { "Navora" }
+            val request = Request.Builder().url(url)
+                .header("User-Agent", cleanUserAgent)
+                .header("Range", "bytes=0-16383")
+                .build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use false
+                if (HlsStream.isHlsMimeType(
+                        response.header("Content-Type"),
+                    )
+                ) {
+                    return@use true
+                }
+                val head = response.body?.byteStream()?.use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0
+                    while (total < buffer.size) {
+                        val read = input.read(
+                            buffer, total, buffer.size - total,
+                        )
+                        if (read < 0) break
+                        if (read == 0) break
+                        total += read
+                    }
+                    buffer.copyOf(total)
+                } ?: ByteArray(0)
+                HlsStream.sniffPlaylist(head)
+            }
+        }.getOrDefault(false)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 }

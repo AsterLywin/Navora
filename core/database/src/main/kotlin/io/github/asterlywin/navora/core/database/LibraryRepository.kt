@@ -2,11 +2,15 @@ package io.github.asterlywin.navora.core.database
 
 import io.github.asterlywin.navora.core.domain.SmartPlaylistEngine
 import io.github.asterlywin.navora.core.model.BackupBookmark
+import io.github.asterlywin.navora.core.model.BackupRestoreOptions
+import io.github.asterlywin.navora.core.model.BackupSection
 import io.github.asterlywin.navora.core.model.BackupQueue
 import io.github.asterlywin.navora.core.model.BackupPlaylist
 import io.github.asterlywin.navora.core.model.BackupTrackData
 import io.github.asterlywin.navora.core.model.BackupTrackRef
 import io.github.asterlywin.navora.core.model.Bookmark
+import io.github.asterlywin.navora.core.model.FolderExclusions
+import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.model.NavoraBackup
 import io.github.asterlywin.navora.core.model.RestoreReport
 import io.github.asterlywin.navora.core.model.Playlist
@@ -43,6 +47,8 @@ data class PersistedQueue(
 data class DeletedPlaylistSnapshot(
     val entity: PlaylistEntity,
     val trackIds: List<Long>,
+    /** Membership timestamps parallel to [trackIds] (v6); empty = unknown. */
+    val addedAtsMs: List<Long> = emptyList(),
 )
 
 /** Everything a backup carries from the database side, one snapshot. */
@@ -59,6 +65,22 @@ data class BackupDbData(
  * credited in NOTICE).
  */
 class LibraryRepository(private val db: NavoraDatabase) {
+
+    /**
+     * Live excluded-folder keys (settings), wired by the host. Applied
+     * where the library is presented as a whole without the library UI's
+     * own filter: the Android Auto snapshot and smart-playlist
+     * evaluation. Manual playlist contents are NOT filtered here — the
+     * user put those tracks there explicitly, and hiding them from the
+     * playlist queries would let a reorder write the hidden rows away.
+     * Defaults to nothing excluded (tests, cold service before the host
+     * wires settings).
+     */
+    @Volatile
+    var excludedFoldersProvider: () -> Set<String> = { emptySet() }
+
+    private fun visibleTracks(tracks: List<Track>): List<Track> =
+        FolderExclusions.filterVisible(tracks, excludedFoldersProvider())
 
     /**
      * Serializes smart-playlist refreshes: a favorite toggle and a counted
@@ -78,7 +100,22 @@ class LibraryRepository(private val db: NavoraDatabase) {
     fun observeFavorites(): Flow<List<Track>> =
         trackDao.observeFavorites().map { list -> list.map { it.toTrack() } }.safeList("favorites")
 
-    fun observeFolders(): Flow<List<String>> = trackDao.observeFolders().safeList("folders")
+    /**
+     * Excludable folder keys for settings: MediaStore paths as-is, SAF
+     * folders as `saf:<root>#<relative>` (see [FolderExclusions]).
+     */
+    fun observeFolders(): Flow<List<String>> =
+        trackDao.observeFolders().map { rows ->
+            rows.mapNotNull { row ->
+                when (row.source) {
+                    TrackSource.MEDIASTORE.name -> row.folderPath
+                    TrackSource.SAF.name ->
+                        if (row.sourceRoot.isBlank()) null
+                        else FolderExclusions.safKey(row.sourceRoot, row.folderPath)
+                    else -> null
+                }
+            }.distinct()
+        }.safeList("folders")
 
     fun search(query: String): Flow<List<Track>> {
         val ftsQuery = toFtsQuery(query)
@@ -232,6 +269,41 @@ class LibraryRepository(private val db: NavoraDatabase) {
         refreshSmartPlaylists()
     }
 
+    /**
+     * Persist an on-the-fly ReplayGain analysis (audit 12) so the gain
+     * applies from the next queue load and survives rescans. Tag values
+     * are never overwritten (the DAO guards on NULL).
+     */
+    suspend fun setAnalyzedReplayGain(id: Long, gainDb: Float, peak: Float) {
+        if (!gainDb.isFinite() || !peak.isFinite()) return
+        trackDao.setAnalyzedReplayGain(
+            id,
+            gainDb.coerceIn(-24f, 15f),
+            peak.coerceIn(0f, 4f),
+        )
+    }
+
+    /**
+     * Custom album/artist thumbnail (audit 18): point every matching
+     * track's artwork at [uri] (null resets; a rescan then restores the
+     * MediaStore cover). Returns how many rows changed.
+     */
+    suspend fun setGroupArtwork(
+        album: String,
+        albumArtist: String,
+        artist: String,
+        uri: String?,
+        forArtist: Boolean,
+    ): Int = if (forArtist) {
+        if (artist.isBlank()) 0 else trackDao.setArtworkForArtist(artist, uri)
+    } else {
+        if (album.isBlank()) {
+            0
+        } else {
+            trackDao.setArtworkForAlbum(album, albumArtist, uri)
+        }
+    }
+
     /** After a tag edit: update the library row, keeping user data. */
     suspend fun updateTrackMetadata(track: Track) {
         db.withTransaction {
@@ -374,6 +446,11 @@ class LibraryRepository(private val db: NavoraDatabase) {
         )
     }
 
+    /** Per-playlist shuffle: playing this playlist shuffles it (v7). */
+    suspend fun setPlaylistShuffle(id: Long, shuffle: Boolean) {
+        playlistDao.setShuffle(id, shuffle, System.currentTimeMillis())
+    }
+
     /** Restart-from-beginning: drop the resume point. */
     suspend fun clearPlaylistResume(playlistId: Long) =
         playlistDao.clearResume(playlistId)
@@ -386,7 +463,12 @@ class LibraryRepository(private val db: NavoraDatabase) {
         db.withTransaction {
             val entity = playlistDao.playlistById(id)
                 ?: return@withTransaction null
-            DeletedPlaylistSnapshot(entity, playlistDao.playlistTrackIds(id))
+            val rows = playlistDao.playlistTrackRows(id)
+            DeletedPlaylistSnapshot(
+                entity,
+                rows.map { it.trackId },
+                rows.map { it.addedAtMs },
+            )
         }
 
     /**
@@ -401,7 +483,22 @@ class LibraryRepository(private val db: NavoraDatabase) {
             val taken = playlistDao.playlistById(snapshot.entity.id) != null
             val entity = if (taken) snapshot.entity.copy(id = 0) else snapshot.entity
             val id = playlistDao.insertPlaylist(entity)
-            playlistDao.replaceTracks(id, snapshot.trackIds)
+            if (snapshot.addedAtsMs.size == snapshot.trackIds.size) {
+                // Undo restores membership timestamps bit for bit too.
+                playlistDao.insertTracks(
+                    snapshot.trackIds.mapIndexed { index, trackId ->
+                        PlaylistTrackEntity(
+                            playlistId = id,
+                            position = index,
+                            trackId = trackId,
+                            addedAtMs = snapshot.addedAtsMs[index]
+                                .coerceAtLeast(0L),
+                        )
+                    },
+                )
+            } else {
+                playlistDao.replaceTracks(id, snapshot.trackIds)
+            }
             id
         }
 
@@ -429,7 +526,12 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     fun observePlaylistTracks(playlistId: Long): Flow<List<Track>> =
         playlistDao.observePlaylistTracks(playlistId)
-            .map { list -> list.map { it.toTrack() } }.safeList("playlist tracks")
+            .map { list ->
+                list.map { row ->
+                    row.track.toTrack()
+                        .copy(playlistAddedAtMs = row.addedAtMs.coerceAtLeast(0L))
+                }
+            }.safeList("playlist tracks")
 
     /** All playlists once (Android Auto browse, backup). */
     suspend fun playlistsOnce(): List<Playlist> {
@@ -441,11 +543,14 @@ class LibraryRepository(private val db: NavoraDatabase) {
     }
 
     suspend fun playlistTracksOnce(playlistId: Long): List<Track> {
-        val ids = playlistDao.playlistTrackIds(playlistId)
-        if (ids.isEmpty()) return emptyList()
-        val byId = ids.distinct().chunked(CHUNK)
+        val rows = playlistDao.playlistTrackRows(playlistId)
+        if (rows.isEmpty()) return emptyList()
+        val byId = rows.map { it.trackId }.distinct().chunked(CHUNK)
             .flatMap { trackDao.byIds(it) }.associateBy { it.id }
-        return ids.mapNotNull { byId[it]?.toTrack() }
+        return rows.mapNotNull { row ->
+            byId[row.trackId]?.toTrack()
+                ?.copy(playlistAddedAtMs = row.addedAtMs.coerceAtLeast(0L))
+        }
     }
 
     /**
@@ -458,15 +563,22 @@ class LibraryRepository(private val db: NavoraDatabase) {
         db.withTransaction { libraryWithPlaylistsOnceLocked() }
 
     private suspend fun libraryWithPlaylistsOnceLocked(): Triple<List<Track>, List<Playlist>, Map<Long, List<Track>>> {
-        val tracks = trackDao.allOnce().map { it.toTrack() }
+        // Android Auto snapshot: excluded folders stay out of browse,
+        // search-by-snapshot and Auto playlist contents alike.
+        val tracks = visibleTracks(trackDao.allOnce().map { it.toTrack() })
         val byId = tracks.associateBy { it.id }
         val grouped = playlistDao.allPlaylistTracksOnce()
-            .groupBy({ it.playlistId }, { it.trackId })
+            .groupBy { it.playlistId }
         val playlists = playlistDao.allPlaylistsOnce().map { entity ->
-            entity.toPlaylist(grouped[entity.id]?.size ?: 0)
+            entity.toPlaylist(
+                grouped[entity.id]?.count { it.trackId in byId } ?: 0,
+            )
         }
-        val playlistTracks = grouped.mapValues { (_, ids) ->
-            ids.mapNotNull { byId[it] }
+        val playlistTracks = grouped.mapValues { (_, rows) ->
+            rows.mapNotNull { row ->
+                byId[row.trackId]
+                    ?.copy(playlistAddedAtMs = row.addedAtMs.coerceAtLeast(0L))
+            }
         }
         return Triple(tracks, playlists, playlistTracks)
     }
@@ -501,7 +613,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
         runCatching {
             val smart = playlistDao.smartPlaylists().filter { it.autoUpdate }
             if (smart.isEmpty()) return@runCatching
-            val library = trackDao.allOnce().map { it.toTrack() }
+            // Smart playlists respect excluded folders like the library does.
+            val library = visibleTracks(trackDao.allOnce().map { it.toTrack() })
             val currentByPlaylist = playlistDao.smartPlaylistTracks()
                 .groupBy({ it.playlistId }, { it.trackId })
             for (entity in smart) {
@@ -522,7 +635,8 @@ class LibraryRepository(private val db: NavoraDatabase) {
         runCatching {
             val entity = playlistDao.playlistById(playlistId) ?: return@runCatching
             if (entity.kind != PlaylistKind.SMART.name) return@runCatching
-            val library = trackDao.allOnce().map { it.toTrack() }
+            // Smart playlists respect excluded folders like the library does.
+            val library = visibleTracks(trackDao.allOnce().map { it.toTrack() })
             val rules = SmartPlaylistEngine.decode(entity.rules)
             playlistDao.replaceTracks(
                 playlistId,
@@ -722,6 +836,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
                     .mapNotNull { byId[it] }
                     .map { BackupTrackRef.of(it) },
                 groupName = entity.groupName,
+                shuffle = entity.shuffle,
                 // Resume rides as a track ref; a resume track that left
                 // the library exports as no resume point, not a dangling one.
                 resumeTrack = entity.resumeTrackId
@@ -796,171 +911,367 @@ class LibraryRepository(private val db: NavoraDatabase) {
     }
 
     /**
-     * Apply a validated backup in one transaction: playlists and bookmarks
-     * are replaced, user data is written onto matched tracks. The caller
-     * must have validated the file and confirmed with the user first —
-     * this replaces current playlists/bookmarks by design. Tracks that no
-     * longer exist are skipped and counted, never invented.
+     * Apply a validated backup in one transaction, honouring [options]:
+     * only the chosen sections are touched, and in merge mode carried
+     * playlists/bookmarks/queue fold into current data deduped by
+     * identity instead of replacing it (audit 9). Track data in merge
+     * mode keeps the better value of each side (favorite OR, rating /
+     * play count / listened time max) so a merge never loses statistics.
+     * The caller must have validated the file and confirmed with the user
+     * first. Tracks that no longer exist are skipped and counted, never
+     * invented.
      */
-    suspend fun restoreBackupData(backup: NavoraBackup): RestoreReport {
+    suspend fun restoreBackupData(
+        backup: NavoraBackup,
+        options: BackupRestoreOptions = BackupRestoreOptions(),
+    ): RestoreReport {
         // Matcher snapshot is taken inside the write transaction below, so
         // a track deleted concurrently cannot be matched into an orphan
         // playlist/bookmark row.
         lateinit var matcher: TrackMatcher
+        var playlistsRestored = 0
+        var playlistsMerged = 0
         var playlistTracksRestored = 0
         var playlistTracksSkipped = 0
         var trackDataApplied = 0
         var trackDataSkipped = 0
         var bookmarksRestored = 0
         var bookmarksSkipped = 0
+        var bookmarksDuplicated = 0
         var queueTracksRestored = 0
         var queueTracksSkipped = 0
         db.withTransaction {
-            matcher = TrackMatcher(trackDao.allOnce().map { it.toTrack() })
-            playlistDao.clearAllTracks()
-            playlistDao.deleteAllPlaylists()
-            for (playlist in backup.playlists) {
-                val newId = playlistDao.insertPlaylist(
-                    PlaylistEntity(
-                        name = playlist.name.trim().ifBlank { "Playlist" }.take(200),
-                        createdAtMs = playlist.createdAtMs,
-                        kind = playlist.kind.name,
-                        autoUpdate = playlist.autoUpdate,
-                        modifiedAtMs = playlist.modifiedAtMs.coerceAtLeast(0L),
-                        rules = if (playlist.kind ==
-                            io.github.asterlywin.navora.core.model.PlaylistKind.SMART
-                        ) {
-                            playlist.rules
-                        } else {
-                            null
-                        },
-                        groupName = playlist.groupName?.trim()?.take(120)
-                            ?.takeIf { it.isNotEmpty() },
-                    ),
-                )
-                // Keep each restored track's original index so the resume
-                // index can shift onto the survivors like the queue's does.
-                val matched = playlist.tracks.mapIndexedNotNull { index, ref ->
-                    val track = matcher.match(ref)
-                    if (track == null) {
-                        playlistTracksSkipped++
-                        null
-                    } else {
-                        playlistTracksRestored++
-                        index to track.id
-                    }
-                }
-                playlistDao.replaceTracks(newId, matched.map { it.second })
-                // Resume: only when its track matched on this install.
-                // The index is recomputed from the matched occurrence at
-                // (or nearest before) the saved index; position survives.
-                val resumeTrack = playlist.resumeTrack?.let { matcher.match(it) }
-                if (resumeTrack != null && playlist.resumeIndex >= 0) {
-                    val occurrence = matched.indexOfLast { (originalIndex, trackId) ->
-                        trackId == resumeTrack.id &&
-                            originalIndex <= playlist.resumeIndex
-                    }.takeIf { it >= 0 }
-                        ?: matched.indexOfFirst { it.second == resumeTrack.id }
-                    if (occurrence >= 0) {
-                        playlistDao.saveResume(
-                            newId,
-                            resumeTrack.id,
-                            playlist.resumePositionMs.coerceAtLeast(0L),
-                            occurrence,
+            val currentTracks = trackDao.allOnce().map { it.toTrack() }
+            matcher = TrackMatcher(currentTracks)
+            val trackById = currentTracks.associateBy { it.id }
+
+            if (options.includes(BackupSection.PLAYLISTS)) {
+                // Identity for merge dedupe: normalized name + group +
+                // kind (+ rules for smart). Two playlists the user keeps
+                // apart by group or rules never fold into each other.
+                fun identity(
+                    name: String,
+                    groupName: String?,
+                    kind: String,
+                    rules: String?,
+                ): String = listOf(
+                    normalizeIdentity(name),
+                    normalizeIdentity(groupName.orEmpty()),
+                    kind,
+                    if (kind == PlaylistKind.SMART.name) rules.orEmpty() else "",
+                ).joinToString("\u0001")
+
+                val existingByIdentity = HashMap<String, Long>()
+                val existingTrackIds = HashMap<Long, MutableList<Long>>()
+                if (options.merge) {
+                    for (entity in playlistDao.allPlaylistsOnce()) {
+                        existingByIdentity.putIfAbsent(
+                            identity(
+                                entity.name, entity.groupName,
+                                entity.kind, entity.rules,
+                            ),
+                            entity.id,
                         )
                     }
-                }
-            }
-            for (data in backup.trackData) {
-                val track = matcher.match(data.ref)
-                if (track == null) {
-                    trackDataSkipped++
+                    for (row in playlistDao.allPlaylistTracksOnce()) {
+                        existingTrackIds.getOrPut(row.playlistId) {
+                            ArrayList()
+                        }.add(row.trackId)
+                    }
                 } else {
-                    trackDao.restoreUserData(
-                        id = track.id,
-                        favorite = data.isFavorite,
-                        rating = data.rating.coerceIn(0, 5),
-                        playCount = data.playCount.coerceAtLeast(0),
-                        lastPlayedAtMs = data.lastPlayedAtMs.coerceAtLeast(0L),
-                        totalListenedMs = data.totalListenedMs.coerceAtLeast(0L),
+                    playlistDao.clearAllTracks()
+                    playlistDao.deleteAllPlaylists()
+                }
+
+                for (playlist in backup.playlists) {
+                    val cleanName = playlist.name.trim()
+                        .ifBlank { "Playlist" }.take(200)
+                    val cleanGroup = playlist.groupName?.trim()?.take(120)
+                        ?.takeIf { it.isNotEmpty() }
+                    val rules = if (playlist.kind == PlaylistKind.SMART) {
+                        playlist.rules
+                    } else {
+                        null
+                    }
+                    val key = identity(
+                        cleanName, cleanGroup, playlist.kind.name, rules,
                     )
-                    trackDataApplied++
+                    // In merge mode a same-identity playlist (existing, or
+                    // an earlier duplicate inside this backup) absorbs
+                    // the tracks; otherwise a fresh playlist is created.
+                    val mergeTarget = if (options.merge) {
+                        existingByIdentity[key]
+                    } else {
+                        null
+                    }
+                    val targetId = mergeTarget ?: playlistDao.insertPlaylist(
+                        PlaylistEntity(
+                            name = cleanName,
+                            createdAtMs = playlist.createdAtMs,
+                            kind = playlist.kind.name,
+                            autoUpdate = playlist.autoUpdate,
+                            modifiedAtMs = playlist.modifiedAtMs
+                                .coerceAtLeast(0L),
+                            rules = rules,
+                            groupName = cleanGroup,
+                            shuffle = playlist.shuffle,
+                        ),
+                    )
+                    if (mergeTarget != null) {
+                        playlistsMerged++
+                    } else {
+                        playlistsRestored++
+                        if (options.merge) {
+                            existingByIdentity[key] = targetId
+                        }
+                    }
+                    // Keep each restored track's original index so the
+                    // resume index can shift onto the survivors.
+                    val matched = playlist.tracks.mapIndexedNotNull { index, ref ->
+                        val track = matcher.match(ref)
+                        if (track == null) {
+                            playlistTracksSkipped++
+                            null
+                        } else {
+                            index to track.id
+                        }
+                    }
+                    val finalIds: List<Long>
+                    if (mergeTarget != null) {
+                        // Append only tracks not already members (by id,
+                        // occurrence-blind: a merge must not duplicate a
+                        // track the playlist already holds).
+                        val current = existingTrackIds[targetId]
+                            ?: ArrayList<Long>().also {
+                                existingTrackIds[targetId] = it
+                            }
+                        val present = current.toHashSet()
+                        var added = 0
+                        for ((_, trackId) in matched) {
+                            if (present.add(trackId)) {
+                                current.add(trackId)
+                                added++
+                            }
+                        }
+                        playlistTracksRestored += added
+                        finalIds = current.toList()
+                    } else {
+                        playlistTracksRestored += matched.size
+                        finalIds = matched.map { it.second }
+                        if (options.merge) {
+                            existingTrackIds[targetId] =
+                                finalIds.toMutableList()
+                        }
+                    }
+                    playlistDao.replaceTracks(targetId, finalIds)
+                    // Resume: only when its track matched on this install,
+                    // and (merge) only when the target has none yet — a
+                    // merge must not move a resume point the user set here.
+                    val resumeTrack = playlist.resumeTrack
+                        ?.let { matcher.match(it) }
+                    val targetHasResume = mergeTarget != null &&
+                        playlistDao.playlistById(targetId)
+                            ?.resumeTrackId != null
+                    if (resumeTrack != null && playlist.resumeIndex >= 0 &&
+                        !targetHasResume
+                    ) {
+                        val occurrence = finalIds.indexOf(resumeTrack.id)
+                        if (occurrence >= 0) {
+                            playlistDao.saveResume(
+                                targetId,
+                                resumeTrack.id,
+                                playlist.resumePositionMs.coerceAtLeast(0L),
+                                occurrence,
+                            )
+                        }
+                    }
                 }
             }
-            bookmarkDao.deleteAll()
-            val restoredBookmarks = ArrayList<BookmarkEntity>(backup.bookmarks.size)
-            for (bookmark in backup.bookmarks) {
-                val track = matcher.match(bookmark.ref)
-                if (track == null) {
-                    bookmarksSkipped++
+
+            if (options.includes(BackupSection.TRACK_DATA)) {
+                for (data in backup.trackData) {
+                    val track = matcher.match(data.ref)
+                    if (track == null) {
+                        trackDataSkipped++
+                    } else {
+                        val current = trackById[track.id]
+                        trackDao.restoreUserData(
+                            id = track.id,
+                            favorite = if (options.merge && current != null) {
+                                current.isFavorite || data.isFavorite
+                            } else {
+                                data.isFavorite
+                            },
+                            rating = maxOf(
+                                if (options.merge) current?.rating ?: 0 else 0,
+                                data.rating.coerceIn(0, 5),
+                            ),
+                            playCount = maxOf(
+                                if (options.merge) {
+                                    current?.playCount ?: 0
+                                } else {
+                                    0
+                                },
+                                data.playCount.coerceAtLeast(0),
+                            ),
+                            lastPlayedAtMs = maxOf(
+                                if (options.merge) {
+                                    current?.lastPlayedAtMs ?: 0L
+                                } else {
+                                    0L
+                                },
+                                data.lastPlayedAtMs.coerceAtLeast(0L),
+                            ),
+                            totalListenedMs = maxOf(
+                                if (options.merge) {
+                                    current?.totalListenedMs ?: 0L
+                                } else {
+                                    0L
+                                },
+                                data.totalListenedMs.coerceAtLeast(0L),
+                            ),
+                        )
+                        trackDataApplied++
+                    }
+                }
+            }
+
+            if (options.includes(BackupSection.BOOKMARKS)) {
+                val existingKeys = HashSet<List<Any>>()
+                if (options.merge) {
+                    for (entity in bookmarkDao.allOnce()) {
+                        existingKeys.add(
+                            listOf(
+                                entity.trackId, entity.positionMs,
+                                entity.label, entity.isAuto,
+                            ),
+                        )
+                    }
                 } else {
-                    restoredBookmarks += BookmarkEntity(
+                    bookmarkDao.deleteAll()
+                }
+                val restoredBookmarks =
+                    ArrayList<BookmarkEntity>(backup.bookmarks.size)
+                for (bookmark in backup.bookmarks) {
+                    val track = matcher.match(bookmark.ref)
+                    if (track == null) {
+                        bookmarksSkipped++
+                        continue
+                    }
+                    val entity = BookmarkEntity(
                         trackId = track.id,
                         positionMs = bookmark.positionMs.coerceAtLeast(0L),
                         label = bookmark.label.take(120),
                         createdAtMs = bookmark.createdAtMs,
                         isAuto = bookmark.isAuto,
                     )
+                    val key = listOf<Any>(
+                        entity.trackId, entity.positionMs,
+                        entity.label, entity.isAuto,
+                    )
+                    if (options.merge && !existingKeys.add(key)) {
+                        bookmarksDuplicated++
+                        continue
+                    }
+                    restoredBookmarks += entity
                     bookmarksRestored++
                 }
-            }
-            restoredBookmarks.chunked(CHUNK).forEach { bookmarkDao.insertAll(it) }
-            // Queue: only when the file carries one (v2). A v1 backup
-            // leaves the current queue alone instead of wiping it.
-            backup.queue?.let { queue ->
-                val matched = queue.tracks.mapIndexedNotNull { index, ref ->
-                    val track = matcher.match(ref)
-                    if (track == null) {
-                        queueTracksSkipped++
-                        null
-                    } else {
-                        queueTracksRestored++
-                        Triple(index, track, queue.originalPositions[index])
-                    }
+                restoredBookmarks.chunked(CHUNK).forEach {
+                    bookmarkDao.insertAll(it)
                 }
-                if (matched.isEmpty()) {
-                    queueDao.clear()
-                } else {
-                    // Original order = survivors sorted by their saved
-                    // pre-shuffle position; renumbered 0..n by saveQueue's
-                    // occurrence mapping.
-                    val original = matched.sortedBy { it.third }
-                        .map { it.second }
-                    val currentIndex = matched
-                        .count { it.first < queue.currentIndex }
-                        .coerceIn(0, matched.lastIndex)
-                    val items = run {
-                        val positions = HashMap<Long, ArrayDeque<Int>>()
-                        original.forEachIndexed { index, track ->
-                            positions.getOrPut(track.id) { ArrayDeque() }
-                                .addLast(index)
-                        }
-                        matched.mapIndexed { index, (_, track, _) ->
-                            QueueItemEntity(
-                                position = index,
-                                trackId = track.id,
-                                originalPosition = positions[track.id]
-                                    ?.removeFirstOrNull() ?: index,
-                            )
+            }
+
+            // Queue: only when the file carries one (v2) and the section
+            // is chosen. Merge appends missing tracks to the current
+            // queue (current index/meta stay); replace installs the
+            // backup queue exactly as before.
+            if (options.includes(BackupSection.QUEUE)) {
+                backup.queue?.let { queue ->
+                    val matched = queue.tracks.mapIndexedNotNull { index, ref ->
+                        val track = matcher.match(ref)
+                        if (track == null) {
+                            queueTracksSkipped++
+                            null
+                        } else {
+                            Triple(index, track, queue.originalPositions.getOrElse(index) { index })
                         }
                     }
-                    queueDao.save(
-                        items,
-                        QueueMetaEntity(
-                            currentIndex = currentIndex,
-                            positionMs = queue.positionMs.coerceAtLeast(0L),
-                            shuffle = queue.shuffle,
-                            repeat = queue.repeat,
-                            smartShuffle = queue.smartShuffle,
-                            suspended = queue.suspended,
-                        ),
-                    )
+                    val existingItems = if (options.merge) {
+                        queueDao.items()
+                    } else {
+                        emptyList()
+                    }
+                    val existingMeta = if (options.merge) {
+                        queueDao.meta()
+                    } else {
+                        null
+                    }
+                    if (options.merge && existingItems.isNotEmpty() &&
+                        existingMeta != null
+                    ) {
+                        val present = existingItems.map { it.trackId }
+                            .toHashSet()
+                        val additions = matched.map { it.second }
+                            .filter { present.add(it.id) }
+                        queueTracksRestored += additions.size
+                        if (additions.isNotEmpty()) {
+                            val items = existingItems + additions
+                                .mapIndexed { offset, track ->
+                                    QueueItemEntity(
+                                        position = existingItems.size + offset,
+                                        trackId = track.id,
+                                        originalPosition =
+                                            existingItems.size + offset,
+                                    )
+                                }
+                            queueDao.save(items, existingMeta)
+                        }
+                    } else if (matched.isEmpty()) {
+                        if (!options.merge) queueDao.clear()
+                    } else {
+                        queueTracksRestored += matched.size
+                        // Original order = survivors sorted by their saved
+                        // pre-shuffle position; renumbered 0..n by
+                        // saveQueue's occurrence mapping.
+                        val original = matched.sortedBy { it.third }
+                            .map { it.second }
+                        val currentIndex = matched
+                            .count { it.first < queue.currentIndex }
+                            .coerceIn(0, matched.lastIndex)
+                        val items = run {
+                            val positions = HashMap<Long, ArrayDeque<Int>>()
+                            original.forEachIndexed { index, track ->
+                                positions.getOrPut(track.id) { ArrayDeque() }
+                                    .addLast(index)
+                            }
+                            matched.mapIndexed { index, (_, track, _) ->
+                                QueueItemEntity(
+                                    position = index,
+                                    trackId = track.id,
+                                    originalPosition = positions[track.id]
+                                        ?.removeFirstOrNull() ?: index,
+                                )
+                            }
+                        }
+                        queueDao.save(
+                            items,
+                            QueueMetaEntity(
+                                currentIndex = currentIndex,
+                                positionMs = queue.positionMs
+                                    .coerceAtLeast(0L),
+                                shuffle = queue.shuffle,
+                                repeat = queue.repeat,
+                                smartShuffle = queue.smartShuffle,
+                                suspended = queue.suspended,
+                            ),
+                        )
+                    }
                 }
             }
         }
         refreshSmartPlaylists()
         return RestoreReport(
-            playlistsRestored = backup.playlists.size,
+            playlistsRestored = playlistsRestored,
             playlistTracksRestored = playlistTracksRestored,
             playlistTracksSkipped = playlistTracksSkipped,
             trackDataApplied = trackDataApplied,
@@ -969,8 +1280,14 @@ class LibraryRepository(private val db: NavoraDatabase) {
             bookmarksSkipped = bookmarksSkipped,
             queueTracksRestored = queueTracksRestored,
             queueTracksSkipped = queueTracksSkipped,
+            playlistsMerged = playlistsMerged,
+            bookmarksDuplicated = bookmarksDuplicated,
         )
     }
+
+    private fun normalizeIdentity(value: String): String = value.trim()
+        .lowercase().replace('ي', 'ی').replace('ك', 'ک')
+        .replace(WHITESPACE, " ")
 
     /**
      * Matches backup track references to library tracks: exact URI + CUE
@@ -1072,26 +1389,29 @@ private fun mergeScan(
                 playCount = old.playCount,
                 lastPlayedAtMs = old.lastPlayedAtMs,
                 totalListenedMs = old.totalListenedMs,
-                replayGainTrackDb = if (withReplayGain) {
-                    track.replayGainTrackDb ?: old.replayGainTrackDb
-                } else {
-                    track.replayGainTrackDb
-                },
-                replayGainAlbumDb = if (withReplayGain) {
-                    track.replayGainAlbumDb ?: old.replayGainAlbumDb
-                } else {
-                    track.replayGainAlbumDb
-                },
-                replayGainTrackPeak = if (withReplayGain) {
-                    track.replayGainTrackPeak ?: old.replayGainTrackPeak
-                } else {
-                    track.replayGainTrackPeak
-                },
-                replayGainAlbumPeak = if (withReplayGain) {
-                    track.replayGainAlbumPeak ?: old.replayGainAlbumPeak
-                } else {
-                    track.replayGainAlbumPeak
-                },
+                // Tag values win when the scan read them; analyzed
+                // values (audit 12) survive a scan that found no tag,
+                // on SAF roots too (withReplayGain=false there only
+                // means the scanner did not read tags at all).
+                replayGainTrackDb = track.replayGainTrackDb
+                    ?: old.replayGainTrackDb,
+                replayGainAlbumDb = track.replayGainAlbumDb
+                    ?: old.replayGainAlbumDb,
+                replayGainTrackPeak = track.replayGainTrackPeak
+                    ?: old.replayGainTrackPeak,
+                replayGainAlbumPeak = track.replayGainAlbumPeak
+                    ?: old.replayGainAlbumPeak,
+                // A custom album/artist cover (SAF-picked content URI,
+                // audit 18) or a tag-edit cache cover must not be wiped
+                // back to the MediaStore thumbnail by a rescan.
+                artworkUri = old.artworkUri?.takeIf { uri ->
+                    !uri.startsWith("content://media/")
+                } ?: track.artworkUri,
+                // A scan that could not read DISPLAY_NAME/DATE_MODIFIED
+                // (core-projection fallback) must not wipe known values.
+                fileName = track.fileName.ifBlank { old.fileName },
+                dateModifiedMs = track.dateModifiedMs.takeIf { it > 0L }
+                    ?: old.dateModifiedMs,
             )
         }
     }
@@ -1120,6 +1440,10 @@ private fun Track.sanitized(): Track = copy(
     trackNumber = trackNumber.coerceIn(0, 9999),
     discNumber = discNumber.coerceIn(0, 9999),
     dateAddedSec = dateAddedSec.coerceAtLeast(0L),
+    fileName = fileName.take(1_024),
+    dateModifiedMs = dateModifiedMs.coerceAtLeast(0L),
+    // Membership time lives on the join row, never on the track row.
+    playlistAddedAtMs = 0L,
     sizeBytes = sizeBytes.coerceAtLeast(0L),
     cueStartMs = cueStartMs.coerceIn(0L, MAX_DURATION_MS),
     cueEndMs = if (cueEndMs > cueStartMs) cueEndMs.coerceIn(0L, MAX_DURATION_MS) else 0L,
@@ -1153,6 +1477,7 @@ private fun PlaylistWithCount.toPlaylist(): Playlist {
         resumeTrackId = resumeTrackId,
         resumePositionMs = resumePositionMs.coerceAtLeast(0L),
         resumeIndex = resumeIndex,
+        shuffle = shuffle,
     )
 }
 
@@ -1176,5 +1501,6 @@ private fun PlaylistEntity.toPlaylist(trackCount: Int): Playlist {
         resumeTrackId = resumeTrackId,
         resumePositionMs = resumePositionMs.coerceAtLeast(0L),
         resumeIndex = resumeIndex,
+        shuffle = shuffle,
     )
 }

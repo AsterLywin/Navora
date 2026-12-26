@@ -2,6 +2,7 @@ package io.github.asterlywin.navora.sources.local
 
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
+import io.github.asterlywin.navora.core.model.ScanRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.sources.api.MusicSource
 import io.github.asterlywin.navora.sources.api.SourceCapabilities
@@ -21,6 +22,8 @@ class LocalMusicSource(
     private val repository: LibraryRepository,
     /** W5 skip-short-tracks: read live at scan time; 0 = keep everything. */
     private val skipShortTracksSeconds: () -> Int = { 0 },
+    /** W5 hidden folders: read live at scan time. */
+    private val showHiddenFolders: () -> Boolean = { true },
 ) : MusicSource {
 
     override val id: String = "local"
@@ -33,25 +36,39 @@ class LocalMusicSource(
     // library gets wiped or the database locked. Serialize them.
     private val refreshMutex = Mutex()
 
-    override suspend fun refresh(): Result<Int> = refreshMutex.withLock {
-        try {
-            val scanned = scanner.scan()
-            // Unknown duration (0) is kept: only a known-short track is skipped.
-            val skipMs = skipShortTracksSeconds().coerceAtLeast(0) * 1_000L
-            val kept = if (skipMs == 0L) {
-                scanned
-            } else {
-                scanned.filter { it.durationMs <= 0L || it.durationMs >= skipMs }
+    override suspend fun refresh(): Result<Int> = refresh(forceArtworkReload = false)
+
+    /**
+     * Rescan; [forceArtworkReload] re-extracts every embedded cover
+     * instead of trusting the incremental artwork cache (the refresh
+     * sheet's "reload album artwork" also reaches the scanner through
+     * ArtworkReloadSignal, so this is for explicit callers).
+     */
+    suspend fun refresh(forceArtworkReload: Boolean): Result<Int> =
+        refreshMutex.withLock {
+            try {
+                val showHidden = showHiddenFolders()
+                val scanned = scanner.scan(
+                    forceArtworkReload = forceArtworkReload,
+                    showHiddenFolders = showHidden,
+                )
+                // Unknown duration (0) is kept: only a known-short track
+                // is skipped. Hidden was already applied in the scanner;
+                // ScanRules re-checks so the rule lives in one place.
+                val kept = ScanRules.filterScanned(
+                    scanned,
+                    showHiddenFolders = showHidden,
+                    skipShortTracksSeconds = skipShortTracksSeconds(),
+                )
+                repository.applyScan(kept)
+                Result.success(kept.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Library scan failed", e)
+                Result.failure(e)
             }
-            repository.applyScan(kept)
-            Result.success(kept.size)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Library scan failed", e)
-            Result.failure(e)
         }
-    }
 
     private companion object {
         const val TAG = "LocalMusicSource"

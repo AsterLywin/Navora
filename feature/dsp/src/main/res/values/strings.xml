@@ -84,4 +84,17 @@
     <string name="dsp_preset_rename">Rename preset</string>
     <string name="dsp_preset_rename_title">Rename equalizer preset</string>
     <string name="dsp_preset_rename_error">That name is empty or already used by another preset.</string>
+  <string name="dsp_eq_auto_genre">Auto EQ by genre</string>
+  <string name="dsp_eq_auto_genre_hint">Switches the preset from the playing track genre tag.</string>
+  <string name="dsp_eq_band_reset_hint">Long-press a band label to reset that band.</string>
+  <string name="dsp_rg_analyze">Analyze untagged files</string>
+  <string name="dsp_rg_analyze_hint">Decodes local files without ReplayGain tags while they play, caches the gain, and applies it from the next play. Tags always win.</string>
+  <string name="dsp_musicfx">System equalizer (MusicFX)</string>
+  <string name="dsp_musicfx_unavailable">No system equalizer panel on this device.</string>
+  <string name="dsp_reset_all">Reset all DSP</string>
+  <string name="dsp_stats">Statistics</string>
+  <string name="dsp_play_threshold">Play counts after</string>
+  <string name="dsp_play_threshold_value">%1$d s</string>
+  <string name="dsp_scrobble">Scrobble to Last.fm apps</string>
+  <string name="dsp_scrobble_hint">Sends now-playing/scrobble intents a Last.fm scrobbler app can pick up. Nothing is sent without such an app.</string>
 </resources>

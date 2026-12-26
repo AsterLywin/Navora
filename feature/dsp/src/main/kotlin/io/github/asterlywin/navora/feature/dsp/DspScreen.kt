@@ -1,7 +1,13 @@
 package io.github.asterlywin.navora.feature.dsp
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.media.audiofx.AudioEffect
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,8 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -57,6 +64,7 @@ import kotlin.math.roundToInt
  * Shadow-mask identity throughout: sharp corners, diamond sliders,
  * monospace numbers, red only for the live peak.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DspScreen(
     settings: NavoraSettings,
@@ -69,12 +77,17 @@ fun DspScreen(
         onSettingsChange(settings.withDsp(transform(dsp)))
     }
 
-    Column(
+    // Perf (audit item 21): LazyColumn sections — off-screen sections
+    // and EQ band rows do not compose, so a slider tick recomposes only
+    // the visible rows instead of all ~20 sliders + every section.
+    LazyColumn(
         modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(horizontal = 16.dp),
     ) {
+      item(key = "header") {
+        Column {
+        Spacer(Modifier.size(16.dp))
         Text(
             text = stringResource(R.string.dsp_title),
             style = MaterialTheme.typography.titleLarge,
@@ -85,7 +98,11 @@ fun DspScreen(
 
         LevelMeterSection()
         Spacer(Modifier.size(16.dp))
+        }
+      }
 
+      item(key = "eq_header") {
+        Column {
         // --- Equalizer -----------------------------------------------------
         SectionHeader(
             title = stringResource(R.string.dsp_equalizer),
@@ -95,6 +112,15 @@ fun DspScreen(
             },
         )
         PresetRow(settings, dsp, onSettingsChange)
+        SwitchRow(
+            label = stringResource(R.string.dsp_eq_auto_genre),
+            checked = dsp.eqAutoByGenre,
+            onCheckedChange = { checked ->
+                update { it.copy(eqAutoByGenre = checked) }
+            },
+        )
+        Hint(stringResource(R.string.dsp_eq_auto_genre_hint))
+        Hint(stringResource(R.string.dsp_eq_band_reset_hint))
         Spacer(Modifier.size(8.dp))
         // W6 curve EQ: same gains store as the sliders below (audit §4-3).
         Text(
@@ -111,7 +137,12 @@ fun DspScreen(
             },
         )
         Spacer(Modifier.size(8.dp))
-        EqualizerSettings.BANDS_HZ.forEachIndexed { band, hz ->
+        }
+      }
+      itemsIndexed(
+        EqualizerSettings.BANDS_HZ,
+        key = { band, _ -> "eq_band_$band" },
+      ) { band, hz ->
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -120,7 +151,19 @@ fun DspScreen(
                     text = bandLabel(hz),
                     style = MaterialTheme.typography.bodyMedium
                         .copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.size(width = 48.dp, height = 24.dp),
+                    modifier = Modifier
+                        .size(width = 48.dp, height = 24.dp)
+                        // Long-press resets this band (audit 19).
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                update {
+                                    it.copy(
+                                        equalizer = eq.withGain(band, 0f),
+                                    )
+                                }
+                            },
+                        ),
                 )
                 SharpSlider(
                     value = eq.gainsDb[band],
@@ -141,7 +184,9 @@ fun DspScreen(
                     modifier = Modifier.size(width = 44.dp, height = 24.dp),
                 )
             }
-        }
+      }
+      item(key = "eq_footer") {
+        Column {
         LabeledSlider(
             label = stringResource(R.string.dsp_eq_preamp),
             valueText = "%+.0f dB".format(eq.preampDb),
@@ -169,6 +214,10 @@ fun DspScreen(
             }
         }
 
+        }
+      }
+      item(key = "replaygain") {
+        Column {
         // --- ReplayGain ----------------------------------------------------
         Spacer(Modifier.size(24.dp))
         SectionTitle(stringResource(R.string.dsp_replaygain))
@@ -208,7 +257,19 @@ fun DspScreen(
                 update { it.copy(replayGainPreventClipping = checked) }
             },
         )
+        SwitchRow(
+            label = stringResource(R.string.dsp_rg_analyze),
+            checked = dsp.replayGainAnalyze,
+            onCheckedChange = { checked ->
+                update { it.copy(replayGainAnalyze = checked) }
+            },
+        )
+        Hint(stringResource(R.string.dsp_rg_analyze_hint))
 
+        }
+      }
+      item(key = "limiter") {
+        Column {
         // --- Limiter -------------------------------------------------------
         Spacer(Modifier.size(24.dp))
         SectionHeader(
@@ -228,6 +289,10 @@ fun DspScreen(
             },
         )
 
+        }
+      }
+      item(key = "normalizer") {
+        Column {
         // --- Normalizer ----------------------------------------------------
         Spacer(Modifier.size(24.dp))
         SectionHeader(
@@ -247,6 +312,10 @@ fun DspScreen(
             },
         )
 
+        }
+      }
+      item(key = "channels") {
+        Column {
         // --- Balance / mono -------------------------------------------------
         Spacer(Modifier.size(24.dp))
         SectionTitle(stringResource(R.string.dsp_channels))
@@ -278,6 +347,10 @@ fun DspScreen(
             onCheckedChange = { checked -> update { it.copy(mono = checked) } },
         )
 
+        }
+      }
+      item(key = "speed_pitch") {
+        Column {
         // --- Speed / pitch --------------------------------------------------
         Spacer(Modifier.size(24.dp))
         SectionTitle(stringResource(R.string.dsp_speed_pitch))
@@ -312,6 +385,10 @@ fun DspScreen(
             }
         }
 
+        }
+      }
+      item(key = "crossfade") {
+        Column {
         // --- Crossfade ------------------------------------------------------
         Spacer(Modifier.size(24.dp))
         SectionTitle(stringResource(R.string.dsp_crossfade))
@@ -331,11 +408,121 @@ fun DspScreen(
             },
         )
 
+        }
+      }
+      item(key = "output") {
+        Column {
         // --- Output / bit-perfect ------------------------------------------
         Spacer(Modifier.size(24.dp))
         SectionTitle(stringResource(R.string.dsp_output))
         OutputSection(dsp) { enabled -> update { it.copy(bitPerfect = enabled) } }
+        MusicFxButton()
+        }
+      }
+      item(key = "stats") {
+        Column {
+        // --- Statistics / scrobbling (audit 18) ---------------------------
+        Spacer(Modifier.size(24.dp))
+        SectionTitle(stringResource(R.string.dsp_stats))
+        LabeledSlider(
+            label = stringResource(R.string.dsp_play_threshold),
+            valueText = stringResource(
+                R.string.dsp_play_threshold_value,
+                settings.playCountThresholdSeconds,
+            ),
+            value = settings.playCountThresholdSeconds.toFloat(),
+            valueRange = 5f..120f,
+            steps = 22,
+            onValueChange = { value ->
+                onSettingsChange(
+                    settings.copy(
+                        playCountThresholdSeconds =
+                            (value.roundToInt() / 5 * 5).coerceIn(5, 120),
+                    ),
+                )
+            },
+        )
+        SwitchRow(
+            label = stringResource(R.string.dsp_scrobble),
+            checked = settings.scrobbleEnabled,
+            onCheckedChange = { checked ->
+                onSettingsChange(settings.copy(scrobbleEnabled = checked))
+            },
+        )
+        Hint(stringResource(R.string.dsp_scrobble_hint))
+        Spacer(Modifier.size(24.dp))
+        ResetAllDspButton {
+            // Defaults for every DSP field; user EQ presets live outside
+            // the DSP aggregate and survive.
+            onSettingsChange(settings.withDsp(DspSettings()))
+        }
         Spacer(Modifier.size(32.dp))
+        }
+      }
+    }
+}
+
+/**
+ * System MusicFX panel (audit 19), opened on the player's real audio
+ * session (published by the service through [DspBus.audioSessionId];
+ * 0 before the player exists = the global panel). Failure is shown,
+ * never silent.
+ */
+@Composable
+private fun MusicFxButton() {
+    val context = LocalContext.current
+    val audioSessionId by DspBus.audioSessionId
+        .collectAsStateWithLifecycle()
+    var unavailable by remember { mutableStateOf(false) }
+    TextButton(onClick = {
+        unavailable = false
+        val intent = Intent(
+            AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL,
+        ).apply {
+            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+            putExtra(
+                AudioEffect.EXTRA_CONTENT_TYPE,
+                AudioEffect.CONTENT_TYPE_MUSIC,
+            )
+            putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            unavailable = true
+        } catch (e: SecurityException) {
+            unavailable = true
+        }
+    }) {
+        Text(stringResource(R.string.dsp_musicfx))
+    }
+    if (unavailable) {
+        Hint(stringResource(R.string.dsp_musicfx_unavailable))
+    }
+}
+
+@Composable
+private fun ResetAllDspButton(onReset: () -> Unit) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { confirm = true }) {
+        Text(stringResource(R.string.dsp_reset_all))
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text(stringResource(R.string.dsp_reset_all)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    onReset()
+                }) { Text(stringResource(R.string.dsp_reset)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirm = false }) {
+                    Text(stringResource(R.string.dsp_cancel))
+                }
+            },
+        )
     }
 }
 
@@ -711,9 +898,19 @@ private fun LabeledSlider(
             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
         )
     }
+    // Tick isolation: thumb follows row-local state; the settings
+    // round-trip (and the DSP reshape it triggers) still happens live,
+    // but this row never waits on it to repaint.
+    var dragValue by remember(label) { mutableStateOf(value) }
+    if (kotlin.math.abs(dragValue - value) > 0.0001f) {
+        dragValue = value
+    }
     SharpSlider(
-        value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-        onValueChange = onValueChange,
+        value = dragValue.coerceIn(valueRange.start, valueRange.endInclusive),
+        onValueChange = { next ->
+            dragValue = next
+            onValueChange(next)
+        },
         valueRange = valueRange,
         steps = steps,
         modifier = Modifier.fillMaxWidth(),
