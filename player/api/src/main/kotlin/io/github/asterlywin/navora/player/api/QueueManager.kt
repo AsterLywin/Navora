@@ -214,6 +214,18 @@ class QueueManager(private val random: Random = Random.Default) {
         }
     }
 
+    /**
+     * Refresh the rating on every queued copy of [id] (duplicates share one
+     * database row, so they share one rating). The queue holds track
+     * snapshots; without this the now-playing stars and queue rows keep
+     * showing the pre-rating value until the queue is rebuilt.
+     */
+    fun updateRating(id: Long, rating: Int) {
+        val value = rating.coerceIn(0, 5)
+        order = order.map { if (it.id == id) it.copy(rating = value) else it }
+        original = original.map { if (it.id == id) it.copy(rating = value) else it }
+    }
+
     fun clear() {
         original = emptyList()
         order = emptyList()

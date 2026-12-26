@@ -1168,6 +1168,35 @@ fun SettingsScreen(
                             ),
                         )
                     },
+                    choice(
+                        "gesture_tap", R.string.settings_gesture_tap,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.TAP]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.TAP to action),
+                            ),
+                        )
+                    },
+                    choice(
+                        "gesture_long_press",
+                        R.string.settings_gesture_long_press,
+                        GestureAction.entries,
+                        settings.gestureActions[GestureSlot.LONG_PRESS]
+                            ?: GestureAction.NONE,
+                        labelRes = { it.labelRes() },
+                    ) { action ->
+                        set(
+                            settings.copy(
+                                gestureActions = settings.gestureActions +
+                                    (GestureSlot.LONG_PRESS to action),
+                            ),
+                        )
+                    },
                 ),
                 grp(
                     R.string.settings_group_shake,
@@ -2218,4 +2247,5 @@ private fun GestureAction.labelRes(): Int = when (this) {
     GestureAction.GO_TO_PLAYLISTS -> R.string.gesture_action_go_playlists
     GestureAction.STOP -> R.string.gesture_action_stop
     GestureAction.VOLUME -> R.string.gesture_action_volume
+    GestureAction.TEMPO -> R.string.gesture_action_tempo
 }

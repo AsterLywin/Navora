@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.Base64
+import io.github.asterlywin.navora.core.lyrics.LrcParser
 
 /**
  * Independent audio tag reading/writing (no third-party tag library).
@@ -19,6 +20,11 @@ import java.util.Base64
  *    title/artist are never changed without an explicit value);
  *  - unknown ID3 frames, unknown FLAC metadata blocks, unknown WAV chunks
  *    and the audio payload itself are preserved exactly;
+ *  - lyrics: LRC-synced text written to MP3 becomes a SYLT frame
+ *    (millisecond timestamps, word tags stripped) plus a USLT frame with
+ *    the plain text; plain text becomes USLT only and any old SYLT/USLT
+ *    is removed either way. FLAC keeps the LRC text as-is in its LYRICS
+ *    field, and WAV keeps it as-is in the embedded ID3 USLT frame;
  *  - Ogg/MP4/unknown formats return [TagWriteResult.Unsupported] instead of
  *    risking corruption;
  *  - the produced bytes are re-parsed and validated before success is
@@ -183,7 +189,7 @@ object AudioTagCodec {
         val format = detectFormat(original, fileName, mimeType)
         return try {
             val current = read(original, fileName, mimeType)
-            if (matchesCurrent(current, normalized)) {
+            if (matchesCurrent(current, normalized, format)) {
                 return TagWriteResult.Success(original.copyOf())
             }
             if (normalized.artwork == null && !normalized.removeArtwork &&
@@ -243,13 +249,17 @@ object AudioTagCodec {
         return null
     }
 
-    private fun matchesCurrent(current: AudioTags, c: TagChanges): Boolean {
+    private fun matchesCurrent(
+        current: AudioTags,
+        c: TagChanges,
+        format: AudioTagFormat,
+    ): Boolean {
         fun textEq(change: String?, value: String) = change == null || change == value
         fun intEq(change: Int?, value: Int) = change == null || change == value
         if (!textEq(c.title, current.title) || !textEq(c.artist, current.artist) ||
             !textEq(c.album, current.album) || !textEq(c.albumArtist, current.albumArtist) ||
             !textEq(c.genre, current.genre) || !textEq(c.composer, current.composer) ||
-            !textEq(c.lyrics, current.lyrics) ||
+            !(c.lyrics == null || lyricsMatch(c.lyrics, current.lyrics, format)) ||
             !intEq(c.year, current.year) || !intEq(c.trackNumber, current.trackNumber) ||
             !intEq(c.discNumber, current.discNumber)
         ) {
@@ -286,7 +296,11 @@ object AudioTagCodec {
             !textOk(c.albumArtist, before.albumArtist, after.albumArtist) ||
             !textOk(c.genre, before.genre, after.genre) ||
             !textOk(c.composer, before.composer, after.composer) ||
-            !textOk(c.lyrics, before.lyrics, after.lyrics) ||
+            !(if (c.lyrics == null) {
+                after.lyrics == before.lyrics
+            } else {
+                lyricsMatch(c.lyrics, after.lyrics, format)
+            }) ||
             !intOk(c.year, before.year, after.year) ||
             !intOk(c.trackNumber, before.trackNumber, after.trackNumber) ||
             !intOk(c.discNumber, before.discNumber, after.discNumber)
@@ -305,6 +319,74 @@ object AudioTagCodec {
                 (before.artwork != null && after.artwork != null &&
                     before.artwork.contentEquals(after.artwork))
         }
+    }
+
+    // ------------------------------------------------------- lyrics (LRC)
+
+    /** Synced lines (millisecond time to clean text) plus the plain text. */
+    private class SyncedLyrics(
+        val lines: List<Pair<Long, String>>,
+        val plainText: String,
+    )
+
+    /**
+     * Parses [lyrics] as LRC; null when it carries no usable synced line
+     * (plain text). Metadata tags and enhanced-LRC word tags are stripped,
+     * `[offset:]` is applied, repeated timestamps expand — exactly what
+     * [LrcParser] already does for display, so what is embedded is what
+     * the user saw. Empty timed lines (instrumental breaks) have no SYLT
+     * text and are dropped.
+     */
+    private fun parseSyncedLyrics(lyrics: String): SyncedLyrics? {
+        if (!lyrics.contains('[')) return null
+        val document = LrcParser.parse(lyrics)
+        val lines = document.lines.mapNotNull { line ->
+            val timeMs = line.timeMs ?: return@mapNotNull null
+            val text = line.text.trim()
+            if (text.isEmpty()) null else timeMs to text
+        }
+        if (lines.isEmpty()) return null
+        return SyncedLyrics(lines, document.plainText.trim())
+    }
+
+    /** `[mm:ss.cc]`, or `[mm:ss.ccc]` when the millisecond value needs it. */
+    private fun formatLrcTime(timeMs: Long): String {
+        val minutes = timeMs / 60_000
+        val seconds = (timeMs % 60_000) / 1_000
+        val fraction = if (timeMs % 10L == 0L) {
+            ((timeMs % 1_000) / 10).toString().padStart(2, '0')
+        } else {
+            (timeMs % 1_000).toString().padStart(3, '0')
+        }
+        return minutes.toString().padStart(2, '0') + ":" +
+            seconds.toString().padStart(2, '0') + "." + fraction
+    }
+
+    /**
+     * The form synced lyrics take after a SYLT write + read round trip:
+     * one `[mm:ss.cc]text` line per synced line. Plain text is itself.
+     */
+    private fun canonicalLyrics(lyrics: String): String {
+        val synced = parseSyncedLyrics(lyrics) ?: return lyrics.trim()
+        return synced.lines.joinToString("\n") { (timeMs, text) ->
+            "[" + formatLrcTime(timeMs) + "]" + text
+        }
+    }
+
+    /**
+     * True when [value] (read back from the file) represents the requested
+     * [change]. MP3 synced lyrics round-trip through SYLT, so both sides
+     * compare in canonical LRC form; every other format stores the text
+     * as-is and compares exactly.
+     */
+    private fun lyricsMatch(
+        change: String,
+        value: String,
+        format: AudioTagFormat,
+    ): Boolean = if (format == AudioTagFormat.MP3_ID3) {
+        canonicalLyrics(change) == canonicalLyrics(value)
+    } else {
+        change.trim() == value.trim()
     }
 
     // ------------------------------------------------------------- detection
@@ -781,7 +863,7 @@ object AudioTagCodec {
         var cursor = findTerminator(payload, 6, encoding)
         val out = StringBuilder()
         var lines = 0
-        while (cursor < payload.size && lines < 2_000) {
+        while (cursor < payload.size && lines < 20_000) {
             val textEnd = findTerminator(payload, cursor, encoding)
             if (textEnd > payload.size || textEnd + 4 > payload.size) break
             val termBytes = if (encoding == 1 || encoding == 2) 2 else 1
@@ -793,18 +875,12 @@ object AudioTagCodec {
             val timeMs = payload.be32(textEnd)
             cursor = textEnd + 4
             if (text.isEmpty()) continue
-            val minutes = timeMs / 60_000
-            val seconds = (timeMs % 60_000) / 1_000
-            val centis = (timeMs % 1_000) / 10
-            out.append('[')
-                .append(minutes.toString().padStart(2, '0')).append(':')
-                .append(seconds.toString().padStart(2, '0')).append('.')
-                .append(centis.toString().padStart(2, '0')).append(']')
-                .append(text.take(500)).append('\n')
+            out.append('[').append(formatLrcTime(timeMs)).append(']')
+                .append(text).append('\n')
             lines++
             if (out.length > MAX_LYRICS_CHARS) break
         }
-        return if (lines >= 2) out.toString().take(MAX_LYRICS_CHARS) else ""
+        return if (lines >= 1) out.toString().take(MAX_LYRICS_CHARS) else ""
     }
 
     private class ArtworkData(val bytes: ByteArray, val mimeType: String?, val isFrontCover: Boolean)
@@ -858,6 +934,48 @@ object AudioTagCodec {
         return out.toByteArray()
     }
 
+    /**
+     * SYLT payload: encoding + language + timestamp format 2 (absolute
+     * milliseconds) + content type 1 (lyrics) + empty descriptor, then
+     * (text, terminator, big-endian millisecond timestamp) per line.
+     * ID3v2.3 has no UTF-8, so its strings are UTF-16LE, each with its
+     * own BOM as the encoding byte promises.
+     */
+    private fun encodeSyltPayload(
+        version: Int,
+        lines: List<Pair<Long, String>>,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        if (version == 4) {
+            out.write(3) // UTF-8
+            out.write("eng".toByteArray(Charsets.US_ASCII))
+            out.write(2) // timestamps are milliseconds
+            out.write(1) // content type: lyrics
+            out.write(0) // empty descriptor
+            for ((timeMs, text) in lines) {
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.write(0)
+                out.writeBe32(timeMs.coerceIn(0L, 0xFFFF_FFFFL))
+            }
+        } else {
+            out.write(1) // UTF-16 with BOM
+            out.write("eng".toByteArray(Charsets.US_ASCII))
+            out.write(2)
+            out.write(1)
+            out.write(0)
+            out.write(0) // empty UTF-16 descriptor
+            for ((timeMs, text) in lines) {
+                out.write(0xFF)
+                out.write(0xFE)
+                out.write(text.toByteArray(Charset.forName("UTF-16LE")))
+                out.write(0)
+                out.write(0)
+                out.writeBe32(timeMs.coerceIn(0L, 0xFFFF_FFFFL))
+            }
+        }
+        return out.toByteArray()
+    }
+
     private fun encodeApicPayload(image: ByteArray, mimeType: String): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(0) // Latin-1 descriptor encoding
@@ -880,6 +998,9 @@ object AudioTagCodec {
         version: Int,
         changes: TagChanges,
         current: AudioTags,
+        // WAV keeps LRC text as-is in USLT instead of splitting it into
+        // SYLT + plain USLT the way MP3 does.
+        syltLyrics: Boolean = true,
     ): ByteArray {
         val removedIds = HashSet<String>()
         val newFrames = ArrayList<Id3Frame>()
@@ -930,9 +1051,30 @@ object AudioTagCodec {
             }
         }
         if (changes.lyrics != null) {
+            // Both lyric frames go, whichever kind replaces them: a stale
+            // SYLT would keep winning over a new plain USLT on read.
             removedIds.add("USLT")
+            removedIds.add("SYLT")
             if (changes.lyrics.isNotEmpty()) {
-                newFrames.add(Id3Frame("USLT", 0, encodeUsltPayload(version, changes.lyrics)))
+                val synced = if (syltLyrics) parseSyncedLyrics(changes.lyrics) else null
+                if (synced != null) {
+                    newFrames.add(
+                        Id3Frame("SYLT", 0, encodeSyltPayload(version, synced.lines)),
+                    )
+                    // Plain text alongside, for players without SYLT.
+                    if (synced.plainText.isNotEmpty()) {
+                        newFrames.add(
+                            Id3Frame(
+                                "USLT", 0,
+                                encodeUsltPayload(version, synced.plainText),
+                            ),
+                        )
+                    }
+                } else {
+                    newFrames.add(
+                        Id3Frame("USLT", 0, encodeUsltPayload(version, changes.lyrics)),
+                    )
+                }
             }
         }
         val artworkChanged = changes.removeArtwork || changes.artwork != null ||
@@ -1793,7 +1935,9 @@ object AudioTagCodec {
             if (existing == null || existing.truncated || existing.version !in 3..4) {
                 return null
             }
-            val tag = buildId3Tag(existing, existing.version, changes, current)
+            val tag = buildId3Tag(
+                existing, existing.version, changes, current, syltLyrics = false,
+            )
             chunks[id3Index] = WavChunk(chunks[id3Index].id, tag)
         } else if (needsId3) {
             val merged = TagChanges(
@@ -1812,7 +1956,7 @@ object AudioTagCodec {
                 artworkMimeType = changes.artworkMimeType ?: current.artworkMimeType,
                 removeArtwork = changes.removeArtwork,
             )
-            val tag = buildId3Tag(null, 4, merged, current)
+            val tag = buildId3Tag(null, 4, merged, current, syltLyrics = false)
             val dataIndex = chunks.indexOfFirst { it.id == "data" }
             chunks.add(
                 if (dataIndex >= 0) dataIndex else chunks.size,

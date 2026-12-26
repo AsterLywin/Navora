@@ -38,8 +38,6 @@
     <string name="sort_ascending">Ascending</string>
     <string name="sort_descending">Descending</string>
     <string name="action_rate">Rate</string>
-    <string name="rate_track_title">Rate this track</string>
-    <string name="clear_rating">Clear rating</string>
     <string name="track_stats">%1$d plays · %2$s listened</string>
     <string name="genre_empty">No genres yet</string>
     <string name="year_empty">No years yet</string>

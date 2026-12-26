@@ -329,6 +329,9 @@
     <string name="gesture_action_go_playlists">Go to playlists</string>
     <string name="gesture_action_stop">Stop</string>
     <string name="gesture_action_volume">Volume</string>
+    <string name="settings_gesture_tap">Tap on cover</string>
+    <string name="settings_gesture_long_press">Long press on cover</string>
+    <string name="gesture_action_tempo">Tempo (playback speed)</string>
     <string name="settings_group_shake">Shake It</string>
     <string name="settings_shake_enabled">Shake for next track</string>
     <string name="settings_shake_enabled_desc">Shake the phone while Navora is open to skip to the next track</string>

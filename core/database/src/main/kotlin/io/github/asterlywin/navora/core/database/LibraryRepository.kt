@@ -478,6 +478,13 @@ class LibraryRepository(private val db: NavoraDatabase) {
         bookmarkDao.observeAll().map { list -> list.map { it.toBookmark() } }
             .safeList("bookmarks")
 
+    /**
+     * Pull-to-refresh for the bookmark manager: drop bookmarks whose
+     * track left the library (the live flow re-emits on its own; this is
+     * the real cleanup a manual refresh can do).
+     */
+    suspend fun refreshBookmarks() = bookmarkDao.pruneOrphans()
+
     fun observeBookmarksForTrack(trackId: Long): Flow<List<Bookmark>> =
         bookmarkDao.observeForTrack(trackId).map { list -> list.map { it.toBookmark() } }
             .safeList("track bookmarks")

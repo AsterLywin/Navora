@@ -270,6 +270,13 @@ fun rememberTrackActions(
             onRemoveFromDevice = { tracks -> confirmDelete = tracks },
             onSendToPlaylists = onSendToPlaylists,
             onOpenQueue = onOpenQueue,
+            onSetRating = { track, stars ->
+                scope.launch {
+                    runCatching { repository.setRating(track.id, stars) }
+                        .onSuccess { controller.onTrackRated(track.id, stars) }
+                        .onFailure { Log.e(TAG, "Rating failed", it) }
+                }
+            },
         )
     }
 }

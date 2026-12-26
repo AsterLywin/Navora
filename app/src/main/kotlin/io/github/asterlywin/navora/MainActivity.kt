@@ -28,7 +28,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,6 +106,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.database.NavoraDatabase
 import io.github.asterlywin.navora.core.media.LyricsLoader
+import io.github.asterlywin.navora.core.media.LyricsSidecarWriter
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
 import io.github.asterlywin.navora.core.media.TagEditor
 import io.github.asterlywin.navora.core.model.Track
@@ -119,6 +119,7 @@ import io.github.asterlywin.navora.core.settingsschema.AppLanguage
 import io.github.asterlywin.navora.core.settingsschema.ScreenOrientation
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
+import io.github.asterlywin.navora.core.settingsschema.tempoAfterSteps
 import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
@@ -127,6 +128,8 @@ import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.LinearSeekBar
 import io.github.asterlywin.navora.core.ui.ShakeDetector
+import io.github.asterlywin.navora.core.ui.GestureFeedback
+import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
@@ -330,6 +333,7 @@ class AppContainer(context: Context) {
     val safLibrary = SafLibrary(context.applicationContext)
     val tagEditor = TagEditor(context.contentResolver, context.cacheDir)
     val lyricsLoader = LyricsLoader(context.contentResolver, tagEditor)
+    val lyricsSidecarWriter = LyricsSidecarWriter(context.contentResolver)
     val controller = ServicePlaybackController(context)
     val networkStore = NetworkSourceStore(context, CredentialStore(context))
     // Phase 7: online lyrics, GitHub updates, installed file themes.
@@ -435,6 +439,23 @@ private fun NavoraApp(
         }
     }
     var addToPlaylistTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    // Batch-3 gesture feedback flash: one host-owned state rendered over
+    // both now-playing and the mini-player, auto-hidden here so every
+    // surface shows the same pill for the same time.
+    var gestureFeedback by remember { mutableStateOf<GestureFeedback?>(null) }
+    LaunchedEffect(gestureFeedback?.id) {
+        if (gestureFeedback != null) {
+            kotlinx.coroutines.delay(900)
+            gestureFeedback = null
+        }
+    }
+    fun showGestureFeedback(
+        action: GestureAction,
+        valueText: String? = null,
+        direction: Int = 0,
+    ) {
+        gestureFeedback = GestureFeedback(action, valueText, direction)
+    }
     // W6 gestures + shake (audit §4-6). Every action is a real capability.
     fun volumeSteps(steps: Int) {
         if (steps == 0) return
@@ -447,10 +468,63 @@ private fun NavoraApp(
                 0,
             )
         }
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            .coerceAtLeast(1)
+        val percent = audio.getStreamVolume(AudioManager.STREAM_MUSIC) *
+            100 / max
+        showGestureFeedback(
+            GestureAction.VOLUME,
+            valueText = "$percent%",
+            direction = if (steps > 0) 1 else -1,
+        )
+    }
+    fun tempoSteps(steps: Int) {
+        if (steps == 0) return
+        val current = container.settingsStore.settings.value.speed
+        val next = tempoAfterSteps(current, steps)
+        if (next != current) {
+            container.settingsStore.update { it.copy(speed = next) }
+        }
+        showGestureFeedback(
+            GestureAction.TEMPO,
+            valueText = "%.2f×".format(next),
+            direction = if (steps > 0) 1 else -1,
+        )
     }
     fun gestureAction(action: GestureAction) {
         val controller = container.controller
-        val track = controller.state.value.currentTrack
+        val state = controller.state.value
+        val track = state.currentTrack
+        // Feedback first for value-bearing actions (seek target), plain
+        // icon+label for the rest; VOLUME/TEMPO flash from their steppers.
+        when (action) {
+            GestureAction.SEEK_FORWARD, GestureAction.SEEK_BACKWARD -> {
+                val stepMs = container.settingsStore.settings.value
+                    .seekStepSeconds.coerceIn(5, 60) * 1_000L
+                val target = if (action == GestureAction.SEEK_FORWARD) {
+                    (state.positionMs + stepMs)
+                        .coerceAtMost(state.durationMs.coerceAtLeast(0L))
+                } else {
+                    (state.positionMs - stepMs).coerceAtLeast(0L)
+                }
+                showGestureFeedback(
+                    action,
+                    valueText = formatDuration(target),
+                    direction = if (action == GestureAction.SEEK_FORWARD) {
+                        1
+                    } else {
+                        -1
+                    },
+                )
+            }
+            GestureAction.PLAY_PAUSE -> showGestureFeedback(
+                action,
+                direction = if (state.isPlaying) -1 else 1,
+            )
+            GestureAction.VOLUME, GestureAction.TEMPO,
+            GestureAction.NONE -> Unit
+            else -> showGestureFeedback(action)
+        }
         when (action) {
             GestureAction.NONE -> Unit
             GestureAction.PLAY_PAUSE -> controller.togglePlayPause()
@@ -484,6 +558,7 @@ private fun NavoraApp(
             GestureAction.GO_TO_PLAYLISTS -> navigate(Destination.PLAYLISTS)
             GestureAction.STOP -> controller.stop()
             GestureAction.VOLUME -> volumeSteps(1)
+            GestureAction.TEMPO -> tempoSteps(1)
         }
     }
     // Shake for next track; sensor only registered while enabled.
@@ -504,6 +579,7 @@ private fun NavoraApp(
                         )
                     ) {
                         container.controller.next()
+                        showGestureFeedback(GestureAction.NEXT_TRACK)
                     }
                 }
 
@@ -579,22 +655,24 @@ private fun NavoraApp(
         container.controller.ensureStarted()
     }
 
-    fun rescan() {
-        scope.launch {
-            scanning = true
-            try {
-                // Scan failure is shown to the user, never a crash and never
-                // a silently empty library.
-                scanFailed = container.localSource.refresh().isFailure
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("NavoraApp", "Rescan failed", e)
-                scanFailed = true
-            } finally {
-                scanning = false
-            }
+    suspend fun rescanNow() {
+        scanning = true
+        try {
+            // Scan failure is shown to the user, never a crash and never
+            // a silently empty library.
+            scanFailed = container.localSource.refresh().isFailure
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("NavoraApp", "Rescan failed", e)
+            scanFailed = true
+        } finally {
+            scanning = false
         }
+    }
+
+    fun rescan() {
+        scope.launch { rescanNow() }
     }
 
     suspend fun scanSafRoot(root: String): Result<Int> {
@@ -1095,6 +1173,8 @@ private fun NavoraApp(
                         onOpen = { nowPlayingOpen = true },
                         onGestureAction = { gestureAction(it) },
                         onVolumeSteps = { volumeSteps(it) },
+                        onTempoSteps = { tempoSteps(it) },
+                        gestureFeedback = gestureFeedback,
                     )
                 }
                 if (!wideLayout) {
@@ -1208,6 +1288,8 @@ private fun NavoraApp(
                         onAddToPlaylist = { addToPlaylistTracks = it },
                         trackActions = trackActions,
                         onTrackPlayed = { nowPlayingOpen = true },
+                        refreshing = scanning,
+                        onRefresh = { rescanNow() },
                     )
                 }
                 Destination.PLAYLISTS -> PlaylistsScreen(
@@ -1558,6 +1640,8 @@ private fun NavoraApp(
                         container.onlineLyrics.accept(track, candidate)
                     },
                     onlineLyricsAuto = settings.onlineLyricsAuto,
+                    tagEditor = container.tagEditor,
+                    lyricsSidecarWriter = container.lyricsSidecarWriter,
                     trackActions = trackActions,
                     wordByWordLyrics = settings.wordByWordLyrics,
                     speed = settings.speed,
@@ -1568,6 +1652,14 @@ private fun NavoraApp(
                     gestureActions = settings.gestureActions,
                     onGestureAction = { gestureAction(it) },
                     onVolumeSteps = { volumeSteps(it) },
+                    onTempoSteps = { tempoSteps(it) },
+                    gestureFeedback = gestureFeedback,
+                    onGestureFeedback = { gestureFeedback = it },
+                    seekStepSeconds = settings.seekStepSeconds,
+                    dspSettings = settings.dsp,
+                    onDspSettingsChange = { dsp ->
+                        container.settingsStore.update { it.withDsp(dsp) }
+                    },
                     )
                         }
                     }
@@ -1720,7 +1812,9 @@ private fun NavoraApp(
 /**
  * Mini-player at audit density (§4.2): linear seek 13.3dp full width above a
  * 64dp bar — cover 50dp, title 14.7sp, artist+album 10.7sp, prev/next 32dp,
- * play 37.3dp. Tapping the text area opens the now-playing layer.
+ * play 37.3dp. The whole bar (cover included) is the gesture zone:
+ * tap opens now-playing, swipe/double-tap/scroll run their assigned
+ * actions, and the transport buttons keep their own presses.
  */
 @Composable
 private fun MiniPlayerHost(
@@ -1731,6 +1825,8 @@ private fun MiniPlayerHost(
     onOpen: () -> Unit,
     onGestureAction: (GestureAction) -> Unit,
     onVolumeSteps: (Int) -> Unit,
+    onTempoSteps: (Int) -> Unit = {},
+    gestureFeedback: GestureFeedback? = null,
 ) {
     val playback by container.controller.state.collectAsStateWithLifecycle()
     if (playback.currentTrack == null) return
@@ -1746,6 +1842,8 @@ private fun MiniPlayerHost(
         gestureActions = gestureActions,
         onGestureAction = onGestureAction,
         onVolumeSteps = onVolumeSteps,
+        onTempoSteps = onTempoSteps,
+        gestureFeedback = gestureFeedback,
     )
     CrackDivider()
 }
@@ -1766,6 +1864,8 @@ internal fun MiniPlayer(
         > = io.github.asterlywin.navora.core.settingsschema.DEFAULT_GESTURE_ACTIONS,
     onGestureAction: (GestureAction) -> Unit = {},
     onVolumeSteps: (Int) -> Unit = {},
+    onTempoSteps: (Int) -> Unit = {},
+    gestureFeedback: GestureFeedback? = null,
 ) {
     val track = playback.currentTrack ?: return
     val seekLabel = stringResource(R.string.mini_seek)
@@ -1795,10 +1895,22 @@ internal fun MiniPlayer(
                 .fillMaxWidth()
                 .height(13.3.dp),
         )
+        Box {
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                // Whole bar incl. cover is the gesture zone. Tap opens
+                // (delayed only while a double-tap could still land);
+                // transport buttons consume their own presses first.
+                .coverGestures(
+                    enabled = gesturesEnabled,
+                    actions = gestureActions,
+                    onAction = onGestureAction,
+                    onVolumeSteps = onVolumeSteps,
+                    onTempoSteps = onTempoSteps,
+                    onTap = onOpen,
+                )
                 .padding(horizontal = 5.3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1806,14 +1918,6 @@ internal fun MiniPlayer(
             Column(
                 Modifier
                     .weight(1f)
-                    // Horizontal swipe = assigned swipe action; tap still opens.
-                    .coverGestures(
-                        enabled = gesturesEnabled,
-                        actions = gestureActions,
-                        onAction = onGestureAction,
-                        onVolumeSteps = onVolumeSteps,
-                    )
-                    .clickable(onClick = onOpen)
                     .padding(horizontal = 10.dp),
             ) {
                 Text(
@@ -1880,6 +1984,11 @@ internal fun MiniPlayer(
             }
             }
             }
+        }
+        GestureFeedbackOverlay(
+            feedback = gestureFeedback,
+            modifier = Modifier.align(Alignment.Center),
+        )
         }
     }
 }

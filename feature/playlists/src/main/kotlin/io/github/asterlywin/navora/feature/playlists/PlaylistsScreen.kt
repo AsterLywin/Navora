@@ -100,6 +100,7 @@ import io.github.asterlywin.navora.core.ui.NavoraConfirmDialog
 import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
+import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.NavoraInputDialog
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
 import io.github.asterlywin.navora.core.ui.SelectionMarker
@@ -550,13 +551,38 @@ fun PlaylistsScreen(
                     }
                 }
             }
+            var refreshing by remember { mutableStateOf(false) }
+            NavoraPullToRefresh(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    if (!refreshing) {
+                        scope.launch {
+                            refreshing = true
+                            runCatching { repository.refreshSmartPlaylists() }
+                                .onFailure {
+                                    Log.e(TAG, "Playlist refresh failed", it)
+                                }
+                            refreshing = false
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
             if (playlists.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = stringResource(R.string.playlists_empty),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                LazyColumn(Modifier.fillMaxSize()) {
+                    item {
+                        Box(
+                            Modifier.fillParentMaxSize().padding(32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.playlists_empty),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
@@ -881,6 +907,7 @@ fun PlaylistsScreen(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -1578,16 +1605,44 @@ private fun PlaylistDetail(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
+        var refreshing by remember(playlist.id) { mutableStateOf(false) }
+        NavoraPullToRefresh(
+            isRefreshing = refreshing,
+            onRefresh = {
+                if (!refreshing) {
+                    scope.launch {
+                        refreshing = true
+                        runCatching {
+                            repository.updatePlaylistContent(playlist.id)
+                        }.onFailure {
+                            Log.e(TAG, "Playlist content refresh failed", it)
+                        }
+                        refreshing = false
+                    }
+                }
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         if (shown.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    text = stringResource(R.string.playlists_detail_empty),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            LazyColumn(Modifier.fillMaxSize()) {
+                item {
+                    Box(
+                        Modifier.fillParentMaxSize().padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.playlists_detail_empty,
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                    }
+                }
             }
         } else {
-            Box(Modifier.weight(1f)) {
+            Box(Modifier.fillMaxSize()) {
                 ProfessionalTrackList(
                     tracks = shown,
                     showQueueNumbers = showNumbers,
@@ -1640,6 +1695,10 @@ private fun PlaylistDetail(
                             },
                             removeFromDevice = trackActions?.let {
                                 { it.onRemoveFromDevice(selected) }
+                            },
+                            rating = track.rating,
+                            onSetRating = trackActions?.let { actions ->
+                                { stars -> actions.onSetRating(track, stars) }
                             },
                         )
                     },
@@ -1697,6 +1756,10 @@ private fun PlaylistDetail(
                             },
                             removeFromDevice = trackActions?.let {
                                 { it.onRemoveFromDevice(selected) }
+                            },
+                            rating = track.rating,
+                            onSetRating = trackActions?.let { actions ->
+                                { stars -> actions.onSetRating(track, stars) }
                             },
                         )
                     },
@@ -1797,6 +1860,7 @@ actions.onSendToPlaylists(selection.selectedTracks(shown))
                     )
                 }
             }
+        }
         }
     }
     if (templateSortOpen) {

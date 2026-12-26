@@ -75,4 +75,41 @@ class SettingsW6Test {
         assertEquals(DEFAULT_GESTURE_ACTIONS, old.gestureActions)
         assertEquals(false, old.shakeEnabled)
     }
+
+    @Test
+    fun `tap and long press slots default unassigned and round trip`() {
+        assertEquals(
+            GestureAction.NONE,
+            DEFAULT_GESTURE_ACTIONS[GestureSlot.TAP],
+        )
+        assertEquals(
+            GestureAction.NONE,
+            DEFAULT_GESTURE_ACTIONS[GestureSlot.LONG_PRESS],
+        )
+        val custom = DEFAULT_GESTURE_ACTIONS +
+            (GestureSlot.TAP to GestureAction.PLAY_PAUSE) +
+            (GestureSlot.LONG_PRESS to GestureAction.TOGGLE_FAVORITE) +
+            (GestureSlot.SCROLL_VERTICALLY to GestureAction.TEMPO)
+        assertEquals(custom, decodeGestureActions(encodeGestureActions(custom)))
+        // A pre-batch-3 backup (9 slots) decodes with the new slots NONE.
+        val old = decodeGestureActions(
+            "SWIPE_LEFT_TO_RIGHT=PREVIOUS_TRACK;SCROLL_VERTICALLY=VOLUME",
+        )
+        assertEquals(GestureAction.NONE, old[GestureSlot.TAP])
+        assertEquals(GestureAction.NONE, old[GestureSlot.LONG_PRESS])
+        assertEquals(11, old.size)
+    }
+
+    @Test
+    fun `tempo steps are exact and clamped to playback range`() {
+        assertEquals(1.05f, tempoAfterSteps(1f, 1), 0.0001f)
+        assertEquals(0.95f, tempoAfterSteps(1f, -1), 0.0001f)
+        // No float drift over many steps.
+        var speed = 1f
+        repeat(20) { speed = tempoAfterSteps(speed, 1) }
+        assertEquals(2f, speed, 0.0001f)
+        assertEquals(3f, tempoAfterSteps(2.95f, 10), 0.0001f)
+        assertEquals(0.25f, tempoAfterSteps(0.3f, -10), 0.0001f)
+        assertEquals(1.05f, tempoAfterSteps(Float.NaN, 1), 0.0001f)
+    }
 }

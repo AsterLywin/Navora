@@ -214,6 +214,19 @@ class QueueManagerTest {
     }
 
     @Test
+    fun `updateRating refreshes every queued copy and clamps`() {
+        val q = QueueManager()
+        q.setQueue(listOf(track(1), track(2), track(1)), startIndex = 0)
+        q.updateRating(1, 4)
+        assertEquals(listOf(4, 0, 4), q.queue.map { it.rating })
+        assertEquals(listOf(4, 0, 4), q.originalQueue.map { it.rating })
+        q.updateRating(1, 99)
+        assertEquals(5, q.current?.rating)
+        q.updateRating(1, 0)
+        assertEquals(0, q.current?.rating)
+    }
+
+    @Test
     fun `empty queue is safe`() {
         val q = QueueManager()
         assertNull(q.advanceOnEnded())

@@ -63,6 +63,70 @@ class GesturesTest {
     }
 
     @Test
+    fun `fast short flick flings, slow short drag does not`() {
+        // 30px travel (< 48 threshold, >= 24 fling minimum) at high
+        // velocity in the travel direction = swipe.
+        assertEquals(
+            GestureSlot.SWIPE_RIGHT_TO_LEFT,
+            GestureClassifier.swipeOrFlingSlot(
+                dx = -30f, dy = 4f,
+                velocityXPxPerSec = -900f, velocityYPxPerSec = 0f,
+                thresholdPx = 48f, flingMinPx = 24f,
+                flingVelocityPxPerSec = 400f,
+            ),
+        )
+        // Same travel, slow release: no swipe.
+        assertNull(
+            GestureClassifier.swipeOrFlingSlot(
+                dx = -30f, dy = 4f,
+                velocityXPxPerSec = -100f, velocityYPxPerSec = 0f,
+                thresholdPx = 48f, flingMinPx = 24f,
+                flingVelocityPxPerSec = 400f,
+            ),
+        )
+        // Flick back toward the start is not a swipe.
+        assertNull(
+            GestureClassifier.swipeOrFlingSlot(
+                dx = -30f, dy = 4f,
+                velocityXPxPerSec = 900f, velocityYPxPerSec = 0f,
+                thresholdPx = 48f, flingMinPx = 24f,
+                flingVelocityPxPerSec = 400f,
+            ),
+        )
+        // Too short even for a fling.
+        assertNull(
+            GestureClassifier.swipeOrFlingSlot(
+                dx = -10f, dy = 0f,
+                velocityXPxPerSec = -2000f, velocityYPxPerSec = 0f,
+                thresholdPx = 48f, flingMinPx = 24f,
+                flingVelocityPxPerSec = 400f,
+            ),
+        )
+        // Past the threshold the slot fires regardless of velocity.
+        assertEquals(
+            GestureSlot.SWIPE_BOTTOM_TO_TOP,
+            GestureClassifier.swipeOrFlingSlot(
+                dx = 0f, dy = -60f,
+                velocityXPxPerSec = 0f, velocityYPxPerSec = 0f,
+                thresholdPx = 48f, flingMinPx = 24f,
+                flingVelocityPxPerSec = 400f,
+            ),
+        )
+    }
+
+    @Test
+    fun `transport hold seek repeats accelerate and cap`() {
+        assertEquals(333L, TransportSeek.REPEAT_MS)
+        assertEquals(15_000L, TransportSeek.stepMs(15_000L, 0))
+        assertEquals(15_000L, TransportSeek.stepMs(15_000L, 2))
+        assertEquals(30_000L, TransportSeek.stepMs(15_000L, 3))
+        assertEquals(45_000L, TransportSeek.stepMs(15_000L, 6))
+        // Capped at x8 however long the hold.
+        assertEquals(120_000L, TransportSeek.stepMs(15_000L, 100))
+        assertEquals(0L, TransportSeek.stepMs(0L, 5))
+    }
+
+    @Test
     fun `shake needs two peaks then cools down`() {
         val detector = ShakeDetector(sensitivity = 5)
         // Resting gravity never triggers.

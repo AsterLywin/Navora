@@ -730,6 +730,117 @@ class AudioTagsTest {
         assertFalse(tags.lyrics.contains("plain line"))
     }
 
+    // ------------------------------------------------------ lyrics embed
+
+    private val syncedLrc: String =
+        "[ti:Song]\n[offset:+100]\n" +
+            "[00:10.10]<00:10.10>خط <00:10.60>اول\n" +
+            "[00:20.505]second line\n[00:30.00]third"
+
+    @Test
+    fun `mp3 synced lyrics embed as sylt plus plain uslt and round trip`() {
+        val output = successBytes(
+            AudioTagCodec.write(sampleMp3(), TagChanges(lyrics = syncedLrc)),
+        )
+        assertTrue(output.containsSubsequence("SYLT".toByteArray(Charsets.US_ASCII)))
+        // USLT carries the stripped plain text for players without SYLT.
+        assertTrue(
+            output.containsSubsequence(
+                "خط اول\nsecond line\nthird".toByteArray(Charsets.UTF_8),
+            ),
+        )
+        val tags = AudioTagCodec.read(output)
+        assertEquals("عنوان قدیمی", tags.title)
+        // Offset applied, word tags stripped, millisecond precision kept.
+        assertEquals(
+            "[00:10.00]خط اول\n[00:20.405]second line\n[00:29.90]third\n",
+            tags.lyrics,
+        )
+        assertTrue(output.copyOfRange(output.size - fakeMp3Audio.size, output.size)
+            .contentEquals(fakeMp3Audio))
+    }
+
+    @Test
+    fun `mp3 id3v23 synced lyrics embed utf16 sylt and round trip`() {
+        val output = successBytes(
+            AudioTagCodec.write(
+                sampleMp3(version = 3),
+                TagChanges(lyrics = "[00:01.00]خط یک\n[01:02.50]خط دو"),
+            ),
+        )
+        assertTrue(output.containsSubsequence("SYLT".toByteArray(Charsets.US_ASCII)))
+        assertEquals(
+            "[00:01.00]خط یک\n[01:02.50]خط دو\n",
+            AudioTagCodec.read(output).lyrics,
+        )
+    }
+
+    @Test
+    fun `mp3 plain lyrics replace sylt and deleting lyrics removes both`() {
+        val synced = successBytes(
+            AudioTagCodec.write(sampleMp3(), TagChanges(lyrics = syncedLrc)),
+        )
+        val plain = successBytes(
+            AudioTagCodec.write(synced, TagChanges(lyrics = "متن ساده\nخط دوم")),
+        )
+        assertFalse(plain.containsSubsequence("SYLT".toByteArray(Charsets.US_ASCII)))
+        assertEquals("متن ساده\nخط دوم", AudioTagCodec.read(plain).lyrics)
+
+        val deleted = successBytes(
+            AudioTagCodec.write(synced, TagChanges(lyrics = "")),
+        )
+        assertFalse(deleted.containsSubsequence("SYLT".toByteArray(Charsets.US_ASCII)))
+        assertFalse(deleted.containsSubsequence("USLT".toByteArray(Charsets.US_ASCII)))
+        assertEquals("", AudioTagCodec.read(deleted).lyrics)
+    }
+
+    @Test
+    fun `mp3 single synced line round trips and re-embed is a no-op`() {
+        val output = successBytes(
+            AudioTagCodec.write(sampleMp3(), TagChanges(lyrics = "[00:05.00]تنها خط")),
+        )
+        assertEquals("[00:05.00]تنها خط\n", AudioTagCodec.read(output).lyrics)
+        // Same lyrics in another LRC spelling (metadata added) already
+        // match the embedded SYLT: the file is returned untouched.
+        assertArrayEquals(
+            output,
+            successBytes(
+                AudioTagCodec.write(
+                    output,
+                    TagChanges(lyrics = "[ti:X]\n[00:05.00]تنها خط"),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `flac synced lyrics keep lrc text as-is in lyrics field`() {
+        val output = successBytes(
+            AudioTagCodec.write(sampleFlac(), TagChanges(lyrics = syncedLrc)),
+        )
+        assertTrue(
+            output.containsSubsequence("LYRICS=$syncedLrc".toByteArray(Charsets.UTF_8)),
+        )
+        assertEquals(syncedLrc, AudioTagCodec.read(output).lyrics)
+        assertEquals("آهنگ فلک", AudioTagCodec.read(output).title)
+
+        val plain = successBytes(
+            AudioTagCodec.write(output, TagChanges(lyrics = "متن ساده فلک")),
+        )
+        assertEquals("متن ساده فلک", AudioTagCodec.read(plain).lyrics)
+    }
+
+    @Test
+    fun `wav synced lyrics keep lrc text as-is without sylt`() {
+        val output = successBytes(
+            AudioTagCodec.write(sampleWav(), TagChanges(lyrics = syncedLrc)),
+        )
+        assertFalse(output.containsSubsequence("SYLT".toByteArray(Charsets.US_ASCII)))
+        assertEquals(syncedLrc, AudioTagCodec.read(output).lyrics)
+        assertEquals("آهنگ ویو", AudioTagCodec.read(output).title)
+        assertTrue(output.containsSubsequence(fakeWavData))
+    }
+
     @Test
     fun `frame timed sylt is ignored not shown out of sync`() {
         val frames = textFrame("TIT2", "Song") +

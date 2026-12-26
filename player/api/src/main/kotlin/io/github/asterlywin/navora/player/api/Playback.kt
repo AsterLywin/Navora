@@ -145,6 +145,11 @@ interface PlaybackController {
     fun toggleFavoriteCurrent() {}
     /** Stop playback and clear the queue (the "exit" command). */
     fun stopAndClear() {}
+    /**
+     * A rating was just persisted for [trackId]; refresh any queued copy so
+     * now-playing/queue surfaces show it without rebuilding the queue.
+     */
+    fun onTrackRated(trackId: Long, rating: Int) {}
 }
 
 /** Every extended command a remote surface (widget, Tile, Auto, headset,

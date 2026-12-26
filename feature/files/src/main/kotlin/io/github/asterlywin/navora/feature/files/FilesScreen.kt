@@ -90,6 +90,7 @@ import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.DiscEmblem
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
+import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.player.api.PlaybackController
@@ -229,7 +230,8 @@ fun FilesScreen(
             roots.associateWith { safLibrary.hasPersistedPermission(it) }
         }
     }
-    LaunchedEffect(level) {
+    var reloadCounter by remember { mutableStateOf(0) }
+    LaunchedEffect(level, reloadCounter) {
         if (level == null) {
             entries = emptyList()
             return@LaunchedEffect
@@ -555,6 +557,11 @@ fun FilesScreen(
                         )
                     }
                 }
+                NavoraPullToRefresh(
+                    isRefreshing = false,
+                    onRefresh = { permissionRefresh++ },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
                 LazyColumn(Modifier.fillMaxSize()) {
                     itemsIndexed(roots, key = { _, it -> it }) { _, root ->
                         val hasPermission = rootPermissions[root] ?: true
@@ -622,21 +629,44 @@ fun FilesScreen(
                         }
                     }
                 }
+                }
             } else {
+                // Pull reloads the current folder listing from SAF.
+                NavoraPullToRefresh(
+                    isRefreshing = loading,
+                    onRefresh = { reloadCounter++ },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
                 when {
-                    loading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                        CircularProgressIndicator()
+                    loading && entries.isEmpty() ->
+                        Box(Modifier.fillMaxSize(), Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    loadFailed -> LazyColumn(Modifier.fillMaxSize()) {
+                        item {
+                            Text(
+                                text = stringResource(
+                                    R.string.files_load_failed,
+                                ),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
                     }
-                    loadFailed -> Text(
-                        text = stringResource(R.string.files_load_failed),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    visibleEntries.isEmpty() -> Text(
-                        text = stringResource(R.string.files_empty_folder),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    visibleEntries.isEmpty() ->
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            item {
+                                Text(
+                                    text = stringResource(
+                                        R.string.files_empty_folder,
+                                    ),
+                                    style = MaterialTheme.typography
+                                        .bodyLarge,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                        }
                     else -> LazyColumn(Modifier.fillMaxSize()) {
                         itemsIndexed(visibleEntries, key = { _, it -> it.uri }) { _, entry ->
                             Row(
@@ -732,6 +762,7 @@ fun FilesScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

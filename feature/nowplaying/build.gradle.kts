@@ -44,6 +44,7 @@ dependencies {
     implementation(project(":core:playlist-format"))
     implementation(project(":core:ui"))
     implementation(project(":core:lyrics"))
+    implementation(project(":core:media"))
     implementation(project(":player:api"))
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))

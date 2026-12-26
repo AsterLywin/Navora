@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Check
@@ -34,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -263,13 +264,25 @@ fun TrackRow(
                     }
                     if (track.rating > 0) {
                         if (subtitle.isNotEmpty()) Spacer(Modifier.width(6.dp))
-                        repeat(track.rating.coerceIn(0, 5)) {
-                            Icon(
-                                imageVector = Icons.Filled.Star,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(11.dp),
-                            )
+                        // Inline in the subtitle line: rated rows keep the
+                        // fixed 53.3dp height, unrated rows show nothing.
+                        val ratingDescription = stringResource(
+                            R.string.rating_stars,
+                            track.rating.coerceIn(0, 5),
+                        )
+                        Row(
+                            Modifier.semantics {
+                                contentDescription = ratingDescription
+                            },
+                        ) {
+                            repeat(track.rating.coerceIn(0, 5)) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = null,
+                                    tint = NavoraIdentity.LiveRed,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
                         }
                     }
                     if (track.playCount > 0) {
@@ -337,30 +350,5 @@ fun formatDuration(durationMs: Long): String {
         "%d:%02d:%02d".format(hours, minutes, seconds)
     } else {
         "%d:%02d".format(minutes, seconds)
-    }
-}
-
-/** Five-star rating picker; filled stars in silver, empty ones outlined. */
-@Composable
-fun RatingStars(
-    rating: Int,
-    onRate: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(modifier) {
-        for (star in 1..5) {
-            IconButton(onClick = { onRate(star) }) {
-                Icon(
-                    imageVector = if (star <= rating) {
-                        Icons.Filled.Star
-                    } else {
-                        Icons.Outlined.StarBorder
-                    },
-                    contentDescription = stringResource(R.string.rating_stars, star),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp),
-                )
-            }
-        }
     }
 }

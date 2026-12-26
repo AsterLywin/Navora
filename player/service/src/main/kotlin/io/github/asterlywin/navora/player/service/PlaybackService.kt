@@ -28,6 +28,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Rating
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -1325,6 +1326,79 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Refresh queued copies after a rating was persisted elsewhere (UI
+     * picker/menu), and point the live media item's user rating at the new
+     * value so session controllers see it too.
+     */
+    fun applyRatingToQueue(trackId: Long, rating: Int) {
+        queueManager.updateRating(trackId, rating)
+        if (queueManager.current?.id == trackId) {
+            updateCurrentUserRating(rating)
+        }
+        publishState()
+    }
+
+    private fun updateCurrentUserRating(rating: Int) {
+        runCatching {
+            val index = player.currentMediaItemIndex
+            val item = player.currentMediaItem
+            if (item != null && index in 0 until player.mediaItemCount) {
+                player.replaceMediaItem(
+                    index,
+                    item.buildUpon()
+                        .setMediaMetadata(
+                            item.mediaMetadata.buildUpon()
+                                .setUserRating(userRatingOf(rating))
+                                .build(),
+                        )
+                        .build(),
+                )
+            }
+        }.onFailure { Log.e(TAG, "User rating metadata update failed", it) }
+    }
+
+    /**
+     * Media-session rating (docs/RATING-fa.md): star/percentage ratings go
+     * to the database rating, heart toggles favorites exactly as AIMP's
+     * session handler does. [mediaId] null means the current track.
+     */
+    private fun handleSessionRating(
+        mediaId: String?,
+        rating: Rating,
+    ): ListenableFuture<SessionResult> {
+        val action = sessionRatingAction(rating)
+        if (action is SessionRatingAction.Unsupported) {
+            return Futures.immediateFuture(
+                SessionResult(SessionError.ERROR_NOT_SUPPORTED),
+            )
+        }
+        val trackId = mediaId?.let { trackIdFromMediaId(it) }
+            ?: queueManager.current?.id
+            ?: return Futures.immediateFuture(
+                SessionResult(SessionError.ERROR_BAD_VALUE),
+            )
+        return future {
+            when (action) {
+                is SessionRatingAction.SetStars -> {
+                    repository.setRating(trackId, action.stars)
+                    applyRatingToQueue(trackId, action.stars)
+                }
+                is SessionRatingAction.SetFavorite -> {
+                    repository.setFavorite(trackId, action.favorite)
+                    favoriteOverrides[trackId] = action.favorite
+                    publishState()
+                    runCatching { triggerNotificationUpdate() }
+                        .onFailure {
+                            Log.e(TAG, "Notification update failed", it)
+                        }
+                }
+                SessionRatingAction.Unsupported -> Unit
+            }
+            SessionResult(SessionResult.RESULT_SUCCESS)
+        }
+    }
+
     fun stopAndClear() {
         flushItemStats(completed = false)
         saveAutoBookmark()
@@ -2195,6 +2269,7 @@ class PlaybackService : MediaLibraryService() {
                         cachedArtworkFile(uri)?.let { Uri.fromFile(it) }
                             ?: artworkUri?.let { Uri.parse(it) },
                     )
+                    .setUserRating(userRatingOf(rating))
                     .build(),
             )
             .build()
@@ -2286,6 +2361,9 @@ class PlaybackService : MediaLibraryService() {
                     .setIsBrowsable(isBrowsable)
                     .setIsPlayable(isPlayable)
                     .setMediaType(mediaType)
+                    .apply {
+                        track?.let { setUserRating(userRatingOf(it.rating)) }
+                    }
                     .build(),
             )
         track?.let { builder.setUri(Uri.parse(it.uri)) }
@@ -2457,6 +2535,19 @@ class PlaybackService : MediaLibraryService() {
             }
             return true
         }
+
+        override fun onSetRating(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            rating: Rating,
+        ): ListenableFuture<SessionResult> = handleSessionRating(null, rating)
+
+        override fun onSetRating(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaId: String,
+            rating: Rating,
+        ): ListenableFuture<SessionResult> = handleSessionRating(mediaId, rating)
 
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,

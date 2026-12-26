@@ -38,8 +38,6 @@
     <string name="sort_ascending">صعودی</string>
     <string name="sort_descending">نزولی</string>
     <string name="action_rate">امتیاز بده</string>
-    <string name="rate_track_title">به این آهنگ امتیاز بده</string>
-    <string name="clear_rating">حذف امتیاز</string>
     <string name="track_stats">%1$d بار پخش · %2$s شنیده شده</string>
     <string name="genre_empty">هنوز ژانری نیست</string>
     <string name="year_empty">هنوز سالی نیست</string>

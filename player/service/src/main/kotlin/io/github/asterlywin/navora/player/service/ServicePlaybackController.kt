@@ -147,6 +147,8 @@ class ServicePlaybackController(context: Context) : PlaybackController {
     override fun previousAlbum() = command { it.previousAlbum() }
     override fun toggleFavoriteCurrent() = command { it.toggleFavoriteCurrent() }
     override fun stopAndClear() = command { it.stopAndClear() }
+    override fun onTrackRated(trackId: Long, rating: Int) =
+        command { it.applyRatingToQueue(trackId, rating) }
 
     /** Settings -> service: automatic resume bookmarks on/off. */
     fun setAutoBookmarkEnabled(enabled: Boolean) =

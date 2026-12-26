@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.feature.nowplaying
 
 import android.content.Intent
+import android.util.Log
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -78,6 +79,7 @@ import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.NavoraInputDialog
+import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
 import io.github.asterlywin.navora.core.ui.SelectionMarker
@@ -449,6 +451,10 @@ fun QueueManagerScreen(
                                         .filter { state.queue[it].id == item.id }
                                         .forEach { controller.removeFromQueue(it) }
                                 },
+                                rating = item.rating,
+                                onSetRating = trackActions?.let { actions ->
+                                    { stars -> actions.onSetRating(item, stars) }
+                                },
                             )
                         },
                         onReorder = { order ->
@@ -617,16 +623,38 @@ fun BookmarkManagerScreen(
                 }
             }
         }
+        var refreshing by remember { mutableStateOf(false) }
+        NavoraPullToRefresh(
+            isRefreshing = refreshing,
+            onRefresh = {
+                if (!refreshing) {
+                    scope.launch {
+                        refreshing = true
+                        runCatching { repository.refreshBookmarks() }
+                            .onFailure {
+                                Log.e("BookmarkManager", "Refresh failed", it)
+                            }
+                        refreshing = false
+                    }
+                }
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         if (bookmarks.isEmpty()) {
-            Box(
-                Modifier.fillMaxSize().padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.bookmarks_none),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            LazyColumn(Modifier.fillMaxSize()) {
+                item {
+                    Box(
+                        Modifier.fillParentMaxSize().padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.bookmarks_none),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                    }
+                }
             }
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
@@ -887,6 +915,7 @@ fun BookmarkManagerScreen(
                     }
                 }
             }
+        }
         }
     }
 

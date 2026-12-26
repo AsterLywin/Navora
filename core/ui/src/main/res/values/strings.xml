@@ -3,6 +3,8 @@
     <string name="core_ui_favorite">Favorite</string>
     <string name="core_ui_more">More options</string>
     <string name="rating_stars">%1$d of 5 stars</string>
+    <string name="rating_unrated">Not rated</string>
+    <string name="rating_clear">Clear rating</string>
     <string name="plays_count">%1$d plays</string>
     <string name="last_played">Last played %1$s</string>
     <string name="never_played">Never played</string>
@@ -48,4 +50,23 @@
     <string name="dialog_delete">Delete</string>
     <string name="dialog_save">Save</string>
     <string name="dialog_close">Close</string>
+    <string name="gesture_feedback_none">None</string>
+    <string name="gesture_feedback_play_pause">Play / pause</string>
+    <string name="gesture_feedback_next">Next track</string>
+    <string name="gesture_feedback_previous">Previous track</string>
+    <string name="gesture_feedback_next_album">Next album</string>
+    <string name="gesture_feedback_previous_album">Previous album</string>
+    <string name="gesture_feedback_seek_forward">Fast forward</string>
+    <string name="gesture_feedback_seek_backward">Rewind</string>
+    <string name="gesture_feedback_restart">Restart track</string>
+    <string name="gesture_feedback_shuffle">Shuffle</string>
+    <string name="gesture_feedback_repeat">Repeat</string>
+    <string name="gesture_feedback_bookmark">Bookmark added</string>
+    <string name="gesture_feedback_favorite">Favorite</string>
+    <string name="gesture_feedback_send_playlist">Send to playlist</string>
+    <string name="gesture_feedback_go_library">Library</string>
+    <string name="gesture_feedback_go_playlists">Playlists</string>
+    <string name="gesture_feedback_stop">Stop</string>
+    <string name="gesture_feedback_volume">Volume</string>
+    <string name="gesture_feedback_tempo">Tempo</string>
 </resources>

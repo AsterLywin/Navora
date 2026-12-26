@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -36,7 +37,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -67,6 +72,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.model.Track
@@ -78,7 +84,14 @@ import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.WaveformSeekBar
+import io.github.asterlywin.navora.core.ui.GestureFeedback
+import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
+import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
+import io.github.asterlywin.navora.core.ui.TransportSeek
 import io.github.asterlywin.navora.core.ui.coverGestures
+import io.github.asterlywin.navora.core.ui.transportHold
+import io.github.asterlywin.navora.core.dspmath.DspSettings
+import io.github.asterlywin.navora.core.dspmath.EqualizerPreset
 import io.github.asterlywin.navora.core.settingsschema.DEFAULT_GESTURE_ACTIONS
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.GestureSlot
@@ -90,8 +103,17 @@ import io.github.asterlywin.navora.core.lyrics.LyricsDocument
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsCandidate
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsError
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsResult
+import android.net.Uri
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import io.github.asterlywin.navora.core.media.LyricsSidecarWriter
+import io.github.asterlywin.navora.core.media.SidecarWriteOutcome
+import io.github.asterlywin.navora.core.media.TagChanges
+import io.github.asterlywin.navora.core.media.TagEditOutcome
+import io.github.asterlywin.navora.core.media.TagEditor
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -116,6 +138,10 @@ fun NowPlayingScreen(
     onlineLyricsAccept: (suspend (Track, OnlineLyricsCandidate) -> OnlineLyricsResult)? = null,
     /** Fetch online automatically when local lyrics are missing (opt-in). */
     onlineLyricsAuto: Boolean = false,
+    /** Embeds shown lyrics into the audio file on explicit confirm. */
+    tagEditor: TagEditor? = null,
+    /** Saves shown lyrics as a `.lrc` next to the file on explicit confirm. */
+    lyricsSidecarWriter: LyricsSidecarWriter? = null,
     /** Highlight the active line word by word. */
     wordByWordLyrics: Boolean = true,
     trackActions: io.github.asterlywin.navora.core.ui.TrackActionCallbacks? = null,
@@ -127,6 +153,16 @@ fun NowPlayingScreen(
     gestureActions: Map<GestureSlot, GestureAction> = DEFAULT_GESTURE_ACTIONS,
     onGestureAction: (GestureAction) -> Unit = {},
     onVolumeSteps: (Int) -> Unit = {},
+    /** Tempo scroll steps (batch 3); host owns the real playback speed. */
+    onTempoSteps: (Int) -> Unit = {},
+    /** Gesture feedback flash owned by the host (auto-hide there). */
+    gestureFeedback: GestureFeedback? = null,
+    onGestureFeedback: (GestureFeedback) -> Unit = {},
+    /** Configured seek step for transport hold-to-seek repeats. */
+    seekStepSeconds: Int = 15,
+    /** Live DSP state for the EQ long-press quick-effects menu. */
+    dspSettings: DspSettings? = null,
+    onDspSettingsChange: (DspSettings) -> Unit = {},
     /** Full-resolution embedded cover loader; null = artworkUri only. */
     fullArtworkLoader: (suspend (Track) -> String?)? = null,
     /** W7 managers (audit G12); null = open as an overlay on this screen. */
@@ -143,6 +179,35 @@ fun NowPlayingScreen(
     var sleepOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    // Transport hold-to-seek: -1/+1 while prev/next is held, else 0.
+    var seekHoldDirection by remember { mutableStateOf(0) }
+    LaunchedEffect(seekHoldDirection) {
+        val direction = seekHoldDirection
+        if (direction == 0) return@LaunchedEffect
+        var tick = 0
+        while (true) {
+            val current = controller.state.value
+            val step = TransportSeek.stepMs(
+                seekStepSeconds.coerceIn(5, 60) * 1_000L, tick,
+            )
+            val target = (current.positionMs + direction * step)
+                .coerceIn(0L, current.durationMs.coerceAtLeast(0L))
+            controller.seekTo(target)
+            onGestureFeedback(
+                GestureFeedback(
+                    action = if (direction > 0) {
+                        GestureAction.SEEK_FORWARD
+                    } else {
+                        GestureAction.SEEK_BACKWARD
+                    },
+                    valueText = formatDuration(target),
+                    direction = direction,
+                ),
+            )
+            tick++
+            delay(TransportSeek.REPEAT_MS)
+        }
+    }
     val bookmarkAddedMessage = stringResource(R.string.bookmark_added)
     var scrubbing by remember(track?.id) { mutableStateOf<Float?>(null) }
     // MediaStore's albumart URI serves a downscaled thumbnail, which is
@@ -206,11 +271,43 @@ fun NowPlayingScreen(
                         },
                     )
                 }
-                IconButton(onClick = onOpenEqualizer, modifier = Modifier.size(47.3.dp)) {
-                    Icon(
-                        Icons.Filled.Equalizer,
-                        contentDescription = stringResource(R.string.nowplaying_equalizer),
-                    )
+                // Tap opens the full DSP page; long-press is AIMP's
+                // quick-effects menu over the same live DSP state.
+                Box {
+                    var eqMenuOpen by remember { mutableStateOf(false) }
+                    Box(
+                        Modifier.size(47.3.dp).combinedClickable(
+                            onClick = onOpenEqualizer,
+                            onLongClick = {
+                                if (dspSettings != null) eqMenuOpen = true
+                            },
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Equalizer,
+                            contentDescription = stringResource(
+                                R.string.nowplaying_equalizer,
+                            ),
+                            tint = if (dspSettings?.equalizer?.enabled == true) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    if (dspSettings != null) {
+                        EqQuickMenu(
+                            expanded = eqMenuOpen,
+                            dsp = dspSettings,
+                            onDismiss = { eqMenuOpen = false },
+                            onChange = onDspSettingsChange,
+                            onOpenFull = {
+                                eqMenuOpen = false
+                                onOpenEqualizer()
+                            },
+                        )
+                    }
                 }
                 IconButton(
                     onClick = { sleepOpen = true },
@@ -309,6 +406,7 @@ fun NowPlayingScreen(
                                         actions = gestureActions,
                                         onAction = onGestureAction,
                                         onVolumeSteps = onVolumeSteps,
+                                        onTempoSteps = onTempoSteps,
                                     ),
                                 placeholder = ArtworkPlaceholder.MaskDisc,
                                 requestSizePx = 512,
@@ -346,6 +444,8 @@ fun NowPlayingScreen(
                             onlineFetcher = onlineLyricsFetcher,
                             onlineAccept = onlineLyricsAccept,
                             onlineAuto = onlineLyricsAuto,
+                            tagEditor = tagEditor,
+                            lyricsSidecarWriter = lyricsSidecarWriter,
                             wordByWord = wordByWordLyrics,
                             modifier = Modifier.fillMaxWidth().weight(1f),
                         )
@@ -380,6 +480,7 @@ fun NowPlayingScreen(
                                         actions = gestureActions,
                                         onAction = onGestureAction,
                                         onVolumeSteps = onVolumeSteps,
+                                        onTempoSteps = onTempoSteps,
                                     ),
                                 placeholder = ArtworkPlaceholder.MaskDisc,
                                 requestSizePx = 1600,
@@ -439,19 +540,28 @@ fun NowPlayingScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                RatingStars(
-                                    rating = track.rating,
-                                    onRate = { stars ->
-                                        scope.launch {
-                                            runCatching {
-                                                repository?.setRating(
-                                                    track.id,
-                                                    stars,
-                                                )
+                                // Keyed by track: the picker's optimistic
+                                // state must not leak to the next song.
+                                key(track.id) {
+                                    RatingStars(
+                                        rating = track.rating,
+                                        onRate = { stars ->
+                                            scope.launch {
+                                                runCatching {
+                                                    repository?.setRating(
+                                                        track.id,
+                                                        stars,
+                                                    )
+                                                }.onSuccess {
+                                                    controller.onTrackRated(
+                                                        track.id,
+                                                        stars,
+                                                    )
+                                                }
                                             }
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                                 if (track.playCount > 0 ||
                                     track.totalListenedMs > 0
                                 ) {
@@ -577,17 +687,22 @@ fun NowPlayingScreen(
                             },
                         )
                     }
-                    // Long-press = seek step (audit transport hold).
+                    // Hold = repeat seek every 333ms, accelerating
+                    // (audit transport hold); tap still goes previous.
                     Box(
-                        Modifier.size(53.3.dp).combinedClickable(
+                        Modifier.size(53.3.dp).transportHold(
+                            contentDescription = stringResource(
+                                R.string.nowplaying_previous,
+                            ),
                             onClick = { controller.previous() },
-                            onLongClick = { controller.seekBackward() },
+                            onHoldStart = { seekHoldDirection = -1 },
+                            onHoldEnd = { seekHoldDirection = 0 },
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.SkipPrevious,
-                            contentDescription = stringResource(R.string.nowplaying_previous),
+                            contentDescription = null,
                             modifier = Modifier.size(36.dp),
                         )
                     }
@@ -622,17 +737,20 @@ fun NowPlayingScreen(
                             modifier = Modifier.size(40.dp),
                         )
                     }
-                    // Long-press = seek step (audit transport hold).
                     Box(
-                        Modifier.size(53.3.dp).combinedClickable(
+                        Modifier.size(53.3.dp).transportHold(
+                            contentDescription = stringResource(
+                                R.string.nowplaying_next,
+                            ),
                             onClick = { controller.next() },
-                            onLongClick = { controller.seekForward() },
+                            onHoldStart = { seekHoldDirection = 1 },
+                            onHoldEnd = { seekHoldDirection = 0 },
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.SkipNext,
-                            contentDescription = stringResource(R.string.nowplaying_next),
+                            contentDescription = null,
                             modifier = Modifier.size(36.dp),
                         )
                     }
@@ -775,6 +893,10 @@ fun NowPlayingScreen(
             }
             SnackbarHost(snackbar)
         }
+        GestureFeedbackOverlay(
+            feedback = gestureFeedback,
+            modifier = Modifier.align(Alignment.Center),
+        )
     }
 
     if (sleepOpen) {
@@ -927,6 +1049,8 @@ private fun LyricsContent(
     onlineFetcher: (suspend (Track) -> OnlineLyricsResult)? = null,
     onlineAccept: (suspend (Track, OnlineLyricsCandidate) -> OnlineLyricsResult)? = null,
     onlineAuto: Boolean = false,
+    tagEditor: TagEditor? = null,
+    lyricsSidecarWriter: LyricsSidecarWriter? = null,
     wordByWord: Boolean = true,
 ) {
     var document by remember(track.id, track.uri) { mutableStateOf<LyricsDocument?>(null) }
@@ -941,7 +1065,92 @@ private fun LyricsContent(
     var choices by remember(track.id, track.uri) {
         mutableStateOf<List<OnlineLyricsCandidate>>(emptyList())
     }
+    // Lyrics save (embed / .lrc sidecar): only ever on explicit confirm,
+    // never automatically after an online fetch.
+    var pendingSave by remember(track.id, track.uri) {
+        mutableStateOf<PendingLyricsSave?>(null)
+    }
+    var saveBusy by remember(track.id, track.uri) { mutableStateOf(false) }
+    var saveFeedback by remember(track.id, track.uri) {
+        mutableStateOf<LyricsSaveFeedback?>(null)
+    }
     val scope = rememberCoroutineScope()
+
+    fun requestSave(kind: LyricsSaveKind) {
+        val doc = document ?: return
+        if (saveBusy || doc.lines.isEmpty()) return
+        val text = lyricsTextForSave(doc, onlineSource)
+        if (text.isBlank()) return
+        saveFeedback = null
+        scope.launch {
+            val targetName = when (kind) {
+                LyricsSaveKind.EMBED -> tagEditor
+                    ?.let { runCatching { it.displayNameOf(Uri.parse(track.uri)) } }
+                    ?.getOrNull()
+                LyricsSaveKind.SIDECAR -> lyricsSidecarWriter
+                    ?.let { runCatching { it.targetName(track) } }
+                    ?.getOrNull()
+            } ?: track.title
+            pendingSave = PendingLyricsSave(kind, targetName, text, doc.isSynced)
+        }
+    }
+
+    fun confirmSave(pending: PendingLyricsSave) {
+        if (saveBusy) return
+        saveBusy = true
+        saveFeedback = null
+        scope.launch {
+            try {
+                when (pending.kind) {
+                    LyricsSaveKind.EMBED -> {
+                        val editor = tagEditor
+                        val outcome = if (editor == null) {
+                            TagEditOutcome.Failed("no tag editor")
+                        } else {
+                            runCatching {
+                                editor.editTags(
+                                    Uri.parse(track.uri),
+                                    TagChanges(lyrics = pending.lyricsText),
+                                )
+                            }.getOrElse { TagEditOutcome.Failed(it.message ?: "failed") }
+                        }
+                        saveFeedback = embedFeedback(outcome)
+                        if (outcome is TagEditOutcome.Success) {
+                            // The lyrics are in the file now: drop the
+                            // online marker and show what is stored.
+                            onlineSource = null
+                            choices = emptyList()
+                            onlineError = null
+                            val reloaded = runCatching { loader(track) }.getOrNull()
+                            if (!reloaded?.lines.isNullOrEmpty()) {
+                                document = reloaded
+                            }
+                        }
+                    }
+                    LyricsSaveKind.SIDECAR -> {
+                        val writer = lyricsSidecarWriter
+                        val outcome = if (writer == null) {
+                            SidecarWriteOutcome.Failed("no sidecar writer")
+                        } else {
+                            runCatching { writer.write(track, pending.lyricsText) }
+                                .getOrElse {
+                                    SidecarWriteOutcome.Failed(it.message ?: "failed")
+                                }
+                        }
+                        saveFeedback = sidecarFeedback(outcome)
+                        if (outcome is SidecarWriteOutcome.Success) {
+                            // Saved beside the file; no longer online-only.
+                            onlineSource = null
+                            choices = emptyList()
+                            onlineError = null
+                        }
+                    }
+                }
+            } finally {
+                saveBusy = false
+            }
+        }
+    }
 
     fun applyOnline(result: OnlineLyricsResult) {
         when (result) {
@@ -1051,6 +1260,105 @@ private fun LyricsContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+                // Save actions: shown whenever lyrics are on screen
+                // (online or local), so fetched lyrics can be kept.
+                // Both ask first; nothing is ever written automatically.
+                if (tagEditor != null || lyricsSidecarWriter != null) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (tagEditor != null) {
+                            Button(
+                                onClick = { requestSave(LyricsSaveKind.EMBED) },
+                                enabled = !saveBusy,
+                            ) {
+                                Text(stringResource(R.string.lyrics_embed))
+                            }
+                            Spacer(Modifier.size(8.dp))
+                        }
+                        if (lyricsSidecarWriter != null) {
+                            OutlinedButton(
+                                onClick = { requestSave(LyricsSaveKind.SIDECAR) },
+                                enabled = !saveBusy,
+                            ) {
+                                Text(stringResource(R.string.lyrics_save_lrc))
+                            }
+                        }
+                        if (saveBusy) {
+                            Spacer(Modifier.size(12.dp))
+                            CircularProgressIndicator(Modifier.size(18.dp))
+                        }
+                    }
+                    saveFeedback?.let { feedback ->
+                        Text(
+                            text = if (feedback.argument == null) {
+                                stringResource(feedback.messageRes)
+                            } else {
+                                stringResource(feedback.messageRes, feedback.argument)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (feedback.isError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+                pendingSave?.let { pending ->
+                    AlertDialog(
+                        onDismissRequest = { if (!saveBusy) pendingSave = null },
+                        title = {
+                            Text(
+                                stringResource(
+                                    if (pending.kind == LyricsSaveKind.EMBED) {
+                                        R.string.lyrics_embed_title
+                                    } else {
+                                        R.string.lyrics_save_lrc_title
+                                    },
+                                ),
+                            )
+                        },
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (pending.kind == LyricsSaveKind.EMBED) {
+                                        R.string.lyrics_embed_confirm_body
+                                    } else {
+                                        R.string.lyrics_save_lrc_confirm_body
+                                    },
+                                    stringResource(
+                                        if (pending.synced) {
+                                            R.string.lyrics_kind_synced
+                                        } else {
+                                            R.string.lyrics_kind_plain
+                                        },
+                                    ),
+                                    pending.targetName,
+                                ),
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    pendingSave = null
+                                    confirmSave(pending)
+                                },
+                                enabled = !saveBusy,
+                            ) {
+                                Text(stringResource(R.string.lyrics_save_confirm))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingSave = null }) {
+                                Text(stringResource(R.string.lyrics_save_cancel))
+                            }
+                        },
                     )
                 }
                 if (!doc.isSynced) {
@@ -1346,3 +1654,110 @@ private fun OnlineLyricsActions(
 }
 
 private val WHITESPACE_REGEX = Regex("\\s+")
+
+/**
+ * AIMP quick-effects menu (long-press on the EQ button): real toggles and
+ * built-in presets over the live [DspSettings] — the same state the DSP
+ * page edits, applied by the host through settings (DspBus) immediately.
+ * The menu stays open across toggles so several can flip in one visit;
+ * picking a preset enables the EQ, matching the DSP page's preset row.
+ */
+@Composable
+private fun EqQuickMenu(
+    expanded: Boolean,
+    dsp: DspSettings,
+    onDismiss: () -> Unit,
+    onChange: (DspSettings) -> Unit,
+    onOpenFull: () -> Unit,
+) {
+    NavoraDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        EqToggleRow(
+            labelRes = R.string.eq_quick_equalizer,
+            checked = dsp.equalizer.enabled,
+        ) { onChange(dsp.copy(equalizer = dsp.equalizer.copy(enabled = it))) }
+        EqToggleRow(
+            labelRes = R.string.eq_quick_limiter,
+            checked = dsp.limiterEnabled,
+        ) { onChange(dsp.copy(limiterEnabled = it)) }
+        EqToggleRow(
+            labelRes = R.string.eq_quick_normalizer,
+            checked = dsp.normalizerEnabled,
+        ) { onChange(dsp.copy(normalizerEnabled = it)) }
+        EqToggleRow(
+            labelRes = R.string.eq_quick_mono,
+            checked = dsp.mono,
+        ) { onChange(dsp.copy(mono = it)) }
+        HorizontalDivider()
+        EqualizerPreset.entries
+            .filter {
+                it != EqualizerPreset.CUSTOM && it != EqualizerPreset.USER
+            }
+            .forEach { preset ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(preset.quickLabelRes())) },
+                    onClick = {
+                        onChange(
+                            dsp.copy(
+                                equalizer = dsp.equalizer
+                                    .withPreset(preset)
+                                    .copy(enabled = true),
+                            ),
+                        )
+                    },
+                    leadingIcon = {
+                        if (dsp.equalizer.preset == preset &&
+                            dsp.equalizer.enabled
+                        ) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = NavoraIdentity.LiveRed,
+                            )
+                        } else {
+                            Spacer(Modifier.size(24.dp))
+                        }
+                    },
+                )
+            }
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.eq_quick_open_full)) },
+            onClick = onOpenFull,
+            leadingIcon = {
+                Icon(Icons.Filled.Equalizer, contentDescription = null)
+            },
+        )
+    }
+}
+
+@Composable
+private fun EqToggleRow(
+    labelRes: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(stringResource(labelRes)) },
+        onClick = { onCheckedChange(!checked) },
+        trailingIcon = {
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        },
+    )
+}
+
+private fun EqualizerPreset.quickLabelRes(): Int = when (this) {
+    EqualizerPreset.FLAT -> R.string.eq_preset_flat
+    EqualizerPreset.BASS -> R.string.eq_preset_bass
+    EqualizerPreset.BASS_CUT -> R.string.eq_preset_bass_cut
+    EqualizerPreset.TREBLE -> R.string.eq_preset_treble
+    EqualizerPreset.VOCAL -> R.string.eq_preset_vocal
+    EqualizerPreset.ROCK -> R.string.eq_preset_rock
+    EqualizerPreset.POP -> R.string.eq_preset_pop
+    EqualizerPreset.JAZZ -> R.string.eq_preset_jazz
+    EqualizerPreset.CLASSICAL -> R.string.eq_preset_classical
+    EqualizerPreset.ELECTRONIC -> R.string.eq_preset_electronic
+    EqualizerPreset.ACOUSTIC -> R.string.eq_preset_acoustic
+    EqualizerPreset.LOUDNESS -> R.string.eq_preset_loudness
+    EqualizerPreset.CUSTOM -> R.string.eq_preset_flat
+    EqualizerPreset.USER -> R.string.eq_preset_flat
+}

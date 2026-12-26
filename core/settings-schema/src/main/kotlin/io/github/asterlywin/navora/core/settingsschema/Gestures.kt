@@ -1,11 +1,14 @@
 package io.github.asterlywin.navora.core.settingsschema
 
+import kotlin.math.roundToInt
+
 /**
- * W6 configurable gestures (AIMP audit §4-6): 9 slots on the cover /
- * now-playing surface, each assignable to one of these actions. Every
- * action maps to a real Navora capability; AIMP's next/previous
- * playlist/group collapse to next/previous album in the queue (Navora
- * has no playlist-tab model), and VOLUME is the vertical-scroll default.
+ * W6 configurable gestures (AIMP audit §4-6) + batch-3 touch behaviours:
+ * 11 slots on the cover / now-playing surface, each assignable to one of
+ * these actions. Every action maps to a real Navora capability; AIMP's
+ * next/previous playlist/group collapse to next/previous album in the
+ * queue (Navora has no playlist-tab model), VOLUME is the vertical-scroll
+ * default and TEMPO is AIMP's vertical-scroll tempo (real playback speed).
  */
 enum class GestureAction {
     NONE,
@@ -26,9 +29,13 @@ enum class GestureAction {
     GO_TO_PLAYLISTS,
     STOP,
     VOLUME,
+    TEMPO,
 }
 
-/** The 9 assignable gesture slots (audit: swipe x4, double-tap x4, scroll). */
+/**
+ * The 11 assignable gesture slots (audit: swipe x4, double-tap x4, scroll;
+ * batch 3 adds the plain tap and the long press on the cover).
+ */
 enum class GestureSlot {
     SWIPE_LEFT_TO_RIGHT,
     SWIPE_RIGHT_TO_LEFT,
@@ -39,10 +46,14 @@ enum class GestureSlot {
     DOUBLE_TAP_TOP,
     DOUBLE_TAP_BOTTOM,
     SCROLL_VERTICALLY,
+    TAP,
+    LONG_PRESS,
 }
 
 /** AIMP defaults (audit §4-6): swipe = prev/next, double-tap sides = seek,
- *  vertical scroll = volume; the rest start unassigned. */
+ *  vertical scroll = volume; tap/long-press and the rest start unassigned
+ *  (an unassigned tap keeps its surface default, e.g. the mini-player
+ *  still opens now-playing). */
 val DEFAULT_GESTURE_ACTIONS: Map<GestureSlot, GestureAction> = mapOf(
     GestureSlot.SWIPE_LEFT_TO_RIGHT to GestureAction.PREVIOUS_TRACK,
     GestureSlot.SWIPE_RIGHT_TO_LEFT to GestureAction.NEXT_TRACK,
@@ -53,6 +64,8 @@ val DEFAULT_GESTURE_ACTIONS: Map<GestureSlot, GestureAction> = mapOf(
     GestureSlot.DOUBLE_TAP_TOP to GestureAction.NONE,
     GestureSlot.DOUBLE_TAP_BOTTOM to GestureAction.NONE,
     GestureSlot.SCROLL_VERTICALLY to GestureAction.VOLUME,
+    GestureSlot.TAP to GestureAction.NONE,
+    GestureSlot.LONG_PRESS to GestureAction.NONE,
 )
 
 /** Encoded as `SLOT=ACTION;SLOT=ACTION` so backup/settings stay one key. */
@@ -75,3 +88,21 @@ fun decodeGestureActions(raw: String?): Map<GestureSlot, GestureAction> {
     }
     return result
 }
+
+/** One tempo scroll step, in speed multiplier (AIMP tempo scroll). */
+const val TEMPO_STEP = 0.05f
+
+/**
+ * Speed after [steps] tempo-scroll steps from [current]: 0.05x per step,
+ * clamped to the real playback range and rounded to hundredths so repeated
+ * steps never accumulate float drift (1.0 + 20 steps is exactly 2.0).
+ */
+fun tempoAfterSteps(current: Float, steps: Int): Float {
+    val base = if (current.isFinite() && current > 0f) current else 1f
+    val next = base + steps * TEMPO_STEP
+    val rounded = (next * 100f).roundToInt() / 100f
+    return rounded.coerceIn(TEMPO_MIN_SPEED, TEMPO_MAX_SPEED)
+}
+
+const val TEMPO_MIN_SPEED = 0.25f
+const val TEMPO_MAX_SPEED = 3f

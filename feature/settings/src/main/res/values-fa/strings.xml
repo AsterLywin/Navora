@@ -329,6 +329,9 @@
     <string name="gesture_action_go_playlists">رفتن به پلی‌لیست‌ها</string>
     <string name="gesture_action_stop">توقف</string>
     <string name="gesture_action_volume">صدا</string>
+    <string name="settings_gesture_tap">ضرب روی کاور</string>
+    <string name="settings_gesture_long_press">فشار طولانی روی کاور</string>
+    <string name="gesture_action_tempo">تمپو (سرعت پخش)</string>
     <string name="settings_group_shake">تکون دادن</string>
     <string name="settings_shake_enabled">تکان برای آهنگ بعدی</string>
     <string name="settings_shake_enabled_desc">وقتی ناورا باز است گوشی را تکان بده تا آهنگ بعدی پخش شود</string>

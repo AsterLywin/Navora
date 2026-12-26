@@ -4,37 +4,91 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.settingsschema.GestureAction
 import io.github.asterlywin.navora.core.settingsschema.GestureSlot
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * W6 gesture classification (pure, unit-tested). Directions are PHYSICAL:
+ * Gesture classification (pure, unit-tested). Directions are PHYSICAL:
  * "swipe left-to-right" means the finger moves right, and "double tap
  * left" is the physical left third — in RTL layouts they do NOT mirror,
  * matching AIMP's naming (audit §4-6) so assignments mean the same thing
  * in Persian and English.
+ *
+ * Batch-3 tuning vs AIMP's GestureDetector: a swipe fires at ~48dp of
+ * travel, or earlier as a fling — a fast short flick (>=24dp at
+ * >=400dp/s in the travel direction) counts even if it never reaches
+ * 48dp. Double-tap window is 400ms. Vertical scroll steps every 18dp so
+ * volume/tempo feel continuous instead of discrete jumps.
  */
 object GestureClassifier {
+    const val SWIPE_THRESHOLD_DP = 48f
+    const val FLING_MIN_DISTANCE_DP = 24f
+    const val FLING_VELOCITY_DP_PER_SEC = 400f
+    const val DOUBLE_TAP_WINDOW_MS = 400L
+    const val DOUBLE_TAP_MAX_DISTANCE_DP = 64f
+    const val TAP_MAX_DURATION_MS = 350L
+    const val SCROLL_STEP_DP = 18f
+
     /** Dominant-axis swipe slot once [thresholdPx] is passed, else null. */
     fun swipeSlot(dx: Float, dy: Float, thresholdPx: Float): GestureSlot? {
         if (maxOf(abs(dx), abs(dy)) < thresholdPx) return null
-        return if (abs(dx) >= abs(dy)) {
+        return dominantSlot(dx, dy)
+    }
+
+    /**
+     * Swipe slot for a finished drag: either the travel passed
+     * [thresholdPx], or it was a fling — at least [flingMinPx] of travel
+     * whose release velocity along the dominant axis reached
+     * [flingVelocityPxPerSec] in the same direction as the travel (a
+     * flick back toward the start is not a swipe).
+     */
+    fun swipeOrFlingSlot(
+        dx: Float,
+        dy: Float,
+        velocityXPxPerSec: Float,
+        velocityYPxPerSec: Float,
+        thresholdPx: Float,
+        flingMinPx: Float,
+        flingVelocityPxPerSec: Float,
+    ): GestureSlot? {
+        swipeSlot(dx, dy, thresholdPx)?.let { return it }
+        val horizontal = abs(dx) >= abs(dy)
+        val travel = if (horizontal) dx else dy
+        val velocity = if (horizontal) velocityXPxPerSec else velocityYPxPerSec
+        if (abs(travel) < flingMinPx) return null
+        if (abs(velocity) < flingVelocityPxPerSec) return null
+        if ((travel > 0f) != (velocity > 0f)) return null
+        return dominantSlot(dx, dy)
+    }
+
+    private fun dominantSlot(dx: Float, dy: Float): GestureSlot =
+        if (abs(dx) >= abs(dy)) {
             if (dx > 0) GestureSlot.SWIPE_LEFT_TO_RIGHT
             else GestureSlot.SWIPE_RIGHT_TO_LEFT
         } else {
             if (dy > 0) GestureSlot.SWIPE_TOP_TO_BOTTOM
             else GestureSlot.SWIPE_BOTTOM_TO_TOP
         }
-    }
 
     /** Double-tap zone: outer thirds win; the centre picks the nearest edge. */
     fun doubleTapSlot(x: Float, y: Float, width: Float, height: Float): GestureSlot {
@@ -58,9 +112,13 @@ object GestureClassifier {
         }
     }
 
+    /** Scroll steps from a vertical drag delta; drag up = more (louder/faster). */
+    fun scrollSteps(accumulatedDyPx: Float, stepPx: Float): Int =
+        (-accumulatedDyPx / stepPx).toInt()
+
     /** Volume steps from a vertical drag delta; drag up = louder. */
     fun volumeSteps(accumulatedDyPx: Float, stepPx: Float): Int =
-        (-accumulatedDyPx / stepPx).toInt()
+        scrollSteps(accumulatedDyPx, stepPx)
 }
 
 /**
@@ -104,12 +162,19 @@ class ShakeDetector(sensitivity: Int) {
 }
 
 /**
- * Cover gestures: 4 swipes, 4 double-tap zones, vertical scroll.
+ * Cover / mini-player gestures: 4 swipes (+fling), 4 double-tap zones,
+ * vertical scroll (volume/tempo stepped with haptic ticks), tap and
+ * long-press.
+ *
  * Conflict rules: nothing is consumed before touch slop, so a parent
- * scroll/seek/selection can still win; a vertical drag is only claimed
- * when the scroll slot is assigned (volume or an action) or a vertical
- * swipe is assigned — otherwise the page keeps scrolling from the cover.
- * Disabled (or every slot NONE) returns the modifier untouched.
+ * scroll/seek/selection can still win; a drag is only claimed on an axis
+ * that has an assigned slot. A single tap is delayed by the double-tap
+ * window only when a double-tap slot is assigned AND the tap itself does
+ * something (assigned TAP action or [onTap], e.g. the mini-player opening
+ * now-playing) — otherwise taps fire immediately and double-taps still
+ * land. An unassigned TAP falls back to [onTap]; an assigned TAP wins
+ * over it. Disabled gestures still honour [onTap] (the mini-player must
+ * open even with gestures off) but nothing else.
  */
 @Composable
 fun Modifier.coverGestures(
@@ -117,56 +182,226 @@ fun Modifier.coverGestures(
     actions: Map<GestureSlot, GestureAction>,
     onAction: (GestureAction) -> Unit,
     onVolumeSteps: (Int) -> Unit,
+    onTempoSteps: (Int) -> Unit = {},
+    onTap: (() -> Unit)? = null,
 ): Modifier {
     // Same stale-closure trap as the seekbars: pointerInput(actions) only
     // restarts when the assignments change, so read callbacks live.
     val currentOnAction by rememberUpdatedState(onAction)
     val currentOnVolumeSteps by rememberUpdatedState(onVolumeSteps)
-    if (!enabled || actions.values.all { it == GestureAction.NONE }) return this
-    return pointerInput(actions) {
-        val swipeThreshold = 72.dp.toPx()
-        val volumeStep = 28.dp.toPx()
+    val currentOnTempoSteps by rememberUpdatedState(onTempoSteps)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val effective = if (enabled) actions else emptyMap()
+    if (effective.values.all { it == GestureAction.NONE } && onTap == null) {
+        return this
+    }
+    return pointerInput(effective) {
+        val swipeThreshold = GestureClassifier.SWIPE_THRESHOLD_DP.dp.toPx()
+        val flingMin = GestureClassifier.FLING_MIN_DISTANCE_DP.dp.toPx()
+        val flingVelocity =
+            GestureClassifier.FLING_VELOCITY_DP_PER_SEC.dp.toPx()
+        val scrollStep = GestureClassifier.SCROLL_STEP_DP.dp.toPx()
+        val doubleTapMaxDistance =
+            GestureClassifier.DOUBLE_TAP_MAX_DISTANCE_DP.dp.toPx()
+
+        fun assigned(slot: GestureSlot): GestureAction =
+            effective[slot] ?: GestureAction.NONE
+
+        fun dispatch(action: GestureAction, stepSign: Int = 1) {
+            when (action) {
+                GestureAction.NONE -> Unit
+                GestureAction.VOLUME -> currentOnVolumeSteps(stepSign)
+                GestureAction.TEMPO -> currentOnTempoSteps(stepSign)
+                else -> currentOnAction(action)
+            }
+        }
+
         var lastTapTimeMs = 0L
         var lastTapPosition = Offset.Zero
+        var pendingTap: Job? = null
+
+        fun fireTap() {
+            val tapAction = assigned(GestureSlot.TAP)
+            if (tapAction != GestureAction.NONE) {
+                dispatch(tapAction)
+            } else {
+                currentOnTap?.invoke()
+            }
+        }
+
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            // A child control (mini-player transport buttons) already
+            // claimed this press: the bar gesture must not also fire.
+            if (down.isConsumed) return@awaitEachGesture
             val downTime = down.uptimeMillis
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPosition(downTime, down.position)
             var totalDx = 0f
             var totalDy = 0f
-            var volumeAccumulated = 0f
+            var scrollAccumulated = 0f
+            var scrollStepped = false
             var fired = false
             var claimed = false
+            var lastEventTimeMs = downTime
+            var longPressFired = false
+            var longPressDead = false
+            val scrollAction = assigned(GestureSlot.SCROLL_VERTICALLY)
+            val longPressAction = assigned(GestureSlot.LONG_PRESS)
+            val verticalAssigned = scrollAction != GestureAction.NONE ||
+                assigned(GestureSlot.SWIPE_TOP_TO_BOTTOM) != GestureAction.NONE ||
+                assigned(GestureSlot.SWIPE_BOTTOM_TO_TOP) != GestureAction.NONE
+            val horizontalAssigned =
+                assigned(GestureSlot.SWIPE_LEFT_TO_RIGHT) != GestureAction.NONE ||
+                    assigned(GestureSlot.SWIPE_RIGHT_TO_LEFT) != GestureAction.NONE
+
             while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                // Wait for the next event, but wake at the long-press
+                // deadline so a held finger fires without moving.
+                val longPressDeadline = downTime +
+                    viewConfiguration.longPressTimeoutMillis
+                val event = if (
+                    longPressAction != GestureAction.NONE &&
+                    !longPressFired && !longPressDead && !fired && !claimed
+                ) {
+                    val remaining = longPressDeadline - lastEventTimeMs
+                    if (remaining <= 0L) {
+                        null
+                    } else {
+                        withTimeoutOrNull(remaining) {
+                            awaitPointerEvent(PointerEventPass.Main)
+                        }
+                    }
+                } else {
+                    awaitPointerEvent(PointerEventPass.Main)
+                }
+                if (event == null) {
+                    // Long-press deadline hit with the finger still down
+                    // and (nearly) still: fire once, swallow the rest.
+                    if (maxOf(abs(totalDx), abs(totalDy)) <=
+                        viewConfiguration.touchSlop * 2
+                    ) {
+                        longPressFired = true
+                        pendingTap?.cancel()
+                        pendingTap = null
+                        lastTapTimeMs = 0L
+                        haptics.performHapticFeedback(
+                            HapticFeedbackType.LongPress,
+                        )
+                        dispatch(longPressAction)
+                    } else {
+                        // Moved too far: never a long press now, and
+                        // re-arming a spent deadline would spin.
+                        longPressDead = true
+                    }
+                    continue
+                }
+                val change = event.changes.firstOrNull { it.id == down.id }
+                    ?: break
+                lastEventTimeMs = change.uptimeMillis
+                velocityTracker.addPosition(
+                    change.uptimeMillis, change.position,
+                )
                 if (!change.pressed) {
-                    // Tap / double-tap.
-                    val duration = change.uptimeMillis - downTime
-                    val moved = maxOf(abs(totalDx), abs(totalDy))
-                    if (!fired && duration < 300 && moved < viewConfiguration.touchSlop * 2) {
-                        val sinceLast = change.uptimeMillis - lastTapTimeMs
-                        val nearLast = (change.position - lastTapPosition).getDistance() <
-                            64.dp.toPx()
-                        if (sinceLast in 1..350 && nearLast) {
-                            val slot = GestureClassifier.doubleTapSlot(
-                                change.position.x, change.position.y,
-                                size.width.toFloat(), size.height.toFloat(),
+                    if (!fired && !longPressFired) {
+                        // Fling: a fast short flick that never reached
+                        // the swipe threshold still counts on release.
+                        val velocity = velocityTracker.calculateVelocity()
+                        val slot = GestureClassifier.swipeOrFlingSlot(
+                            totalDx, totalDy, velocity.x, velocity.y,
+                            swipeThreshold, flingMin, flingVelocity,
+                        )
+                        val flingAction = slot?.let { flingSlot ->
+                            val effectiveSlot = effectiveSwipeSlot(
+                                flingSlot, scrollAction,
                             )
-                            val action = actions[slot] ?: GestureAction.NONE
-                            if (action != GestureAction.NONE) {
-                                if (action == GestureAction.VOLUME) {
-                                    currentOnVolumeSteps(
-                                        if (slot == GestureSlot.DOUBLE_TAP_BOTTOM) -1 else 1,
-                                    )
-                                } else {
-                                    currentOnAction(action)
-                                }
-                                change.consume()
-                            }
+                            assigned(effectiveSlot)
+                        } ?: GestureAction.NONE
+                        val duration = change.uptimeMillis - downTime
+                        val moved = maxOf(abs(totalDx), abs(totalDy))
+                        if (slot != null && flingAction != GestureAction.NONE &&
+                            !scrollStepped &&
+                            moved > viewConfiguration.touchSlop
+                        ) {
+                            pendingTap?.cancel()
+                            pendingTap = null
                             lastTapTimeMs = 0L
-                        } else {
-                            lastTapTimeMs = change.uptimeMillis
-                            lastTapPosition = change.position
+                            dispatch(
+                                flingAction,
+                                stepSignFor(slot),
+                            )
+                            change.consume()
+                        } else if (
+                            duration < GestureClassifier.TAP_MAX_DURATION_MS &&
+                            moved < viewConfiguration.touchSlop * 2
+                        ) {
+                            // Tap / double-tap.
+                            val sinceLast =
+                                change.uptimeMillis - lastTapTimeMs
+                            val nearLast = (change.position - lastTapPosition)
+                                .getDistance() < doubleTapMaxDistance
+                            if (sinceLast in 1..GestureClassifier
+                                    .DOUBLE_TAP_WINDOW_MS && nearLast
+                            ) {
+                                pendingTap?.cancel()
+                                pendingTap = null
+                                val zone = GestureClassifier.doubleTapSlot(
+                                    change.position.x, change.position.y,
+                                    size.width.toFloat(),
+                                    size.height.toFloat(),
+                                )
+                                val zoneAction = assigned(zone)
+                                if (zoneAction != GestureAction.NONE) {
+                                    dispatch(
+                                        zoneAction,
+                                        if (zone ==
+                                            GestureSlot.DOUBLE_TAP_BOTTOM ||
+                                            zone ==
+                                            GestureSlot.DOUBLE_TAP_LEFT
+                                        ) {
+                                            -1
+                                        } else {
+                                            1
+                                        },
+                                    )
+                                    change.consume()
+                                } else {
+                                    // No double-tap action here: the pair
+                                    // is just a tap.
+                                    fireTap()
+                                }
+                                lastTapTimeMs = 0L
+                            } else {
+                                lastTapTimeMs = change.uptimeMillis
+                                lastTapPosition = change.position
+                                val anyDoubleTap = listOf(
+                                    GestureSlot.DOUBLE_TAP_LEFT,
+                                    GestureSlot.DOUBLE_TAP_RIGHT,
+                                    GestureSlot.DOUBLE_TAP_TOP,
+                                    GestureSlot.DOUBLE_TAP_BOTTOM,
+                                ).any { assigned(it) != GestureAction.NONE }
+                                val tapDoesSomething =
+                                    assigned(GestureSlot.TAP) !=
+                                        GestureAction.NONE ||
+                                        currentOnTap != null
+                                if (anyDoubleTap && tapDoesSomething) {
+                                    // Hold the tap for the double-tap
+                                    // window; a second tap cancels it.
+                                    pendingTap?.cancel()
+                                    pendingTap = scope.launch {
+                                        delay(
+                                            GestureClassifier
+                                                .DOUBLE_TAP_WINDOW_MS,
+                                        )
+                                        lastTapTimeMs = 0L
+                                        fireTap()
+                                    }
+                                } else if (tapDoesSomething) {
+                                    fireTap()
+                                }
+                            }
                         }
                     }
                     break
@@ -174,18 +409,6 @@ fun Modifier.coverGestures(
                 val delta = change.positionChange()
                 totalDx += delta.x
                 totalDy += delta.y
-                val scrollAction = actions[GestureSlot.SCROLL_VERTICALLY]
-                    ?: GestureAction.NONE
-                val verticalAssigned = scrollAction != GestureAction.NONE ||
-                    (actions[GestureSlot.SWIPE_TOP_TO_BOTTOM] ?: GestureAction.NONE) !=
-                    GestureAction.NONE ||
-                    (actions[GestureSlot.SWIPE_BOTTOM_TO_TOP] ?: GestureAction.NONE) !=
-                    GestureAction.NONE
-                val horizontalAssigned =
-                    (actions[GestureSlot.SWIPE_LEFT_TO_RIGHT] ?: GestureAction.NONE) !=
-                        GestureAction.NONE ||
-                        (actions[GestureSlot.SWIPE_RIGHT_TO_LEFT] ?: GestureAction.NONE) !=
-                        GestureAction.NONE
                 if (!claimed && maxOf(abs(totalDx), abs(totalDy)) >
                     viewConfiguration.touchSlop
                 ) {
@@ -194,50 +417,167 @@ fun Modifier.coverGestures(
                     } else {
                         verticalAssigned
                     }
+                    if (claimed) {
+                        // A drag is not the second half of a double tap.
+                        pendingTap?.cancel()
+                        pendingTap = null
+                        lastTapTimeMs = 0L
+                    }
                 }
                 if (claimed) change.consume()
-                if (fired || !claimed) continue
-                // Vertical scroll = volume, stepped as the finger moves.
-                if (abs(totalDy) > abs(totalDx) && scrollAction == GestureAction.VOLUME) {
-                    volumeAccumulated += delta.y
-                    val steps = GestureClassifier.volumeSteps(volumeAccumulated, volumeStep)
+                if (fired || longPressFired || !claimed) continue
+                // Vertical scroll = volume/tempo, stepped continuously
+                // as the finger moves, one haptic tick per step batch.
+                if (abs(totalDy) > abs(totalDx) &&
+                    (scrollAction == GestureAction.VOLUME ||
+                        scrollAction == GestureAction.TEMPO)
+                ) {
+                    scrollAccumulated += delta.y
+                    val steps = GestureClassifier.scrollSteps(
+                        scrollAccumulated, scrollStep,
+                    )
                     if (steps != 0) {
-                        currentOnVolumeSteps(steps)
-                        volumeAccumulated += steps * volumeStep
+                        if (scrollAction == GestureAction.VOLUME) {
+                            currentOnVolumeSteps(steps)
+                        } else {
+                            currentOnTempoSteps(steps)
+                        }
+                        scrollStepped = true
+                        haptics.performHapticFeedback(
+                            HapticFeedbackType.TextHandleMove,
+                        )
+                        scrollAccumulated += steps * scrollStep
                     }
                     continue
                 }
-                val slot = GestureClassifier.swipeSlot(totalDx, totalDy, swipeThreshold)
-                    ?: continue
-                // A vertical drag assigned to scroll (non-volume) fires the
-                // scroll action once; otherwise the swipe slot's action.
-                val effectiveSlot = if (
-                    (slot == GestureSlot.SWIPE_TOP_TO_BOTTOM ||
-                        slot == GestureSlot.SWIPE_BOTTOM_TO_TOP) &&
-                    scrollAction != GestureAction.NONE &&
-                    scrollAction != GestureAction.VOLUME
-                ) {
-                    GestureSlot.SCROLL_VERTICALLY
-                } else {
-                    slot
-                }
-                val action = actions[effectiveSlot] ?: GestureAction.NONE
+                val slot = GestureClassifier.swipeSlot(
+                    totalDx, totalDy, swipeThreshold,
+                ) ?: continue
+                val action = assigned(effectiveSwipeSlot(slot, scrollAction))
                 if (action != GestureAction.NONE) {
-                    if (action == GestureAction.VOLUME) {
-                        currentOnVolumeSteps(
-                            when (slot) {
-                                GestureSlot.SWIPE_BOTTOM_TO_TOP,
-                                GestureSlot.SWIPE_LEFT_TO_RIGHT,
-                                -> 1
-                                else -> -1
-                            },
-                        )
-                    } else {
-                        currentOnAction(action)
-                    }
+                    dispatch(action, stepSignFor(slot))
                     fired = true
                 }
             }
         }
     }
+}
+
+/** A vertical drag assigned to a non-stepped scroll action fires the
+ *  scroll action once; otherwise the swipe slot's own action. */
+private fun effectiveSwipeSlot(
+    slot: GestureSlot,
+    scrollAction: GestureAction,
+): GestureSlot =
+    if ((slot == GestureSlot.SWIPE_TOP_TO_BOTTOM ||
+            slot == GestureSlot.SWIPE_BOTTOM_TO_TOP) &&
+        scrollAction != GestureAction.NONE &&
+        scrollAction != GestureAction.VOLUME &&
+        scrollAction != GestureAction.TEMPO
+    ) {
+        GestureSlot.SCROLL_VERTICALLY
+    } else {
+        slot
+    }
+
+/** Step direction when VOLUME/TEMPO sits on a swipe slot: right/up = more. */
+private fun stepSignFor(slot: GestureSlot): Int = when (slot) {
+    GestureSlot.SWIPE_BOTTOM_TO_TOP,
+    GestureSlot.SWIPE_LEFT_TO_RIGHT,
+    -> 1
+    else -> -1
+}
+
+/**
+ * Transport hold-to-seek (AIMP audit: long-press next/previous repeats
+ * the seek step every 333ms while held). The step accelerates the longer
+ * the button is held — x1, then +1x every three ticks, capped at x8 —
+ * so a short hold nudges and a long hold crosses the track.
+ */
+object TransportSeek {
+    const val REPEAT_MS = 333L
+    const val MAX_MULTIPLIER = 8
+
+    fun multiplierForTick(tick: Int): Int =
+        (1 + tick.coerceAtLeast(0) / 3).coerceAtMost(MAX_MULTIPLIER)
+
+    fun stepMs(baseStepMs: Long, tick: Int): Long =
+        baseStepMs.coerceAtLeast(0L) * multiplierForTick(tick)
+}
+
+/**
+ * Press handling for a transport button: a quick press is a click; holding
+ * past the long-press timeout starts the hold (repeat seek) and releasing
+ * ends it. [combinedClickable] cannot report the release, which the
+ * repeat loop needs to stop, so this is a small dedicated detector.
+ * Accessibility keeps a plain click action.
+ */
+@Composable
+fun Modifier.transportHold(
+    contentDescription: String,
+    onClick: () -> Unit,
+    onHoldStart: () -> Unit,
+    onHoldEnd: () -> Unit,
+): Modifier {
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnHoldStart by rememberUpdatedState(onHoldStart)
+    val currentOnHoldEnd by rememberUpdatedState(onHoldEnd)
+    val haptics = LocalHapticFeedback.current
+    return this
+        .semantics {
+            this.contentDescription = contentDescription
+            onClick(label = contentDescription) {
+                currentOnClick()
+                true
+            }
+        }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val deadline = down.uptimeMillis +
+                    viewConfiguration.longPressTimeoutMillis
+                var lastEventMs = down.uptimeMillis
+                var holding = false
+                while (true) {
+                    val event = if (holding) {
+                        awaitPointerEvent(PointerEventPass.Main)
+                    } else {
+                        val remaining = deadline - lastEventMs
+                        if (remaining <= 0L) {
+                            null
+                        } else {
+                            withTimeoutOrNull(remaining) {
+                                awaitPointerEvent(PointerEventPass.Main)
+                            }
+                        }
+                    }
+                    if (event == null) {
+                        holding = true
+                        haptics.performHapticFeedback(
+                            HapticFeedbackType.LongPress,
+                        )
+                        currentOnHoldStart()
+                        continue
+                    }
+                    val change = event.changes
+                        .firstOrNull { it.id == down.id } ?: break
+                    lastEventMs = change.uptimeMillis
+                    if (!change.pressed) {
+                        change.consume()
+                        if (holding) {
+                            holding = false
+                            currentOnHoldEnd()
+                        } else {
+                            currentOnClick()
+                        }
+                        break
+                    }
+                }
+                if (holding) {
+                    // Gesture cancelled (parent took it / window lost):
+                    // the repeat must not outlive the finger.
+                    currentOnHoldEnd()
+                }
+            }
+        }
 }

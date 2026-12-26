@@ -188,6 +188,11 @@ class TagEditor(
         return out.toByteArray()
     }
 
+    /** Display name of the document at [uri], for confirm dialogs. */
+    suspend fun displayNameOf(uri: Uri): String? = withContext(Dispatchers.IO) {
+        displayName(uri)
+    }
+
     private fun displayName(uri: Uri): String? = try {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null }

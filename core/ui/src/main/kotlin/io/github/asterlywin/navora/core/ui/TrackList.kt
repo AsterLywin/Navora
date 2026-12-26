@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SortByAlpha
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +70,8 @@ class TrackActionCallbacks(
     val onRemoveFromDevice: (List<Track>) -> Unit,
     val onSendToPlaylists: (List<Track>) -> Unit,
     val onOpenQueue: () -> Unit,
+    /** Persist a 0..5 rating (0 clears) for one track. */
+    val onSetRating: (Track, Int) -> Unit,
 )
 
 /** AIMP list modes (audit appendix 2 §1-3): normal, manual sort, selection, search. */
@@ -171,10 +174,13 @@ class TrackMenuActions(
     val queueRemove: (() -> Unit)? = null,
     val toggleFavorite: (() -> Unit)? = null,
     val isFavorite: Boolean = false,
-    val rate: (() -> Unit)? = null,
+    /** Current 0..5 rating, shown beside the Rate item and in its page. */
+    val rating: Int = 0,
+    /** Opens the rating page inside this menu; null hides the item. */
+    val onSetRating: ((Int) -> Unit)? = null,
 )
 
-private enum class MenuPage { MAIN, QUEUE, SEND_TO }
+private enum class MenuPage { MAIN, QUEUE, SEND_TO, RATING }
 
 @Composable
 fun TrackContextMenu(
@@ -224,7 +230,28 @@ fun TrackContextMenu(
                     actions.toggleFavorite,
                     onDismiss,
                 )
-                MenuItem(R.string.menu_rate, actions.rate, onDismiss)
+                if (actions.onSetRating != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_rate)) },
+                        trailingIcon = if (actions.rating > 0) {
+                            {
+                                Row {
+                                    repeat(actions.rating.coerceIn(0, 5)) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Star,
+                                            contentDescription = null,
+                                            tint = NavoraIdentity.LiveRed,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = { page = MenuPage.RATING },
+                    )
+                }
                 MenuItem(R.string.menu_set_ringtone, actions.setRingtone, onDismiss)
                 MenuItem(R.string.menu_remove_from_queue, actions.queueRemove, onDismiss)
                 MenuItem(R.string.menu_remove_from_playlist, actions.removeFromPlaylist, onDismiss)
@@ -255,6 +282,38 @@ fun TrackContextMenu(
                 MenuItem(R.string.menu_share, actions.share, onDismiss)
                 MenuItem(R.string.menu_copy_to, actions.copyTo, onDismiss)
                 MenuItem(R.string.menu_move_to, actions.moveTo, onDismiss)
+            }
+            MenuPage.RATING -> {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.menu_back)) },
+                    onClick = { page = MenuPage.MAIN },
+                    leadingIcon = {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                    },
+                )
+                // Tap sets, tapping the current rating clears, sliding
+                // across the stars previews — same picker as now-playing.
+                Box(
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RatingStars(
+                        rating = actions.rating,
+                        onRate = { stars ->
+                            onDismiss()
+                            actions.onSetRating?.invoke(stars)
+                        },
+                    )
+                }
+                if (actions.rating > 0) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.rating_clear)) },
+                        onClick = {
+                            onDismiss()
+                            actions.onSetRating?.invoke(0)
+                        },
+                    )
+                }
             }
         }
     }

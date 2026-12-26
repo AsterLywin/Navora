@@ -139,7 +139,8 @@ private fun W2Harness(
                             removeFromPlaylist = { recorded += "remove-playlist" },
                             removeFromDevice = { recorded += "remove-device" },
                             toggleFavorite = { recorded += "favorite" },
-                            rate = { recorded += "rate" },
+                            rating = 3,
+                            onSetRating = { recorded += "rate:$it" },
                         )
                     },
                     onReorder = { tracks = it },

@@ -74,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.core.domain.LibraryStatistics
 import io.github.asterlywin.navora.core.domain.LibraryStats
 import io.github.asterlywin.navora.core.domain.TrackSorting
@@ -103,8 +105,8 @@ import io.github.asterlywin.navora.core.ui.Artwork
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
 import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
 import io.github.asterlywin.navora.core.ui.NavoraDialog
+import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.ProfessionalTrackList
-import io.github.asterlywin.navora.core.ui.RatingStars
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.TrackActionCallbacks
@@ -134,8 +136,17 @@ fun LibraryScreen(
     trackActions: TrackActionCallbacks? = null,
     /** Opens Now Playing after a track tap / play-all (host navigation). */
     onTrackPlayed: () -> Unit = {},
+    /** Pull-to-refresh: host runs the real library rescan. */
+    refreshing: Boolean = false,
+    onRefresh: (suspend () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val refreshScope = rememberCoroutineScope()
+    val pullRefresh: () -> Unit = {
+        if (onRefresh != null && !refreshing) {
+            refreshScope.launch { onRefresh() }
+        }
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // Only the current track id is read here; collecting the whole
     // playback state recomposed the entire library screen (group mapping
@@ -314,6 +325,11 @@ fun LibraryScreen(
                 }
             }
             HorizontalDivider()
+            NavoraPullToRefresh(
+                isRefreshing = refreshing,
+                onRefresh = pullRefresh,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
             if (detailTracks.isEmpty()) {
                 EmptyLibrary(searching = false)
             } else {
@@ -327,6 +343,7 @@ fun LibraryScreen(
                     onTrackPlayed = onTrackPlayed,
                     showHeaderActions = false,
                 )
+            }
             }
             return@Column
         }
@@ -609,6 +626,11 @@ fun LibraryScreen(
             pinnedFolders = state.pinnedFolders,
         )
 
+        NavoraPullToRefresh(
+            isRefreshing = refreshing,
+            onRefresh = pullRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         when (state.tab) {
             LibraryTab.SONGS -> {
                 if (state.tracks.isEmpty()) {
@@ -777,6 +799,7 @@ fun LibraryScreen(
                 actions = groupActions,
                 emptyTextRes = R.string.folder_empty,
             )
+        }
         }
     }
 }
@@ -1565,7 +1588,6 @@ private fun TrackList(
         }
         onTrackPlayed()
     }
-    var ratingTrack by remember { mutableStateOf<Track?>(null) }
     var modeName by rememberSaveable { mutableStateOf(TrackListMode.NORMAL.name) }
     val mode = TrackListMode.entries.firstOrNull { it.name == modeName }
         ?: TrackListMode.NORMAL
@@ -1573,36 +1595,6 @@ private fun TrackList(
         modeName = value.name
     }
     val selection = remember { TrackSelection() }
-    ratingTrack?.let { track ->
-        AlertDialog(
-            onDismissRequest = { ratingTrack = null },
-            title = { Text(stringResource(R.string.rate_track_title)) },
-            text = {
-                Column {
-                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.size(12.dp))
-                    RatingStars(
-                        rating = track.rating,
-                        onRate = { stars ->
-                            viewModel.setRating(track, stars)
-                            ratingTrack = null
-                        },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.setRating(track, 0)
-                    ratingTrack = null
-                }) { Text(stringResource(R.string.clear_rating)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { ratingTrack = null }) {
-                    Text(stringResource(R.string.library_back))
-                }
-            },
-        )
-    }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             if (mode == TrackListMode.NORMAL) {
@@ -1704,7 +1696,11 @@ private fun TrackList(
                         },
                         toggleFavorite = { viewModel.toggleFavorite(track) },
                         isFavorite = track.isFavorite,
-                        rate = { ratingTrack = track },
+                        rating = track.rating,
+                        onSetRating = { stars ->
+                            viewModel.setRating(track, stars)
+                            controller.onTrackRated(track.id, stars)
+                        },
                     )
                 },
                 menuActionsAt = { index, selected ->
@@ -1734,7 +1730,11 @@ private fun TrackList(
                         },
                         toggleFavorite = { viewModel.toggleFavorite(track) },
                         isFavorite = track.isFavorite,
-                        rate = { ratingTrack = track },
+                        rating = track.rating,
+                        onSetRating = { stars ->
+                            viewModel.setRating(track, stars)
+                            controller.onTrackRated(track.id, stars)
+                        },
                     )
                 },
                 modifier = Modifier.weight(1f),
@@ -1779,7 +1779,13 @@ private fun EmptyLibrary(
     subView: Boolean = false,
     textRes: Int? = null,
 ) {
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+    // Scrollable root: pull-to-refresh must engage on the empty state too.
+    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize()) {
+        item {
+    Box(
+        Modifier.fillParentMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         ShadowShards(Modifier.fillMaxSize())
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             MaskDiscEmblem(Modifier.size(88.dp))
@@ -1796,6 +1802,8 @@ private fun EmptyLibrary(
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
         }
     }
 }

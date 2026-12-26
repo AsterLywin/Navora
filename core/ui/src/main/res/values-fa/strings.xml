@@ -3,6 +3,8 @@
     <string name="core_ui_favorite">علاقه‌مندی</string>
     <string name="core_ui_more">گزینه‌های بیشتر</string>
     <string name="rating_stars">%1$d از ۵ ستاره</string>
+    <string name="rating_unrated">بدون امتیاز</string>
+    <string name="rating_clear">حذف امتیاز</string>
     <string name="plays_count">%1$d بار پخش</string>
     <string name="last_played">آخرین پخش %1$s</string>
     <string name="never_played">هنوز پخش نشده</string>
@@ -48,4 +50,23 @@
     <string name="dialog_delete">حذف</string>
     <string name="dialog_save">ذخیره</string>
     <string name="dialog_close">بستن</string>
+    <string name="gesture_feedback_none">هیچ</string>
+    <string name="gesture_feedback_play_pause">پخش / مکث</string>
+    <string name="gesture_feedback_next">آهنگ بعدی</string>
+    <string name="gesture_feedback_previous">آهنگ قبلی</string>
+    <string name="gesture_feedback_next_album">آلبوم بعدی</string>
+    <string name="gesture_feedback_previous_album">آلبوم قبلی</string>
+    <string name="gesture_feedback_seek_forward">جلو بردن</string>
+    <string name="gesture_feedback_seek_backward">عقب بردن</string>
+    <string name="gesture_feedback_restart">شروع از ابتدا</string>
+    <string name="gesture_feedback_shuffle">شافل</string>
+    <string name="gesture_feedback_repeat">تکرار</string>
+    <string name="gesture_feedback_bookmark">بوک‌مارک افزوده شد</string>
+    <string name="gesture_feedback_favorite">علاقه‌مندی</string>
+    <string name="gesture_feedback_send_playlist">ارسال به پلی‌لیست</string>
+    <string name="gesture_feedback_go_library">کتابخانه</string>
+    <string name="gesture_feedback_go_playlists">پلی‌لیست‌ها</string>
+    <string name="gesture_feedback_stop">توقف</string>
+    <string name="gesture_feedback_volume">صدا</string>
+    <string name="gesture_feedback_tempo">تمپو</string>
 </resources>
