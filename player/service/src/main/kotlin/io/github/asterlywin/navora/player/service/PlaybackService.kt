@@ -83,6 +83,7 @@ import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.api.PlaybackErrorPolicy
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
+import io.github.asterlywin.navora.player.api.rewriteRestorePositionMs
 import io.github.asterlywin.navora.player.api.StreamBus
 import io.github.asterlywin.navora.sources.network.CredentialStore
 import io.github.asterlywin.navora.sources.network.HlsStream
@@ -233,6 +234,21 @@ class PlaybackService : MediaLibraryService() {
     private var sleepTimerFromSettingsArmed: Boolean = false
     /** Consecutive local-error auto-skips since the last STATE_READY. */
     private var consecutiveErrorSkips: Int = 0
+
+    /**
+     * In-place rewrite guard for the current track's file (tag/lyrics
+     * edit while playing): captured position/intent at rewrite start,
+     * and whether the player errored on the truncated file meanwhile
+     * (that error must not auto-skip; finish reopens the same track).
+     */
+    private data class RewriteGuard(
+        val trackId: Long,
+        val capturedPositionMs: Long,
+        val wasPlaying: Boolean,
+        val startedAtElapsedMs: Long,
+        var errored: Boolean = false,
+    )
+    private var rewriteGuard: RewriteGuard? = null
     /** Serial conflated persist (see launchPersist). */
     private var persistJob: Job? = null
     private var persistJobIsFull: Boolean = false
@@ -1854,6 +1870,7 @@ class PlaybackService : MediaLibraryService() {
         player.seekTo(positionMs.coerceAtLeast(0L))
         if (recover) player.prepare()
         publishState()
+        notifySurfaces(PlaybackBus.state.value, force = true)
         // Meta row only: a seek must not rewrite the whole persisted queue.
         persistQueueMeta()
     }
@@ -1894,6 +1911,11 @@ class PlaybackService : MediaLibraryService() {
         val wasPlaying = player.playWhenReady
         queueManager.setShuffle(enabled)
         loadQueueIntoPlayer(queueManager.currentIndex, position, playWhenReady = wasPlaying)
+        // Explicit: player events may not republish (empty/single
+        // queue, early-return reload), and the shuffle icon must
+        // flip immediately either way.
+        publishState()
+        persistQueueMeta()
     }
 
     fun setSmartShuffle(enabled: Boolean) {
@@ -1904,6 +1926,8 @@ class PlaybackService : MediaLibraryService() {
         // Re-spreading changed the tail order: mirror it into the player.
         if (queueManager.shuffle && queueManager.queue.isNotEmpty()) {
             loadQueueIntoPlayer(queueManager.currentIndex, position, playWhenReady = wasPlaying)
+            publishState()
+            persistQueueMeta()
         } else {
             publishState()
             persistQueueMeta()
@@ -2115,6 +2139,7 @@ class PlaybackService : MediaLibraryService() {
                 val newFavorite = !fresh.isFavorite
                 repository.setFavorite(track.id, newFavorite)
                 favoriteOverrides[track.id] = newFavorite
+                queueManager.updateFavorite(track.id, newFavorite)
                 // Flip the notification heart and tell widget surfaces.
                 publishState()
                 runCatching { triggerNotificationUpdate() }
@@ -2150,6 +2175,84 @@ class PlaybackService : MediaLibraryService() {
         if (queueManager.current?.id == trackId) {
             updateCurrentUserRating(rating)
         }
+        publishState()
+    }
+
+    /**
+     * Favorite persisted elsewhere (now-playing heart / library /
+     * gesture): refresh the override, every queued copy (so the
+     * published state's currentTrack — heart, overflow menu, widget —
+     * flips immediately) and the notification heart.
+     */
+    fun applyFavoriteToQueue(trackId: Long, favorite: Boolean) {
+        favoriteOverrides[trackId] = favorite
+        queueManager.updateFavorite(trackId, favorite)
+        publishState()
+        runCatching { triggerNotificationUpdate() }
+            .onFailure { Log.e(TAG, "Notification update failed", it) }
+    }
+
+    /** See PlaybackController.onTrackFileRewriteStarted. */
+    fun onTrackFileRewriteStarted(trackId: Long) {
+        if (queueManager.current?.id != trackId) return
+        if (!::player.isInitialized) return
+        rewriteGuard = RewriteGuard(
+            trackId = trackId,
+            capturedPositionMs = player.currentPosition.coerceAtLeast(0L),
+            wasPlaying = player.playWhenReady,
+            startedAtElapsedMs = android.os.SystemClock.elapsedRealtime(),
+        )
+    }
+
+    /**
+     * Rewrite attempt ended. When bytes were rewritten (tag size may
+     * have shifted every audio offset) or the player errored on the
+     * truncated file, reopen the same item at the live/captured
+     * position with the captured play/pause intent — AIMP edits the
+     * playing file without stopping; this is the closest Android
+     * equivalent (a brief rebuffer, no skip, no position loss). When
+     * nothing was written and nothing errored, playback is untouched.
+     */
+    fun onTrackFileRewriteFinished(trackId: Long, fileRewritten: Boolean) {
+        val guard = rewriteGuard ?: return
+        if (guard.trackId != trackId) return
+        rewriteGuard = null
+        if (queueManager.current?.id != trackId) return
+        if (!fileRewritten && !guard.errored) return
+        if (!::player.isInitialized) return
+        val target = if (guard.errored) {
+            rewriteRestorePositionMs(
+                capturedMs = guard.capturedPositionMs,
+                elapsedMs = android.os.SystemClock.elapsedRealtime() -
+                    guard.startedAtElapsedMs,
+                wasPlaying = guard.wasPlaying,
+                durationMs = player.duration.coerceAtLeast(0L),
+            )
+        } else {
+            player.currentPosition.coerceAtLeast(0L)
+        }
+        runCatching {
+            interruptFadeForSeek()
+            val index = player.currentMediaItemIndex
+            val item = player.currentMediaItem
+            if (item != null && index in 0 until player.mediaItemCount) {
+                // A fresh cache key forces a new media source over the
+                // rewritten bytes; replacing with an equal item could
+                // keep the extractor's stale offset map.
+                player.replaceMediaItem(
+                    index,
+                    item.buildUpon()
+                        .setCustomCacheKey(
+                            "navora-rewrite-" + System.nanoTime(),
+                        )
+                        .build(),
+                )
+            }
+            player.seekTo(queueManager.currentIndex.coerceAtLeast(0), target)
+            if (needsPrepare() || guard.errored) player.prepare()
+            player.playWhenReady = guard.wasPlaying
+            if (guard.wasPlaying) player.play() else player.pause()
+        }.onFailure { Log.e(TAG, "Rewrite playback restore failed", it) }
         publishState()
     }
 
@@ -2847,13 +2950,18 @@ class PlaybackService : MediaLibraryService() {
         ) {
             queueManager.seekToIndex(playerIndex)
         }
+        // Sample timestamp first, then the position it belongs to:
+        // the UI anchors interpolation at this instant.
+        val sampledAtUptimeMs = android.os.SystemClock.uptimeMillis()
+        val sampledPositionMs = player.currentPosition.coerceAtLeast(0L)
         val newState = PlaybackState(
             queue = queueManager.queue,
             currentIndex = queueManager.currentIndex,
             isPlaying = player.isPlaying,
             playWhenReady = player.playWhenReady,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
-            positionMs = player.currentPosition.coerceAtLeast(0L),
+            positionMs = sampledPositionMs,
+            positionSampledAtUptimeMs = sampledAtUptimeMs,
             durationMs = player.duration.takeIf { it > 0 }
                 ?: queueManager.current?.durationMs ?: 0L,
             shuffle = queueManager.shuffle,
@@ -2878,7 +2986,7 @@ class PlaybackService : MediaLibraryService() {
      * on the position ticker. Position/duration ride along as a snapshot
      * at broadcast time; they are not part of the change signature.
      */
-    private fun notifySurfaces(state: PlaybackState) {
+    private fun notifySurfaces(state: PlaybackState, force: Boolean = false) {
         val track = state.currentTrack
         notifySurfaces(
             title = track?.title.orEmpty(),
@@ -2895,6 +3003,8 @@ class PlaybackService : MediaLibraryService() {
             durationMs = state.durationMs,
             queueIndex = state.currentIndex,
             queueCount = state.queue.size,
+            queueHash = state.queue.fold(0L) { acc, t -> acc * 31 + t.id },
+            force = force,
         )
     }
 
@@ -2913,6 +3023,8 @@ class PlaybackService : MediaLibraryService() {
         durationMs: Long,
         queueIndex: Int,
         queueCount: Int,
+        queueHash: Long = 0L,
+        force: Boolean = false,
     ) {
         // A live stream title replaces the station name on surfaces.
         val shownTitle = streamTitle?.takeIf { it.isNotBlank() } ?: title
@@ -2928,8 +3040,12 @@ class PlaybackService : MediaLibraryService() {
             favorite = favorite,
             queueIndex = queueIndex,
             queueCount = queueCount,
+            durationMs = durationMs,
+            queueHash = queueHash,
         )
-        if (signature == lastWidgetSignature) return
+        // force: seek-end and other position jumps must reach the
+        // widget now, not on the 15s progress ticker.
+        if (!force && signature == lastWidgetSignature) return
         lastWidgetSignature = signature
         runCatching {
             sendBroadcast(
@@ -3253,6 +3369,16 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // Our own in-place rewrite truncated the playing file:
+            // hold this track (no auto-skip, no error surface); the
+            // rewrite-finish handler reopens it at the same position.
+            val guard = rewriteGuard
+            if (guard != null && queueManager.current?.id == guard.trackId) {
+                guard.errored = true
+                Log.w(TAG, "Player error during file rewrite; holding track", error)
+                publishState(error = null)
+                return
+            }
             // Phase 6: a dropped radio/network stream reconnects with
             // bounded exponential backoff; local file errors do not.
             val track = queueManager.current
@@ -3981,9 +4107,11 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_QUEUE_COUNT = "queue_count"
 
         /**
-         * Change signature for surface broadcasts. Position/duration are
-         * deliberately absent: including them would broadcast on every
-         * position tick.
+         * Change signature for surface broadcasts. Position is
+         * deliberately absent (it would broadcast on every tick;
+         * seek-end forces instead). Duration and the queue identity
+         * hash are present: a same-title track swap or a queue edit
+         * that keeps index/count must still repaint the widget.
          */
         internal fun surfaceSignature(
             shownTitle: String,
@@ -3997,9 +4125,12 @@ class PlaybackService : MediaLibraryService() {
             favorite: Boolean,
             queueIndex: Int,
             queueCount: Int,
+            durationMs: Long = 0L,
+            queueHash: Long = 0L,
         ): String = listOf(
             shownTitle, playing, artist, album, artworkUri, hasTrack,
             shuffle, repeat.name, favorite, queueIndex, queueCount,
+            durationMs, queueHash,
         ).joinToString("|")
 
         /** Widget/Tile command start: action + [EXTRA_COMMAND] name. */

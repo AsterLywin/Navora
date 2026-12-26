@@ -153,6 +153,12 @@ class ServicePlaybackController(context: Context) : PlaybackController {
         command { it.applyRatingToQueue(trackId, rating) }
     override fun onAnalyzedReplayGain(trackId: Long, gainDb: Float, peak: Float) =
         command { it.applyAnalyzedReplayGain(trackId, gainDb, peak) }
+    override fun onTrackFavoriteChanged(trackId: Long, favorite: Boolean) =
+        command { it.applyFavoriteToQueue(trackId, favorite) }
+    override fun onTrackFileRewriteStarted(trackId: Long) =
+        command { it.onTrackFileRewriteStarted(trackId) }
+    override fun onTrackFileRewriteFinished(trackId: Long, fileRewritten: Boolean) =
+        command { it.onTrackFileRewriteFinished(trackId, fileRewritten) }
 
     /** Settings -> service: automatic resume bookmarks on/off. */
     fun setAutoBookmarkEnabled(enabled: Boolean) =
