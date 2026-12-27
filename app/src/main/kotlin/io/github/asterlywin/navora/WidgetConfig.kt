@@ -96,7 +96,7 @@ data class WidgetConfigDraft(
 )
 
 /**
- * Widget configuration, per widget, AIMP-ease layout: a live preview
+ * Widget configuration, per widget, the reference player-ease layout: a live preview
  * card on top, the resize hint banner, background/main/secondary
  * color pickers (alpha included), the empty-cover and
  * auto-color-from-cover checkboxes, then the seven styles and the
@@ -305,7 +305,7 @@ fun WidgetConfigScreen(
                 coverBitmap = coverBitmap,
             )
             Spacer(Modifier.size(14.dp))
-            // Resize hint banner (AIMP info strip).
+            // Resize hint banner (the reference player info strip).
             Row(
                 Modifier.fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant)

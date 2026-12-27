@@ -230,4 +230,30 @@ class LibraryRepositoryTest {
             assertEquals(listOf(1L, 2L), manual.map { it.id })
             assertTrue(manual.all { it.playlistAddedAtMs > 0 })
         }
+
+    @Test
+    fun `empty saf scan does not wipe root tracks`() = runBlocking {
+        val root =
+            "content://com.android.externalstorage.documents/tree/primary%3AMusic"
+        fun safTrack(id: Long, title: String) = track(id, title).copy(
+            source = TrackSource.SAF,
+            sourceRoot = root,
+            uri = "content://com.android.externalstorage.documents" +
+                "/tree/primary%3AMusic/document/$id",
+        )
+        repository.applySafScan(root, listOf(safTrack(-1, "One"), safTrack(-2, "Two")))
+        assertEquals(2, repository.observeTracks().first().size)
+
+        // Successful-but-empty (filters, provider listing nothing):
+        // stored tracks survive, mirroring the MediaStore empty guard.
+        repository.applySafScan(root, emptyList())
+        assertEquals(2, repository.observeTracks().first().size)
+
+        // A non-empty rescan still prunes tracks that disappeared.
+        repository.applySafScan(root, listOf(safTrack(-1, "One")))
+        assertEquals(
+            listOf("One"),
+            repository.observeTracks().first().map { it.title },
+        )
+    }
 }

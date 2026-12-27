@@ -3,7 +3,7 @@ package io.github.asterlywin.navora.core.dspmath
 import kotlin.math.ln
 
 /**
- * Processing quality for the equalizer (AIMP exposes four levels; phase 3).
+ * Processing quality for the equalizer (the reference player exposes four levels; phase 3).
  *
  * The levels are real, measurable trade-offs, not labels:
  * - [ECONOMY]: one float32 biquad per non-zero band, headroom from the highest
@@ -19,7 +19,7 @@ enum class EqQuality { ECONOMY, STANDARD, HIGH, ULTRA }
 
 /**
  * Equalizer settings: one gain per band. Phase 1 shipped Podium's 10-band layout
- * (GPL-3.0, credited in NOTICE); phase 3 widens it to AIMP's 20 bands from
+ * (GPL-3.0, credited in NOTICE); phase 3 widens it to the reference player's 20 bands from
  * 31.5 Hz to 22 kHz at ±15 dB, with a separate preamp and user presets.
  * A phase-1 curve is mapped onto the 20 bands by [fromLegacy10Band] so the
  * user's sound survives the upgrade.
@@ -28,7 +28,7 @@ data class EqualizerSettings(
     val enabled: Boolean = false,
     val preset: EqualizerPreset = EqualizerPreset.FLAT,
     val gainsDb: List<Float> = EqualizerPreset.FLAT.gainsDb,
-    /** Extra gain before the bands, -15..+15 dB (AIMP's preamp slider). */
+    /** Extra gain before the bands, -15..+15 dB (the reference player's preamp slider). */
     val preampDb: Float = 0f,
     val quality: EqQuality = EqQuality.STANDARD,
     /** Name of the applied user preset, when [preset] is [EqualizerPreset.USER]. */
@@ -78,7 +78,7 @@ data class EqualizerSettings(
     )
 
     companion object {
-        /** AIMP's 20 centres, 31.5 Hz to 22 kHz, half an octave apart. */
+        /** Reference-player's 20 centres, 31.5 Hz to 22 kHz, half an octave apart. */
         val BANDS_HZ = listOf(
             31.5, 45.0, 63.0, 90.0, 125.0, 180.0, 250.0, 355.0, 500.0, 710.0,
             1_000.0, 1_400.0, 2_000.0, 2_800.0, 4_000.0, 5_600.0, 8_000.0,
@@ -204,7 +204,7 @@ enum class EqualizerPreset(val gainsDb: List<Float>) {
     ELECTRONIC(listOf(7f, 7f, 6f, 4f, 2f, 1f, 0f, 0f, -1f, -2f, -1f, 0f, 1f, 2f, 3f, 4f, 5f, 6f, 6f, 6f)),
     ACOUSTIC(listOf(5f, 4f, 4f, 3f, 3f, 2f, 1f, 1f, 1f, 2f, 3f, 3f, 3f, 2f, 2f, 2f, 2f, 1f, 1f, 1f)),
     LOUDNESS(listOf(7f, 6f, 5f, 4f, 2f, 0f, -1f, -2f, -2f, -2f, -1f, 0f, 1f, 3f, 4f, 5f, 6f, 7f, 7f, 7f)),
-    // Twelve more built-ins (24 total, AIMP parity): genre and use curves
+    // Twelve more built-ins (24 total, the reference player parity): genre and use curves
     // on the same 20 bands, all distinct so matching() stays unambiguous.
     METAL(listOf(6f, 6f, 5f, 4f, 3f, 2f, 0f, -1f, -2f, -2f, -1f, 0f, 2f, 3f, 4f, 5f, 6f, 6f, 6f, 5f)),
     HIP_HOP(listOf(8f, 8f, 7f, 6f, 5f, 3f, 2f, 1f, 0f, -1f, -1f, 0f, 1f, 2f, 3f, 3f, 4f, 4f, 4f, 3f)),

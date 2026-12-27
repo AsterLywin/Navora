@@ -84,7 +84,7 @@ class PeakLimiter(
 }
 
 /**
- * Peak normalizer with online analysis (AIMP's normalizer): it watches the
+ * Peak normalizer with online analysis (the reference player's normalizer): it watches the
  * loudest sample heard so far in the track and applies the gain that brings
  * that peak to the target level. Gain drops instantly when a louder peak
  * arrives (so the target is never passed by much) and rises slowly, so a

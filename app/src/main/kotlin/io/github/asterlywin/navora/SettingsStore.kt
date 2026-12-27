@@ -3,6 +3,7 @@ package io.github.asterlywin.navora
 import android.content.Context
 import android.util.Log
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
+import io.github.asterlywin.navora.core.settingsschema.diffSettings
 import io.github.asterlywin.navora.player.service.PersistedSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,11 +18,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Keys whose value differs between two flat settings maps (pure, tested). */
+/**
+ * Keys to write between two flat settings maps (pure, tested).
+ * Deletions — a cleared nullable setting, absent from the next map —
+ * are not representable here; persist paths use [diffSettings] so a
+ * cleared value is removed from disk instead of resurrecting.
+ */
 internal fun changedSettingKeys(
     previous: Map<String, String>,
     next: Map<String, String>,
-): Map<String, String> = next.filter { (key, value) -> previous[key] != value }
+): Map<String, String> = diffSettings(previous, next).writes
 
 /**
  * Settings whose loss to a fast process kill would change behaviour
@@ -170,7 +176,7 @@ class SettingsStore(private val context: Context) {
 
     private fun schedulePersist(settings: NavoraSettings) {
         persistJob?.cancel()
-        val changedKeys = changedSettingKeys(lastPersistedMap, settings.toMap()).keys
+        val changedKeys = diffSettings(lastPersistedMap, settings.toMap()).keys
         persistJob = scope.launch(Dispatchers.IO) {
             delay(persistDebounceMs(changedKeys))
             writeChanged()
@@ -185,7 +191,7 @@ class SettingsStore(private val context: Context) {
     fun flush() {
         if (!_loaded.value) return
         val settings = _settings.value
-        if (changedSettingKeys(lastPersistedMap, settings.toMap()).isEmpty()) return
+        if (diffSettings(lastPersistedMap, settings.toMap()).isEmpty) return
         persistJob?.cancel()
         persistJob = scope.launch(Dispatchers.IO) { writeChanged() }
     }
@@ -199,11 +205,15 @@ class SettingsStore(private val context: Context) {
         // the debounce ran, and writing the old map after it would
         // resurrect stale keys.
         val map = _settings.value.toMap()
-        val changed = changedSettingKeys(lastPersistedMap, map)
-        if (changed.isEmpty()) return@withLock
+        val changed = diffSettings(lastPersistedMap, map)
+        // A clear-only change (writes empty, deletions non-empty) must
+        // still reach disk, or the old value comes back next launch.
+        if (changed.isEmpty) return@withLock
         runCatching {
             withContext(Dispatchers.IO) {
-                PersistedSettings.writeChangedKeys(context, changed)
+                PersistedSettings.writeChangedKeys(
+                    context, changed.writes, changed.deletions,
+                )
             }
         }.onSuccess {
             lastPersistedMap = map

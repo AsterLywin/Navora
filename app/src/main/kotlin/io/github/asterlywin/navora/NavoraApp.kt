@@ -87,6 +87,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.asterlywin.navora.core.domain.PlaybackStatsPolicy
 import io.github.asterlywin.navora.core.dspmath.GenreEq
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
+import io.github.asterlywin.navora.core.media.IncrementalScan
 import io.github.asterlywin.navora.core.media.ReplayGainAnalyzer
 import io.github.asterlywin.navora.core.model.GoToTarget
 import io.github.asterlywin.navora.core.model.Playlist
@@ -168,7 +169,7 @@ internal fun NavoraApp(
         ),
     ) { NavBackStack() }
     var destination by rememberSaveable { mutableStateOf(backStack.current) }
-    // AIMP-structure shell state: modal drawer, the library tab mirrored
+    // classic-structure shell state: modal drawer, the library tab mirrored
     // for the top-bar tabs / drawer selection, a one-shot tab request for
     // LibraryScreen, and a one-shot bottom-toolbar action for it
     // ("add"/"select"/"sort"/"search"/"stats"/"refresh"/"view"). The
@@ -186,7 +187,7 @@ internal fun NavoraApp(
     // Library multi-select bridge: the visible library track list
     // publishes its selection here; while active the shell top bar
     // becomes the selection header and the bottom toolbar becomes
-    // the selection toolbar (AIMP), mini-player untouched between.
+    // the selection toolbar (the reference player), mini-player untouched between.
     val selectionToolbar = remember { SelectionToolbarState() }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     // W7 dedicated managers opened from Playlists (audit G12): a layer over
@@ -385,7 +386,7 @@ internal fun NavoraApp(
     }
     var downloadedUpdate by remember { mutableStateOf<java.io.File?>(null) }
     val snackbar = remember { SnackbarHostState() }
-    // No navigation rail/bar in any width: the AIMP shell navigates by
+    // No navigation rail/bar in any width: the reference player shell navigates by
     // drawer + top-bar tabs + bottom toolbar, wide layouts included.
 
     val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
@@ -458,6 +459,10 @@ internal fun NavoraApp(
             includeSubfolders = settings.scanSubfolders,
             showHiddenFolders = settings.showHiddenFolders,
             skipShortTracksSeconds = settings.skipShortTracksSeconds,
+            known = IncrementalScan.knownByUri(
+                container.repository.allTracksOnce()
+                    .filter { it.source == TrackSource.SAF && it.sourceRoot == root },
+            ),
         )
         return result.mapCatching { scan ->
             container.repository.applySafScan(root, scan.tracks)
@@ -854,7 +859,7 @@ internal fun NavoraApp(
     }
 
     // W2: host track actions (share/copy/move/ringtone/delete/bookmark) for
-    // the full AIMP track menu in every list.
+    // the full the reference player track menu in every list.
     val trackActions = rememberTrackActions(
         repository = container.repository,
         controller = container.controller,
@@ -867,7 +872,7 @@ internal fun NavoraApp(
             container.settingsStore.update { it.copy(recentDestinations = updated) }
         },
     )
-    // AIMP "Go to album/artist": playlists menu -> library detail.
+    // Reference-player "Go to album/artist": playlists menu -> library detail.
     var goToRequest by remember { mutableStateOf<GoToTarget?>(null) }
     val goToCallbacks = rememberGoToCallbacks { target ->
         goToRequest = target
@@ -880,26 +885,55 @@ internal fun NavoraApp(
     var playlistResumeOrigin by remember { mutableStateOf<ResumeOrigin?>(null) }
     LaunchedEffect(playlistResumeOrigin) {
         val origin = playlistResumeOrigin ?: return@LaunchedEffect
+        // Identity precomputed once per origin: the state collector
+        // below runs on every 500 ms position tick, so per-tick work
+        // must be O(1) — no id mapping, no sorting. The queue list
+        // reference only changes on a structural queue change
+        // (QueueManager replaces it), so stillOurs is rechecked only
+        // then; shuffled matching is by id multiset, unshuffled by
+        // exact id order.
+        val originIdCounts: Map<Long, Int>? = if (origin.shuffled) {
+            origin.queueTrackIds.groupingBy { it }.eachCount()
+        } else {
+            null
+        }
+        // First occurrence wins, matching the old indexOf lookup.
+        val shuffledPlaylistIndex: Map<Long, Int> = if (origin.shuffled) {
+            buildMap {
+                origin.queueTrackIds.forEachIndexed { index, trackId ->
+                    putIfAbsent(trackId, origin.playlistIndices.getOrElse(index) { -1 })
+                }
+            }
+        } else {
+            emptyMap()
+        }
+        var lastQueueRef: List<Track>? = null
+        var lastStillOurs = false
         var lastTrackId: Long? = null
         var lastIndex = -1
         var lastPosition = -1L
         var wasPlaying = false
         container.controller.state.collect { state ->
             val track = state.currentTrack ?: return@collect
-            val queueIds = state.queue.map { it.id }
-            val stillOurs = if (origin.shuffled) {
-                queueIds.sorted() == origin.queueTrackIds.sorted()
-            } else {
-                queueIds == origin.queueTrackIds
+            if (state.queue !== lastQueueRef) {
+                lastQueueRef = state.queue
+                lastStillOurs = if (originIdCounts != null) {
+                    state.queue.size == origin.queueTrackIds.size &&
+                        state.queue.groupingBy { it.id }.eachCount() ==
+                        originIdCounts
+                } else {
+                    state.queue.size == origin.queueTrackIds.size &&
+                        state.queue.indices.all {
+                            state.queue[it].id == origin.queueTrackIds[it]
+                        }
+                }
             }
-            if (!stillOurs) {
+            if (!lastStillOurs) {
                 if (playlistResumeOrigin == origin) playlistResumeOrigin = null
                 return@collect
             }
             val playlistIndex = if (origin.shuffled) {
-                origin.queueTrackIds.indexOf(track.id)
-                    .takeIf { it >= 0 }
-                    ?.let { origin.playlistIndices.getOrNull(it) }
+                shuffledPlaylistIndex[track.id]?.takeIf { it >= 0 }
             } else {
                 origin.playlistIndices.getOrNull(state.currentIndex)
             } ?: return@collect
@@ -970,6 +1004,10 @@ internal fun NavoraApp(
                 includeSubfolders = settings.scanSubfolders,
                 showHiddenFolders = settings.showHiddenFolders,
                 skipShortTracksSeconds = settings.skipShortTracksSeconds,
+                known = IncrementalScan.knownByUri(
+                    container.repository.allTracksOnce()
+                        .filter { it.source == TrackSource.SAF && it.sourceRoot == root },
+                ),
             )
             scanned.onSuccess { scan ->
                 val applied = runCatching {
@@ -1271,7 +1309,7 @@ internal fun NavoraApp(
         }
     }
 
-    // AIMP shell: the drawer and hamburger stay on the physical left in
+    // Reference-player shell: the drawer and hamburger stay on the physical left in
     // every language (the reference screenshots keep them there in fa),
     // so the drawer is forced LTR and the app direction is restored for
     // the scaffold content. Drawer rows therefore read icon-then-label
@@ -2033,7 +2071,7 @@ internal fun NavoraApp(
                     }
                 }
             }
-            // Edge-swipe opens the drawer (AIMP guide_mainmenu_gesture:
+            // Edge-swipe opens the drawer (the reference player guide_mainmenu_gesture:
             // swipe right). ModalNavigationDrawer's own edge zone is
             // narrow and loses to list gestures on MIUI, so a physical
             // left-edge strip (drawer side in every language) claims a

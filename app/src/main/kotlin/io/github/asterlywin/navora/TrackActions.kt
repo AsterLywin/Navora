@@ -44,7 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * "Go to album/artist" navigation for track menus (AIMP §3-5), as one
+ * "Go to album/artist" navigation for track menus (the reference player §3-5), as one
  * holder the host passes to the playlists screen: the host switches to
  * the library destination and hands [GoToTarget] to LibraryScreen's
  * goToRequest. A track without the tag resolves to no target and the

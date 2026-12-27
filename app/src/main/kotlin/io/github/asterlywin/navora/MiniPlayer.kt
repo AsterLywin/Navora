@@ -20,6 +20,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,15 +48,18 @@ import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.ui.DiscPlayButton
 import io.github.asterlywin.navora.core.ui.SkipGlyph
 import io.github.asterlywin.navora.core.ui.discProgressFraction
-import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
+import io.github.asterlywin.navora.core.ui.PlaybackPositionSample
+import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionState
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 
 /**
- * Mini-player in the AIMP shell: linear seek full width above the bar
+ * Mini-player in the reference player shell: linear seek full width above the bar
  * (CLASSIC skin: seek 13.3dp, bar 72dp, cover 56dp, three text lines,
  * prev/next 32dp, play 37.3dp; other layout skins resize/hide lines),
  * on the same
@@ -74,9 +80,50 @@ internal fun MiniPlayerHost(
     onTempoSteps: (Int) -> Unit = {},
     gestureFeedback: GestureFeedback? = null,
 ) {
-    val playback by container.controller.state.collectAsStateWithLifecycle()
+    // Chrome state with the position zeroed + distinct: the 2x/s
+    // position ticks must not recompose the whole mini-player. Ticks
+    // go into a holder (written from the collector, never read in
+    // composition) and reach only the seek/disc draw phases.
+    val playback by remember(container) {
+        container.controller.state
+            .map { it.copy(positionMs = 0L, positionSampledAtUptimeMs = 0L) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(container) {
+            container.controller.state.value.copy(
+                positionMs = 0L, positionSampledAtUptimeMs = 0L,
+            )
+        },
+    )
+    val positionSampleState = remember(container) {
+        mutableStateOf(
+            container.controller.state.value.let { sample ->
+                PlaybackPositionSample(
+                    positionMs = sample.positionMs,
+                    sampledAtUptimeMs = sample.positionSampledAtUptimeMs,
+                    isPlaying = sample.isPlaying,
+                    durationMs = sample.durationMs,
+                    speed = speed,
+                    resetKey = sample.currentTrack?.id,
+                )
+            },
+        )
+    }
+    LaunchedEffect(container, speed) {
+        container.controller.state.collect { sample ->
+            positionSampleState.value = PlaybackPositionSample(
+                positionMs = sample.positionMs,
+                sampledAtUptimeMs = sample.positionSampledAtUptimeMs,
+                isPlaying = sample.isPlaying,
+                durationMs = sample.durationMs,
+                speed = speed,
+                resetKey = sample.currentTrack?.id,
+            )
+        }
+    }
     if (playback.currentTrack == null) return
     MiniPlayer(
+        positionSampleState = positionSampleState,
         playback = playback,
         onOpen = onOpen,
         onTogglePlayPause = { container.controller.togglePlayPause() },
@@ -96,6 +143,11 @@ internal fun MiniPlayerHost(
 @Composable
 internal fun MiniPlayer(
     playback: io.github.asterlywin.navora.player.api.PlaybackState,
+    /**
+     * Live position ticks as state (host-fed); null falls back to the
+     * position fields of [playback] for direct callers/tests.
+     */
+    positionSampleState: State<PlaybackPositionSample>? = null,
     onOpen: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -123,19 +175,32 @@ internal fun MiniPlayer(
     val prevSlide = rememberSkipSlideState()
     val nextSlide = rememberSkipSlideState()
     val reducedMotion = rememberReducedMotion()
-    val interpolated = rememberInterpolatedPositionMs(
-        positionMs = playback.positionMs,
-        isPlaying = playback.isPlaying,
-        durationMs = playback.durationMs,
-        speed = speed,
-        resetKey = track.id,
-        sampledAtUptimeMs = playback.positionSampledAtUptimeMs,
+    // Interpolated position as state: read only inside the seek
+    // bar's and disc's draw phases, never in this composition, so
+    // the 20x/s steps do not recompose the bar/title/transport.
+    val fallbackSampleState = rememberUpdatedState(
+        PlaybackPositionSample(
+            positionMs = playback.positionMs,
+            sampledAtUptimeMs = playback.positionSampledAtUptimeMs,
+            isPlaying = playback.isPlaying,
+            durationMs = playback.durationMs,
+            speed = speed,
+            resetKey = track.id,
+        ),
     )
-    val shownPosition = scrubbing?.let { (it * duration).toLong() }
-        ?: interpolated
+    val interpolatedState = rememberInterpolatedPositionState(
+        positionSampleState ?: fallbackSampleState,
+    )
+    // Scrub preview read here (user-driven, not tick-driven) so the
+    // provider lambda below is recreated when it changes.
+    val scrubFraction = scrubbing
     Column(Modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
         LinearSeekBar(
-            fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
+            fractionProvider = {
+                scrubFraction
+                    ?: (interpolatedState.value.toFloat() / duration)
+                        .coerceIn(0f, 1f)
+            },
             contentDescription = seekLabel,
             onSeekFraction = { fraction ->
                 scrubbing = fraction
@@ -235,7 +300,10 @@ internal fun MiniPlayer(
                 isPlaying = playback.isPlaying,
                 isBuffering = playback.isBuffering,
                 progress = {
-                    discProgressFraction(interpolated, playback.durationMs)
+                    // Read in DiscPlayButton's Canvas draw phase.
+                    scrubFraction ?: discProgressFraction(
+                        interpolatedState.value, playback.durationMs,
+                    )
                 },
                 contentDescription = stringResource(
                     if (playback.isPlaying) R.string.mini_pause

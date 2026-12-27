@@ -22,7 +22,7 @@ object ReplayGainMath {
      * Linear gain to apply for one track.
      *
      * @param mode track or album gain; OFF always returns 1.
-     * @param preampDb user preamp added on top (AIMP exposes this; default 0).
+     * @param preampDb user preamp added on top (the reference player exposes this; default 0).
      * @param preventClipping when true, the gain is limited by the peak tag so peak*gain <= 1.
      */
     fun linearGain(

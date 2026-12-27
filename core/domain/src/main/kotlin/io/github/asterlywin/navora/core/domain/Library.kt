@@ -139,7 +139,7 @@ object LibraryGrouping {
         NaturalText.normalizeFa(text)
 }
 
-/** AIMP Tracks sub-views (audit appendix 2 §3-6). */
+/** Reference-player Tracks sub-views (audit appendix 2 §3-6). */
 enum class TrackSubView { ALL, NEW, NOT_PLAYED, RECENTLY_PLAYED, FORGOTTEN, TOP_100 }
 
 object LibrarySubViews {

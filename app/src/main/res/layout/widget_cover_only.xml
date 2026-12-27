@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Cover-only widget (batch E, AIMP cover style): the artwork fills the
+<!-- Cover-only widget (batch E, the reference player cover style): the artwork fills the
      widget, transport sits on a bottom strip. Title/artist ids exist
      (hidden) so the shared paint code stays layout-agnostic. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"

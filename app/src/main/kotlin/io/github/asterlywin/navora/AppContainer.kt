@@ -64,7 +64,7 @@ class AppContainer(context: Context) {
 internal enum class Destination { LIBRARY, PLAYLISTS, FILES, SOUND, SETTINGS }
 
 /**
- * W1 navigation skeleton (AIMP audit G1): content destinations form a real
+ * W1 navigation skeleton (the reference player audit G1): content destinations form a real
  * back stack; now-playing is a layer over content, not a peer destination.
  * Pure logic so back behaviour is unit-testable without a device.
  */
@@ -80,7 +80,7 @@ internal class NavBackStack(
     fun navigate(destination: Destination) {
         if (destination == current) return
         // Returning to a destination already in the stack pops back to it
-        // instead of growing duplicates (AIMP drawer behaviour).
+        // instead of growing duplicates (the reference player drawer behaviour).
         val existing = stack.indexOf(destination)
         if (existing >= 0) {
             while (stack.size > existing + 1) stack.removeAt(stack.lastIndex)

@@ -144,13 +144,42 @@ internal fun writeArtworkCacheFile(
     val name = "cover-" + (keySeed.hashCode().toLong() and 0xFFFF_FFFFL) +
         "-" + bytes.size + "-" + bytes.contentHashCode() + "-1600.jpg"
     val file = java.io.File(dir, name)
-    if (!(file.exists() && file.length() > 0)) {
+    if (file.exists() && file.length() > 0) {
+        // LRU touch, mirroring the service writer: active covers
+        // survive pruning regardless of when they were first written.
+        runCatching { file.setLastModified(System.currentTimeMillis()) }
+    } else {
         java.io.FileOutputStream(file).use { out ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
         }
+        pruneArtworkCacheDir(dir, keep = file)
     }
     Uri.fromFile(file).toString()
 }.onFailure { Log.e("NavoraApp", "Artwork cache write failed", it) }.getOrNull()
+
+/** Cached-cover cap, matching the service writer's ArtworkCache. */
+internal const val ARTWORK_CACHE_MAX_FILES = 200
+
+/**
+ * Bound the shared artwork cache dir (one <=1600px JPEG per track
+ * ever played was unbounded): beyond the cap, delete oldest covers
+ * by mtime, always keeping [keep]. Call off the main thread; the
+ * extraction path that calls this already runs on IO.
+ */
+internal fun pruneArtworkCacheDir(dir: java.io.File, keep: java.io.File? = null) {
+    runCatching {
+        val covers = dir.listFiles { file ->
+            file.isFile && file.name.startsWith("cover-") &&
+                file.name.endsWith("-1600.jpg")
+        } ?: return
+        if (covers.size <= ARTWORK_CACHE_MAX_FILES) return
+        covers.sortedBy { it.lastModified() }
+            .dropLast(ARTWORK_CACHE_MAX_FILES)
+            .forEach { file ->
+                if (file != keep) file.delete()
+            }
+    }.onFailure { Log.w("NavoraApp", "Artwork cache prune failed", it) }
+}
 
 /**
  * W7 "Import playlist from URL…": one bounded HTTP(S) GET. Only http/https

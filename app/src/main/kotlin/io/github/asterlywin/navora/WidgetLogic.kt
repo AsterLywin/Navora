@@ -25,7 +25,7 @@ import io.github.asterlywin.navora.player.service.PlaybackService
  * the command when the service was not already running). An empty queue, a
  * deleted track or a dead process are normal states, never crashes.
  *
- * Widget (W1/AIMP expansion + batch E): one size-aware provider with
+ * Widget (W1/the reference player expansion + batch E): one size-aware provider with
  * seven explicit styles — compact, standard, large, cover-only,
  * text-only, large-cover+controls and a queue list (RemoteViews
  * collection). Resizing below a style's floor degrades the painted
@@ -300,7 +300,7 @@ object WidgetLogic {
 }
 
 /**
- * Widget color decisions (AIMP config model): background / main /
+ * Widget color decisions (the reference player config model): background / main /
  * secondary, each an ARGB int where 0 = identity default and alpha is
  * honoured (a fully transparent pick keeps its RGB, e.g. 0x00C7CDD6,
  * so it never collides with the 0 sentinel). Pure and unit-tested;
@@ -593,11 +593,11 @@ object WidgetPrefs {
         }
     }
 
-    /** Always leave the album-cover space empty (AIMP checkbox). */
+    /** Always leave the album-cover space empty (the reference player checkbox). */
     fun emptyCover(context: Context, widgetId: Int): Boolean =
         booleanPref(context, widgetId, "empty_cover", "default_empty_cover")
 
-    /** Auto-adjust widget colors from the album cover (AIMP checkbox). */
+    /** Auto-adjust widget colors from the album cover (the reference player checkbox). */
     fun autoColor(context: Context, widgetId: Int): Boolean =
         booleanPref(context, widgetId, "auto_color", "default_auto_color")
 

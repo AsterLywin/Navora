@@ -17,7 +17,7 @@ import java.util.Locale
 import kotlin.random.Random
 
 /**
- * Sorting + filtering engine (AIMP audit §4-1).
+ * Sorting + filtering engine (the reference player audit §4-1).
  *
  * Comparator contract, every order and template:
  * - Text compares through a locale [Collator] with natural (numeric-aware)
@@ -211,7 +211,7 @@ object TrackSorting {
     }
 
     /**
-     * Applies an AIMP [SortTemplate]. [reverse] is AIMP's "Reverse order"
+     * Applies an the reference player [SortTemplate]. [reverse] is the reference player's "Reverse order"
      * checkbox. [SortTemplate.SHUFFLE] ignores reverse (a reversed shuffle
      * is still a shuffle); [random] is injectable for tests.
      */

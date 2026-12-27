@@ -276,7 +276,7 @@ class NowPlayingFixTest {
     }
 
     @Test
-    fun `aimp layout top bar pill title block and no rating stars`() {
+    fun `reference layout top bar pill title block and no rating stars`() {
         val controller = FixFakeController()
         val recorded = mutableListOf<String>()
         compose.setContent {

@@ -26,6 +26,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE")
     fun observeFavorites(): Flow<List<TrackEntity>>
 
+    @Query("SELECT COUNT(*) FROM tracks WHERE isFavorite = 1")
+    fun observeFavoriteCount(): Flow<Int>
+
     @Query(
         """
         SELECT tracks.* FROM tracks
@@ -389,6 +392,9 @@ interface QueueDao {
 
 @Dao
 interface BookmarkDao {
+
+    @Query("SELECT COUNT(*) FROM bookmarks")
+    fun observeBookmarkCount(): Flow<Int>
 
     @Query("SELECT * FROM bookmarks ORDER BY createdAtMs DESC")
     fun observeAll(): Flow<List<BookmarkEntity>>

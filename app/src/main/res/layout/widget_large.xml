@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Large widget (AIMP 4x2/4x3 class): big cover, title/artist/album,
+<!-- Large widget (the reference player 4x2/4x3 class): big cover, title/artist/album,
      queue position, progress snapshot with times, state buttons
      (shuffle/repeat/favorite), seek back/forward and transport.
      Transport + progress stay physical LTR in every language. -->

@@ -196,7 +196,7 @@ class W4LibraryTest {
         assertEquals(2, loaded.stats.albumCount)
         assertEquals(1, loaded.subViewCounts[TrackSubView.FORGOTTEN])
         setLibrary(vm, controller)
-        // AIMP structure: Tracks landing is the sub-view list.
+        // Reference-player structure: Tracks landing is the sub-view list.
         compose.onNodeWithText("Top 100").assertExists()
         compose.onNodeWithText("Forgotten tracks").performClick()
         compose.waitForIdle()

@@ -19,12 +19,17 @@ import io.github.asterlywin.navora.core.model.SmartPlaylistRules
 import io.github.asterlywin.navora.core.model.Track
 import android.util.Log
 import androidx.room.withTransaction
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Persisted queue snapshot, restored on the next launch. */
 data class PersistedQueue(
@@ -64,7 +69,16 @@ data class BackupDbData(
  * (queue in the database, restored after the app closes) follows Podium (GPL-3.0,
  * credited in NOTICE).
  */
-class LibraryRepository(private val db: NavoraDatabase) {
+class LibraryRepository(
+    private val db: NavoraDatabase,
+    /**
+     * Where library mapping / smart-playlist evaluation runs. Collectors
+     * are usually on Main (Compose), and mapping a whole library there
+     * janked; injectable so tests can pin it instead of racing a real
+     * background pool.
+     */
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
 
     /**
      * Live excluded-folder keys (settings), wired by the host. Applied
@@ -89,6 +103,21 @@ class LibraryRepository(private val db: NavoraDatabase) {
      */
     private val smartRefreshMutex = Mutex()
 
+    /**
+     * Coalescing for [refreshSmartPlaylists]: every request bumps
+     * [smartRefreshRequested]; a refresh covers the generation it read
+     * when it started (its library snapshot is taken after that read,
+     * so it includes every change that bumped the counter first).
+     * Callers queued on the mutex whose generation is already covered
+     * skip their own pass instead of re-evaluating the whole library
+     * once per favorite toggle / counted play in a burst. A caller
+     * still only returns once a covering refresh has finished, so the
+     * old "smart playlists are current when this returns" contract
+     * holds. [smartRefreshCovered] is only touched under the mutex.
+     */
+    private val smartRefreshRequested = AtomicLong(0L)
+    private var smartRefreshCovered = 0L
+
     private val trackDao get() = db.trackDao()
     private val playlistDao get() = db.playlistDao()
     private val queueDao get() = db.queueDao()
@@ -96,10 +125,15 @@ class LibraryRepository(private val db: NavoraDatabase) {
     private val lyricsTranslationDao get() = db.lyricsTranslationDao()
 
     fun observeTracks(): Flow<List<Track>> =
-        trackDao.observeAll().map { list -> list.map { it.toTrack() } }.safeList("tracks")
+        trackDao.observeAll().map { list -> list.map { it.toTrack() } }
+            .flowOn(computeDispatcher).safeList("tracks")
 
     fun observeFavorites(): Flow<List<Track>> =
-        trackDao.observeFavorites().map { list -> list.map { it.toTrack() } }.safeList("favorites")
+        trackDao.observeFavorites().map { list -> list.map { it.toTrack() } }
+            .flowOn(computeDispatcher).safeList("favorites")
+
+    /** Drawer badge: COUNT query, no whole-list read/map per change. */
+    fun observeFavoriteCount(): Flow<Int> = trackDao.observeFavoriteCount()
 
     /**
      * Excludable folder keys for settings: MediaStore paths as-is, SAF
@@ -116,12 +150,13 @@ class LibraryRepository(private val db: NavoraDatabase) {
                     else -> null
                 }
             }.distinct()
-        }.safeList("folders")
+        }.flowOn(computeDispatcher).safeList("folders")
 
     fun search(query: String): Flow<List<Track>> {
         val ftsQuery = toFtsQuery(query)
         return if (ftsQuery.isEmpty()) observeTracks()
-        else trackDao.search(ftsQuery).map { list -> list.map { it.toTrack() } }.safeList("search")
+        else trackDao.search(ftsQuery).map { list -> list.map { it.toTrack() } }
+            .flowOn(computeDispatcher).safeList("search")
     }
 
     suspend fun trackById(id: Long): Track? = trackDao.byId(id)?.toTrack()
@@ -230,13 +265,36 @@ class LibraryRepository(private val db: NavoraDatabase) {
         refreshSmartPlaylists()
     }
 
-    suspend fun upsertExternal(track: Track) = trackDao.upsert(TrackEntity.from(track.sanitized()))
+    /**
+     * Insert/refresh one SAF/network track. A plain REPLACE upsert used
+     * to wipe everything the user had attached to an already-known
+     * track (favorite, rating, statistics, analyzed ReplayGain, custom
+     * artwork) whenever the same file was opened again, because the
+     * incoming [Track] is built fresh from the source with defaults.
+     * Merge with the stored row in one transaction instead: metadata
+     * updates, user data survives (same rules as a rescan merge).
+     */
+    suspend fun upsertExternal(track: Track) {
+        db.withTransaction {
+            val old = trackDao.byId(track.id)
+            val merged = if (old == null) {
+                TrackEntity.from(track.sanitized())
+            } else {
+                TrackEntity.from(mergeExternal(track, old).sanitized())
+            }
+            // Diff-only, like applyScan: re-opening an unchanged track
+            // must not churn the FTS index or re-emit the library.
+            if (merged != old) trackDao.upsert(merged)
+        }
+    }
 
     /**
      * Replace one SAF root's tracks with a fresh scan of that root. Favorites,
      * rating and statistics survive by track id; other roots and MediaStore
-     * tracks are untouched. An empty scan of a root whose permission was lost
-     * must NOT wipe the library, so callers only call this on success.
+     * tracks are untouched. Callers only call this on scan success, but a
+     * successful scan can still be empty (hidden/skip-short filters, a
+     * provider listing nothing) — like [applyScan], an empty result never
+     * deletes the root's stored tracks; removing a root is [removeSafRoot].
      */
     suspend fun applySafScan(rootUri: String, scanned: List<Track>) {
         val unique = scanned.distinctBy { it.id }
@@ -246,14 +304,16 @@ class LibraryRepository(private val db: NavoraDatabase) {
             val merged = mergeScan(unique, existing, withReplayGain = false) {
                 it.source == "SAF" && it.sourceRoot == rootUri
             }
-            val keep = merged.mapTo(HashSet()) { it.id }
-            val missing = existing.values
-                .filter { it.source == "SAF" && it.sourceRoot == rootUri && it.id !in keep }
-                .map { it.id }
             merged.map { TrackEntity.from(it.sanitized()) }
                 .filter { existing[it.id] != it }
                 .chunked(CHUNK).forEach { trackDao.upsertAll(it) }
-            missing.chunked(CHUNK).forEach { trackDao.deleteByIds(it) }
+            if (merged.isNotEmpty()) {
+                val keep = merged.mapTo(HashSet()) { it.id }
+                val missing = existing.values
+                    .filter { it.source == "SAF" && it.sourceRoot == rootUri && it.id !in keep }
+                    .map { it.id }
+                missing.chunked(CHUNK).forEach { trackDao.deleteByIds(it) }
+            }
             playlistDao.pruneOrphanTracks()
             bookmarkDao.pruneOrphans()
         }
@@ -333,7 +393,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
     fun observePlaylists(): Flow<List<Playlist>> =
         playlistDao.observePlaylists().map { list ->
             list.map { it.toPlaylist() }
-        }.safeList("playlists")
+        }.flowOn(computeDispatcher).safeList("playlists")
 
     suspend fun createPlaylist(
         name: String,
@@ -430,7 +490,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
     }
 
     /**
-     * Save where playback from this playlist currently is (AIMP
+     * Save where playback from this playlist currently is (the reference player
      * Resume/Restart). Called by the playlists UI while its queue plays;
      * the playback service can call the same method once it tracks queue
      * origin. Cheap single-row update, no modified-time stamp.
@@ -532,7 +592,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
                     row.track.toTrack()
                         .copy(playlistAddedAtMs = row.addedAtMs.coerceAtLeast(0L))
                 }
-            }.safeList("playlist tracks")
+            }.flowOn(computeDispatcher).safeList("playlist tracks")
 
     /** All playlists once (Android Auto browse, backup). */
     suspend fun playlistsOnce(): List<Playlist> {
@@ -610,7 +670,28 @@ class LibraryRepository(private val db: NavoraDatabase) {
      * library. Called after scans, rating/favorite changes and counted
      * plays, so a smart playlist is never stale. Failures log, never crash.
      */
-    suspend fun refreshSmartPlaylists() = smartRefreshMutex.withLock {
+    suspend fun refreshSmartPlaylists() {
+        val generation = smartRefreshRequested.incrementAndGet()
+        smartRefreshMutex.withLock {
+            // Evaluation maps/filters the whole library; callers are
+            // often on Main (favorite toggle, counted play), so the
+            // work itself runs on the compute dispatcher. The mutex
+            // stays held across the hop, keeping refreshes serial.
+            withContext(computeDispatcher) {
+                while (smartRefreshCovered < generation) {
+                    val covering = smartRefreshRequested.get()
+                    refreshSmartPlaylistsLocked()
+                    // Even on failure (logged inside) this generation
+                    // is done: retrying in a loop here would spin on a
+                    // persistently failing database. The next change
+                    // bumps the counter and refreshes again.
+                    smartRefreshCovered = covering
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshSmartPlaylistsLocked() {
         runCatching {
             val smart = playlistDao.smartPlaylists().filter { it.autoUpdate }
             if (smart.isEmpty()) return@runCatching
@@ -632,28 +713,42 @@ class LibraryRepository(private val db: NavoraDatabase) {
     }
 
     /** Manual refresh of one smart playlist (also when auto-update is off). */
-    suspend fun refreshSmartPlaylist(playlistId: Long) = smartRefreshMutex.withLock {
-        runCatching {
-            val entity = playlistDao.playlistById(playlistId) ?: return@runCatching
-            if (entity.kind != PlaylistKind.SMART.name) return@runCatching
-            // Smart playlists respect excluded folders like the library does.
-            val library = visibleTracks(trackDao.allOnce().map { it.toTrack() })
-            val rules = SmartPlaylistEngine.decode(entity.rules)
-            playlistDao.replaceTracks(
-                playlistId,
-                SmartPlaylistEngine.evaluate(library, rules).map { it.id },
-            )
-        }.onFailure {
-            if (it is CancellationException) throw it
-            Log.e(TAG, "Smart playlist refresh failed", it)
+    suspend fun refreshSmartPlaylist(playlistId: Long) =
+        smartRefreshMutex.withLock {
+            withContext(computeDispatcher) {
+                runCatching {
+                    val entity = playlistDao.playlistById(playlistId)
+                        ?: return@runCatching
+                    if (entity.kind != PlaylistKind.SMART.name) {
+                        return@runCatching
+                    }
+                    // Smart playlists respect excluded folders like the
+                    // library does.
+                    val library = visibleTracks(
+                        trackDao.allOnce().map { it.toTrack() },
+                    )
+                    val rules = SmartPlaylistEngine.decode(entity.rules)
+                    playlistDao.replaceTracks(
+                        playlistId,
+                        SmartPlaylistEngine.evaluate(library, rules)
+                            .map { it.id },
+                    )
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.e(TAG, "Smart playlist refresh failed", it)
+                }
+            }
         }
-    }
 
     // Bookmarks -------------------------------------------------------------
 
+    /** Drawer badge: COUNT query (auto-bookmark writes every ~5s no
+     *  longer re-read/re-map the whole bookmark list for a number). */
+    fun observeBookmarkCount(): Flow<Int> = bookmarkDao.observeBookmarkCount()
+
     fun observeBookmarks(): Flow<List<Bookmark>> =
         bookmarkDao.observeAll().map { list -> list.map { it.toBookmark() } }
-            .safeList("bookmarks")
+            .flowOn(computeDispatcher).safeList("bookmarks")
 
     /**
      * Pull-to-refresh for the bookmark manager: drop bookmarks whose
@@ -664,7 +759,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
     fun observeBookmarksForTrack(trackId: Long): Flow<List<Bookmark>> =
         bookmarkDao.observeForTrack(trackId).map { list -> list.map { it.toBookmark() } }
-            .safeList("track bookmarks")
+            .flowOn(computeDispatcher).safeList("track bookmarks")
 
     suspend fun addBookmark(trackId: Long, positionMs: Long, label: String = ""): Long =
         bookmarkDao.insert(
@@ -1409,6 +1504,39 @@ class LibraryRepository(private val db: NavoraDatabase) {
                 .joinToString(" ") { "\"$it\"*" }
     }
 }
+
+/**
+ * Merge one externally-opened track with its stored row: the incoming
+ * metadata wins, user data (favorite/rating/statistics) always comes
+ * from the stored row, ReplayGain tag values win over analyzed ones
+ * but an absent tag never erases an analysis, and artwork follows the
+ * rescan rule — a custom (non-MediaStore) cover survives, otherwise
+ * the fresh cover wins and an absent one keeps the stored cover.
+ * Blank/zero "unknown" metadata likewise never wipes known values.
+ */
+private fun mergeExternal(track: Track, old: TrackEntity): Track =
+    track.copy(
+        isFavorite = old.isFavorite,
+        rating = old.rating,
+        playCount = old.playCount,
+        lastPlayedAtMs = old.lastPlayedAtMs,
+        totalListenedMs = old.totalListenedMs,
+        replayGainTrackDb = track.replayGainTrackDb ?: old.replayGainTrackDb,
+        replayGainAlbumDb = track.replayGainAlbumDb ?: old.replayGainAlbumDb,
+        replayGainTrackPeak = track.replayGainTrackPeak
+            ?: old.replayGainTrackPeak,
+        replayGainAlbumPeak = track.replayGainAlbumPeak
+            ?: old.replayGainAlbumPeak,
+        artworkUri = old.artworkUri?.takeIf { uri ->
+            !uri.startsWith("content://media/")
+        } ?: track.artworkUri ?: old.artworkUri,
+        lyricsUri = track.lyricsUri ?: old.lyricsUri,
+        fileName = track.fileName.ifBlank { old.fileName },
+        dateModifiedMs = track.dateModifiedMs.takeIf { it > 0L }
+            ?: old.dateModifiedMs,
+        dateAddedSec = track.dateAddedSec.takeIf { it > 0L }
+            ?: old.dateAddedSec,
+    )
 
 /**
  * Merge a fresh scan with stored rows. User data (favorite/rating/stats)

@@ -211,7 +211,7 @@ class SortFilterTest {
     }
 
     @Test
-    fun `aimp composite templates`() {
+    fun `reference composite templates`() {
         val tracks = listOf(
             track(1, title = "B", artist = "Amy", year = 2001, album = "X", trackNumber = 2),
             track(2, title = "A", artist = "Amy", year = 2001, album = "X", trackNumber = 1),

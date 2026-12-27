@@ -127,7 +127,7 @@ abstract class NavoraDatabase : RoomDatabase() {
         }
 
         /**
-         * 4 -> 5: playlist groups (AIMP folders) and the per-playlist
+         * 4 -> 5: playlist groups (the reference player folders) and the per-playlist
          * resume point. Pure additions with defaults — existing playlists
          * read back ungrouped with no resume point; nothing is rewritten.
          */

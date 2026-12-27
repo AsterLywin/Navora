@@ -468,7 +468,7 @@ internal fun ShellOverflowMenu(
  * the PLAYLISTS section (create +, manage, grouped collapsible list),
  * files / radio & network / themes / settings, and a pinned bottom row
  * with exit, settings and about. Selected entry carries the red start
- * bar on a surfaceVariant wash — Navora identity, not AIMP orange.
+ * bar on a surfaceVariant wash — Navora identity, not the reference player orange.
  */
 @Composable
 internal fun ShellDrawer(
@@ -494,10 +494,10 @@ internal fun ShellDrawer(
     // favorite toggled, a bookmark moved) from recomposing the drawer
     // when the number itself did not change.
     val bookmarkCount by remember(repository) {
-        repository.observeBookmarks().map { it.size }.distinctUntilChanged()
+        repository.observeBookmarkCount().distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = 0)
     val favoriteCount by remember(repository) {
-        repository.observeFavorites().map { it.size }.distinctUntilChanged()
+        repository.observeFavoriteCount().distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = 0)
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())

@@ -70,7 +70,7 @@ class NavigationFlowTest {
         compose.activityRule.scenario.recreate()
         compose.waitForIdle()
 
-        // AIMP-structure shell: library tabs are the root surface.
+        // classic-structure shell: library tabs are the root surface.
         compose.onAllNodesWithText("Tracks")[0].assertIsDisplayed()
 
         // Every library tab is reachable from the top bar.

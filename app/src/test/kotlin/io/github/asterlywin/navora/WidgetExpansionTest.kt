@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * W1 widget expansion vs AIMP: three styles with size-aware degradation,
+ * W1 widget expansion vs the reference player: three styles with size-aware degradation,
  * extended persisted state, progress snapshot math, per-widget config
  * (transparency + queue info), and fa/en string parity for widget strings.
  */

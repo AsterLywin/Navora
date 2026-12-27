@@ -259,7 +259,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Volume-button double-press inside the app (AIMP): every press
+     * Volume-button double-press inside the app (the reference player): every press
      * still changes the volume exactly as the system would — the key
      * is handed to super first — and a second press of the same
      * direction within the detector window additionally runs the

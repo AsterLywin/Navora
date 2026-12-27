@@ -72,7 +72,7 @@ class W5SettingsTest {
     @Test
     fun `drill into sections toggle persists and back pops page`() {
         setScreen()
-        // Root lists the AIMP sections.
+        // Root lists the reference player sections.
         compose.onNodeWithText("Interface").assertExists()
         compose.onNodeWithText("Sound").assertExists()
         compose.onNodeWithText("Backup").performScrollTo().assertExists()

@@ -82,7 +82,7 @@ private class ShellFakeController : PlaybackController {
 }
 
 /**
- * JVM render of the AIMP-structure shell surfaces (library tabs landing,
+ * JVM render of the classic-structure shell surfaces (library tabs landing,
  * albums grid, artists, multi-select header, mini-player). Not a phone
  * screenshot; the drawer/top tabs live in the private shell composable
  * and are judged on device.

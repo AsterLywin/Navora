@@ -106,6 +106,19 @@ class NavoraWidgetProvider : AppWidgetProvider() {
         private var cachedArtwork: Pair<String, Bitmap>? = null
         private val artworkLock = Any()
 
+        /**
+         * Scaled variants by "uri@sizePx", LRU-bounded. Repaints (the
+         * 15 s progress ticker, surface updates) used to re-run
+         * createScaledBitmap from the largest decode on every paint
+         * of a smaller widget; each size now scales once per cover.
+         */
+        private val scaledArtworkCache =
+            object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, Bitmap>,
+                ): Boolean = size > 12
+            }
+
         /** Repaint every widget on the background executor. */
         fun refreshAll(context: Context) {
             val appContext = context.applicationContext
@@ -117,6 +130,30 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             val appContext = context.applicationContext
             refreshExecutor.execute {
                 updateWidget(appContext, AppWidgetManager.getInstance(appContext), widgetId)
+            }
+        }
+
+        /**
+         * Repaint only widgets that paint progress (ticker path):
+         * compact/cover/queue widgets show nothing time-based, so
+         * repainting them every 15 s is pure RemoteViews churn.
+         */
+        fun refreshProgressWidgets(context: Context) {
+            val appContext = context.applicationContext
+            refreshExecutor.execute {
+                runCatching {
+                    val manager = AppWidgetManager.getInstance(appContext)
+                    val ids = manager.getAppWidgetIds(
+                        ComponentName(appContext, NavoraWidgetProvider::class.java),
+                    )
+                    ids.filter {
+                        WidgetLogic.hasProgress(
+                            WidgetLogic.kindForStyle(
+                                WidgetPrefs.style(appContext, it),
+                            ),
+                        )
+                    }.forEach { updateWidget(appContext, manager, it) }
+                }.onFailure { Log.e(TAG, "Widget progress refresh failed", it) }
             }
         }
 
@@ -164,7 +201,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                     context.packageName,
                     WidgetLogic.layoutRes(kind),
                 )
-                // AIMP color model: background / main / secondary,
+                // Reference-player color model: background / main / secondary,
                 // alpha honoured; the auto palette (extracted from
                 // the current cover) wins over the manual picks.
                 val autoColors = if (WidgetPrefs.autoColor(context, widgetId)) {
@@ -306,7 +343,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
             effective: WidgetColorLogic.Effective,
         ) {
             if (!WidgetPrefs.showArtwork(context, widgetId)) {
-                // AIMP-style hide-cover: the text column takes the space.
+                // classic-style hide-cover: the text column takes the space.
                 views.setViewVisibility(R.id.widget_artwork, View.GONE)
                 return
             }
@@ -665,23 +702,20 @@ class NavoraWidgetProvider : AppWidgetProvider() {
          * the placeholder drawable instead.
          */
         private fun decodeArtwork(context: Context, artworkUri: String, sizePx: Int): Bitmap? {
+            val scaledKey = "$artworkUri@$sizePx"
+            synchronized(artworkLock) {
+                scaledArtworkCache[scaledKey]?.let { return it }
+            }
             cachedArtwork?.let { (uri, bitmap) ->
                 if (uri == artworkUri && bitmap.width >= sizePx) {
-                    return if (bitmap.width > sizePx * 2) {
-                        runCatching {
-                            Bitmap.createScaledBitmap(
-                                bitmap, sizePx, sizePx, true,
-                            )
-                        }.getOrNull() ?: bitmap
-                    } else {
-                        bitmap
-                    }
+                    return scaledVariant(scaledKey, bitmap, sizePx)
                 }
             }
             synchronized(artworkLock) {
+                scaledArtworkCache[scaledKey]?.let { return it }
                 cachedArtwork?.let { (uri, bitmap) ->
                     if (uri == artworkUri && bitmap.width >= sizePx) {
-                        return bitmap
+                        return scaledVariantLocked(scaledKey, bitmap, sizePx)
                     }
                 }
                 val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
@@ -703,9 +737,41 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                     ) {
                         cachedArtwork = artworkUri to bitmap
                     }
+                    scaledArtworkCache[scaledKey] = bitmap
                 }
                 return bitmap
             }
+        }
+
+        /**
+         * [bitmap] at [sizePx], scaled once and cached under
+         * [scaledKey]. A source within 2x of the target ships as-is
+         * (RemoteViews scales it); larger sources scale down once.
+         */
+        private fun scaledVariant(
+            scaledKey: String,
+            bitmap: Bitmap,
+            sizePx: Int,
+        ): Bitmap = synchronized(artworkLock) {
+            scaledVariantLocked(scaledKey, bitmap, sizePx)
+        }
+
+        /** [scaledVariant] with [artworkLock] already held. */
+        private fun scaledVariantLocked(
+            scaledKey: String,
+            bitmap: Bitmap,
+            sizePx: Int,
+        ): Bitmap {
+            scaledArtworkCache[scaledKey]?.let { return it }
+            val variant = if (bitmap.width > sizePx * 2) {
+                runCatching {
+                    Bitmap.createScaledBitmap(bitmap, sizePx, sizePx, true)
+                }.getOrNull() ?: bitmap
+            } else {
+                bitmap
+            }
+            scaledArtworkCache[scaledKey] = variant
+            return variant
         }
 
         /** Bounds-then-sample decode, for pre-29 and non-MediaStore URIs. */
@@ -782,7 +848,10 @@ class NavoraWidgetActionReceiver : BroadcastReceiver() {
                     // Snapshot queue rows while the service (and its bus)
                     // is alive; the broadcast itself carries no titles.
                     if (PlaybackService.instance.value != null) {
-                        val queue = PlaybackBus.state.value.queue
+                        // The prefs snapshot keeps 50 rows; slice
+                        // before mapping so a huge queue is not mapped
+                        // whole on every surface broadcast.
+                        val queue = PlaybackBus.state.value.queue.take(50)
                         WidgetPrefs.saveQueueTitles(
                             context,
                             queue.map { it.title },
@@ -866,7 +935,7 @@ object WidgetProgressTicker {
         override fun run() {
             val context = appContext ?: return stop()
             if (!shouldTick(context)) return stop()
-            NavoraWidgetProvider.refreshAll(context)
+            NavoraWidgetProvider.refreshProgressWidgets(context)
             handler.postDelayed(this, TICK_MS)
         }
     }

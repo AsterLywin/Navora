@@ -206,7 +206,7 @@ class W3FlowTest {
         }
         compose.waitForIdle()
         // Cover/info is the default; tapping LYRICS swaps the title
-        // block for inline lyrics in place (AIMP), pill -> INFO.
+        // block for inline lyrics in place (the reference player), pill -> INFO.
         compose.onNodeWithText("Beta Song").assertExists()
         compose.onNodeWithText("INFO").assertDoesNotExist()
         compose.onNodeWithText("LYRICS").performClick()
