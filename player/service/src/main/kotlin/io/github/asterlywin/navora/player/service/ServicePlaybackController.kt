@@ -155,6 +155,9 @@ class ServicePlaybackController(context: Context) : PlaybackController {
         command { it.applyAnalyzedReplayGain(trackId, gainDb, peak) }
     override fun onTrackFavoriteChanged(trackId: Long, favorite: Boolean) =
         command { it.applyFavoriteToQueue(trackId, favorite) }
+    override fun onTrackMetadataChanged(
+        track: io.github.asterlywin.navora.core.model.Track,
+    ) = command { it.applyMetadataToQueue(track) }
     override fun onTrackFileRewriteStarted(trackId: Long) =
         command { it.onTrackFileRewriteStarted(trackId) }
     override fun onTrackFileRewriteFinished(trackId: Long, fileRewritten: Boolean) =

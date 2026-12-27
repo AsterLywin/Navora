@@ -275,6 +275,38 @@ class QueueManagerTest {
     }
 
     @Test
+    fun `tag edit refreshes queued metadata preserving user data and index`() {
+        // Aster: FileInfo saved clean tags, now-playing kept showing
+        // the site-suffixed snapshot ("Daramet [ GuitarMusics.com ]").
+        val q = manager(3)
+        q.seekToIndex(1)
+        q.updateFavorite(2L, true)
+        q.updateRating(2L, 4)
+        val edited = track(2L).copy(
+            title = "Daramet",
+            artist = "Themoons",
+            album = "Single",
+            albumArtist = "Themoons",
+            genre = "Pop",
+            year = 2026,
+            artworkUri = "file:///cover.jpg",
+        )
+        q.updateMetadata(edited)
+        assertEquals(1, q.currentIndex)
+        assertEquals("Daramet", q.current?.title)
+        assertEquals("Themoons", q.current?.artist)
+        assertEquals("Single", q.current?.album)
+        assertEquals("file:///cover.jpg", q.current?.artworkUri)
+        // User data on the queued copy survives the merge.
+        assertEquals(true, q.current?.isFavorite)
+        assertEquals(4, q.current?.rating)
+        // Non-playing queued copies refresh too; others untouched.
+        q.updateMetadata(track(3L).copy(title = "Renamed"))
+        assertEquals("Renamed", q.queue.first { it.id == 3L }.title)
+        assertEquals("Song 1", q.queue.first { it.id == 1L }.title)
+    }
+
+    @Test
     fun `rewrite restore position keeps playing position and pause`() {
         // Playing: captured + elapsed during the rewrite.
         assertEquals(

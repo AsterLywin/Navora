@@ -1,0 +1,64 @@
+{
+  "languages": [
+    {
+      "code": "ar",
+      "nativeName": "العربية",
+      "englishName": "Arabic",
+      "rtl": true,
+      "version": 1,
+      "completeness": 10,
+      "file": "ar.json",
+      "sha256": "42aae62890ff221fc0452d1cc9317a015d09a1261b1e94dd324d943370e3c855"
+    },
+    {
+      "code": "de",
+      "nativeName": "Deutsch",
+      "englishName": "German",
+      "rtl": false,
+      "version": 1,
+      "completeness": 10,
+      "file": "de.json",
+      "sha256": "8965749720dd262a4e9e0efd74f7df065ab6e8519f71064b26b89b71484f59a1"
+    },
+    {
+      "code": "es",
+      "nativeName": "Español",
+      "englishName": "Spanish",
+      "rtl": false,
+      "version": 1,
+      "completeness": 10,
+      "file": "es.json",
+      "sha256": "030b0b94e252a9f1cd587c76d6309d62ce4af2dfc45f111ce5434375a3e5d03a"
+    },
+    {
+      "code": "fr",
+      "nativeName": "Français",
+      "englishName": "French",
+      "rtl": false,
+      "version": 1,
+      "completeness": 10,
+      "file": "fr.json",
+      "sha256": "8386d19de6832498b7aedbb1d958ae0060bb7edd05edd7db49184665466cd8ea"
+    },
+    {
+      "code": "ru",
+      "nativeName": "Русский",
+      "englishName": "Russian",
+      "rtl": false,
+      "version": 1,
+      "completeness": 10,
+      "file": "ru.json",
+      "sha256": "b82f337dd5b3393231d437b622fed1d3f2703c905b8086430866c12a8ae17da8"
+    },
+    {
+      "code": "tr",
+      "nativeName": "Türkçe",
+      "englishName": "Turkish",
+      "rtl": false,
+      "version": 1,
+      "completeness": 10,
+      "file": "tr.json",
+      "sha256": "09c0fb7a5793d2f2da0cb83be551fdd1e9ca8b64a61a1fa37eda07efe02d9b5b"
+    }
+  ]
+}

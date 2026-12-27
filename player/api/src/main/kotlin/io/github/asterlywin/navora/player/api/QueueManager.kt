@@ -228,6 +228,36 @@ class QueueManager(private val random: Random = Random.Default) {
         }
     }
 
+    /**
+     * Refresh editable metadata on every queued copy after a tag
+     * edit was persisted (FileInfo save). The queue holds snapshots;
+     * without this now-playing/mini/widget/notification keep the
+     * pre-edit title/artist/album until the queue is rebuilt.
+     * User data on the queued copy (favorite, rating, stats,
+     * ReplayGain, playlist stamp) is preserved — only the fields a
+     * tag edit can change are taken from [updated].
+     */
+    fun updateMetadata(updated: Track) {
+        fun merge(track: Track): Track =
+            if (track.id != updated.id) {
+                track
+            } else {
+                track.copy(
+                    title = updated.title,
+                    artist = updated.artist,
+                    album = updated.album,
+                    albumArtist = updated.albumArtist,
+                    genre = updated.genre,
+                    year = updated.year,
+                    trackNumber = updated.trackNumber,
+                    discNumber = updated.discNumber,
+                    artworkUri = updated.artworkUri,
+                )
+            }
+        order = order.map(::merge)
+        original = original.map(::merge)
+    }
+
     fun updateRating(id: Long, rating: Int) {
         val value = rating.coerceIn(0, 5)
         order = order.map { if (it.id == id) it.copy(rating = value) else it }
@@ -287,10 +317,45 @@ class QueueManager(private val random: Random = Random.Default) {
     }
 
     /**
-     * Toggle anti-repeat shuffle. Turning it on while shuffle is active
-     * re-spreads the not-yet-played tail; the current track never moves.
+     * User toggle for anti-repeat shuffle (the chip / settings
+     * switch). Turning it ON actually shuffles: it enables shuffle
+     * itself when shuffle was off — the old behaviour only flipped
+     * the preference, so with shuffle off tracks kept playing in
+     * order while the chip showed red (Aster's report). Turning it
+     * OFF keeps plain shuffle running (tail re-shuffled plainly);
+     * restoring original order stays the shuffle toggle's job. The
+     * current track never moves.
      */
     fun setSmartShuffle(enabled: Boolean) {
+        if (enabled) {
+            val wasSmart = smartShuffle
+            smartShuffle = true
+            when {
+                !shuffle -> setShuffle(true)
+                !wasSmart && order.size > 2 -> {
+                    val head = order.take(currentIndex + 1)
+                    val tail = order.drop(currentIndex + 1)
+                    order = head + spread(tail, head.lastOrNull())
+                }
+            }
+        } else {
+            if (!smartShuffle) return
+            smartShuffle = false
+            if (shuffle && order.size > 2) {
+                val head = order.take(currentIndex + 1)
+                val tail = order.drop(currentIndex + 1)
+                order = head + tail.shuffled(random)
+            }
+        }
+    }
+
+    /**
+     * Preference-only apply for restore/settings sync: records the
+     * anti-repeat preference and re-spreads an already-shuffled
+     * tail, but never enables shuffle by itself (a cold restore
+     * with smart=true default must not shuffle an ordered queue).
+     */
+    fun applySmartShufflePreference(enabled: Boolean) {
         if (enabled == smartShuffle) return
         smartShuffle = enabled
         if (enabled && shuffle && order.size > 2) {
@@ -299,6 +364,9 @@ class QueueManager(private val random: Random = Random.Default) {
             order = head + spread(tail, head.lastOrNull())
         }
     }
+
+    /** Smart shuffle is only effective while shuffle itself is on. */
+    val smartShuffleEffective: Boolean get() = smartShuffle && shuffle
 
     /**
      * Anti-repeat ordering in O(n log n): bucket tracks by artist, then

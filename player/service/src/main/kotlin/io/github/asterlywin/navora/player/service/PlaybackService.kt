@@ -64,7 +64,9 @@ import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.settingsschema.AppearanceLogic
 import io.github.asterlywin.navora.core.settingsschema.ButtonAction
 import io.github.asterlywin.navora.core.settingsschema.NotificationButton
+import io.github.asterlywin.navora.player.api.AbRepeatState
 import io.github.asterlywin.navora.player.api.AutoCloseLogic
+import io.github.asterlywin.navora.player.api.nextAbRepeat
 import io.github.asterlywin.navora.player.api.BitPerfectState
 import io.github.asterlywin.navora.player.api.ControlBus
 import io.github.asterlywin.navora.player.api.ControlCommand
@@ -2022,7 +2024,13 @@ class PlaybackService : MediaLibraryService() {
 
     fun setSmartShuffle(enabled: Boolean) {
         if (deferUntilRestored { setSmartShuffle(enabled) }) return
-        if (enabled == queueManager.smartShuffle) return
+        // Smart-on with shuffle off must still act (it enables
+        // shuffle); only a true no-op returns early.
+        if (enabled == queueManager.smartShuffle &&
+            (!enabled || queueManager.shuffle)
+        ) {
+            return
+        }
         val position = player.currentPosition
         val wasPlaying = player.playWhenReady
         queueManager.setSmartShuffle(enabled)
@@ -2115,24 +2123,14 @@ class PlaybackService : MediaLibraryService() {
     /** A-B part repeat cycle: set A -> set B -> clear (audit W3). */
     fun cycleAbRepeat() {
         if (deferUntilRestored { cycleAbRepeat() }) return
-        val position = player.currentPosition.coerceAtLeast(0L)
-        when {
-            abRepeatStartMs == null -> {
-                abRepeatStartMs = position
-                abRepeatEndMs = null
-            }
-            abRepeatEndMs == null -> {
-                if (position > (abRepeatStartMs ?: 0L) + 500L) {
-                    abRepeatEndMs = position
-                } else {
-                    abRepeatStartMs = position
-                }
-            }
-            else -> {
-                abRepeatStartMs = null
-                abRepeatEndMs = null
-            }
-        }
+        val next = nextAbRepeat(
+            current = AbRepeatState(abRepeatStartMs, abRepeatEndMs),
+            positionMs = player.currentPosition,
+            durationMs = player.duration.takeIf { it > 0 }
+                ?: queueManager.current?.durationMs ?: 0L,
+        )
+        abRepeatStartMs = next.startMs
+        abRepeatEndMs = next.endMs
         publishState()
     }
 
@@ -2306,6 +2304,52 @@ class PlaybackService : MediaLibraryService() {
         publishState()
         runCatching { triggerNotificationUpdate() }
             .onFailure { Log.e(TAG, "Notification update failed", it) }
+    }
+
+    /**
+     * Tag edit persisted elsewhere (FileInfo): refresh every queued
+     * copy and the live media items' metadata in place. Metadata-only
+     * replaceMediaItem (same pattern as rating/artwork updates) —
+     * playback position, queue index and play/pause are untouched.
+     * publishState then carries the new values to now-playing, mini,
+     * queue rows and the widget signature; the notification is
+     * re-triggered for the session metadata.
+     */
+    fun applyMetadataToQueue(updated: Track) {
+        queueManager.updateMetadata(updated)
+        if (::player.isInitialized) {
+            runCatching {
+                for (index in 0 until player.mediaItemCount) {
+                    val item = player.getMediaItemAt(index)
+                    if (item.mediaId != updated.id.toString()) continue
+                    player.replaceMediaItem(
+                        index,
+                        item.buildUpon()
+                            .setMediaMetadata(
+                                item.mediaMetadata.buildUpon()
+                                    .setTitle(updated.title)
+                                    .setArtist(updated.artistDisplay)
+                                    .setAlbumTitle(updated.album)
+                                    .setAlbumArtist(updated.albumArtist)
+                                    .setArtworkUri(
+                                        cachedArtworkFile(updated.uri)
+                                            ?.let { Uri.fromFile(it) }
+                                            ?: updated.artworkUri
+                                                ?.let { Uri.parse(it) },
+                                    )
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                }
+            }.onFailure {
+                Log.e(TAG, "Metadata media item update failed", it)
+            }
+        }
+        publishState()
+        runCatching { triggerNotificationUpdate() }
+            .onFailure { Log.e(TAG, "Notification update failed", it) }
+        persistQueueMeta()
     }
 
     /** See PlaybackController.onTrackFileRewriteStarted. */
@@ -2848,7 +2892,7 @@ class PlaybackService : MediaLibraryService() {
                     // The setting is the preference; the persisted
                     // queue value is only the fallback when the load
                     // timed out.
-                    queueManager.setSmartShuffle(
+                    queueManager.applySmartShufflePreference(
                         loadedSettings?.smartShuffle ?: persisted.smartShuffle,
                     )
                     val control = ControlBus.settings.value.sanitized()
@@ -4270,7 +4314,7 @@ class PlaybackService : MediaLibraryService() {
                 repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
                     .getOrDefault(RepeatMode.OFF),
             )
-            queueManager.setSmartShuffle(persisted.smartShuffle)
+            queueManager.applySmartShufflePreference(persisted.smartShuffle)
             MediaSession.MediaItemsWithStartPosition(
                 persisted.tracks.map { it.toMediaItem() },
                 persisted.currentIndex.coerceIn(0, persisted.tracks.lastIndex),

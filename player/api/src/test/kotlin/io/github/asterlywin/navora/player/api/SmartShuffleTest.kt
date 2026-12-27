@@ -2,6 +2,8 @@ package io.github.asterlywin.navora.player.api
 
 import io.github.asterlywin.navora.core.model.Track
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -70,5 +72,95 @@ class SmartShuffleTest {
         assertEquals(current, queue.current?.id)
         assertEquals(10, queue.queue.size)
         assertTrue(queue.smartShuffle)
+    }
+
+    @Test
+    fun `enabling smart shuffle mid queue shuffles upcoming tracks`() {
+        // Aster: smart shuffle on, tracks still played in order —
+        // the chip only flipped the preference while shuffle itself
+        // stayed off.
+        val tracks = (1L..12L).map {
+            track(it, if (it % 2L == 0L) "Amy" else "Zed")
+        }
+        val queue = QueueManager(Random(11))
+        queue.applySmartShufflePreference(false)
+        queue.setQueue(tracks, 2)
+        assertFalse(queue.shuffle)
+        assertEquals(tracks.map { it.id }, queue.queue.map { it.id })
+        queue.setSmartShuffle(true)
+        assertTrue(queue.shuffle)
+        assertTrue(queue.smartShuffleEffective)
+        // Current track keeps playing; upcoming order is shuffled
+        // anti-repeat, not the original order.
+        assertEquals(3L, queue.current?.id)
+        assertNotEquals(
+            tracks.map { it.id }, queue.queue.map { it.id },
+        )
+        assertEquals(
+            tracks.map { it.id }.toSet(),
+            queue.queue.map { it.id }.toSet(),
+        )
+        for (i in 1 until queue.queue.size) {
+            assertTrue(
+                queue.queue[i].artist != queue.queue[i - 1].artist,
+            )
+        }
+    }
+
+    @Test
+    fun `disabling smart shuffle keeps plain shuffle`() {
+        val tracks = (1L..12L).map {
+            track(it, if (it % 2L == 0L) "Amy" else "Zed")
+        }
+        val queue = QueueManager(Random(5))
+        queue.setQueue(tracks, 0)
+        queue.setSmartShuffle(true)
+        assertTrue(queue.smartShuffleEffective)
+        queue.setSmartShuffle(false)
+        // Defined behaviour: plain shuffle continues; original
+        // order returns only via the shuffle toggle.
+        assertTrue(queue.shuffle)
+        assertFalse(queue.smartShuffle)
+        assertFalse(queue.smartShuffleEffective)
+        assertEquals(1L, queue.current?.id)
+        queue.setShuffle(false)
+        assertEquals(tracks.map { it.id }, queue.queue.map { it.id })
+    }
+
+    @Test
+    fun `preference apply and restore never enable shuffle`() {
+        val tracks = (1L..8L).map { track(it, "Artist$it") }
+        val queue = QueueManager(Random(2))
+        queue.applySmartShufflePreference(false)
+        queue.setQueue(tracks, 1)
+        // Cold restore path: preference on, shuffle persisted off.
+        queue.restore(
+            tracks = tracks,
+            originalTracks = tracks,
+            currentIndex = 1,
+            shuffle = false,
+            repeat = RepeatMode.OFF,
+        )
+        queue.applySmartShufflePreference(true)
+        assertTrue(queue.smartShuffle)
+        assertFalse(queue.shuffle)
+        assertEquals(tracks.map { it.id }, queue.queue.map { it.id })
+        // Persisted shuffle on + smart on survives restore as-is.
+        val shuffled = QueueManager(Random(2))
+        shuffled.setQueue(tracks, 0, shuffle = true)
+        val restored = QueueManager(Random(9))
+        restored.restore(
+            tracks = shuffled.queue,
+            originalTracks = tracks,
+            currentIndex = shuffled.currentIndex,
+            shuffle = true,
+            repeat = RepeatMode.OFF,
+        )
+        restored.applySmartShufflePreference(true)
+        assertTrue(restored.smartShuffleEffective)
+        assertEquals(
+            shuffled.queue.map { it.id },
+            restored.queue.map { it.id },
+        )
     }
 }

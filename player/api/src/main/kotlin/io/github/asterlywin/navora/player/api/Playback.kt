@@ -191,6 +191,15 @@ interface PlaybackController {
     fun onTrackFavoriteChanged(trackId: Long, favorite: Boolean) {}
 
     /**
+     * Tag metadata was edited and persisted for [track]; refresh any
+     * queued copy and the live media item's metadata so now-playing,
+     * mini-player, notification, widget and queue rows show the new
+     * title/artist/album immediately, without touching playback
+     * position or queue index.
+     */
+    fun onTrackMetadataChanged(track: Track) {}
+
+    /**
      * The file behind [trackId] is about to be rewritten in place
      * (tag/lyrics edit). When it is the current track, the player
      * guards it: a read error from the truncation must not auto-skip,
@@ -525,3 +534,47 @@ fun rewriteRestorePlan(
         playWhenReady = wasPlaying,
     )
 }
+
+
+/** A-B repeat points; both null = off, end null = A set, both = looping. */
+data class AbRepeatState(val startMs: Long? = null, val endMs: Long? = null) {
+    val isActive: Boolean get() = startMs != null && endMs != null
+}
+
+/**
+ * One A-B button tap. Root cause of Aster's stuck button: the old
+ * guard required position > A + 500ms to set B and silently
+ * re-set A otherwise — paused at A (or tapping quickly) every tap
+ * re-set A with no visible reaction, forever, until app restart
+ * cleared the state. Now every tap visibly advances the cycle:
+ * off -> A at position; A set -> B at position when ahead of A,
+ * or a default loop window ahead of A when the position has not
+ * passed A (paused/quick tap), capped by duration; active -> off.
+ */
+fun nextAbRepeat(
+    current: AbRepeatState,
+    positionMs: Long,
+    durationMs: Long,
+): AbRepeatState {
+    val position = positionMs.coerceAtLeast(0L)
+    val start = current.startMs
+    return when {
+        start == null -> AbRepeatState(startMs = position)
+        current.endMs != null -> AbRepeatState()
+        position > start -> AbRepeatState(start, position)
+        else -> {
+            val cap = if (durationMs > 0) durationMs else Long.MAX_VALUE
+            val end = minOf(start + AB_DEFAULT_LOOP_MS, cap)
+            if (end > start) {
+                AbRepeatState(start, end)
+            } else {
+                // A sits at the very end: nothing to loop, clear
+                // instead of sticking.
+                AbRepeatState()
+            }
+        }
+    }
+}
+
+/** Loop window used when B is tapped before passing A. */
+const val AB_DEFAULT_LOOP_MS: Long = 5_000L

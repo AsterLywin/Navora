@@ -39,6 +39,9 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -84,6 +88,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.domain.UpdateRelease
+import io.github.asterlywin.navora.core.media.LanguageIndexEntry
 import io.github.asterlywin.navora.core.dspmath.EqQuality
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMode
 import io.github.asterlywin.navora.core.model.FolderExclusions
@@ -215,6 +220,20 @@ private data class RegistryEntry(
     val breadcrumbText: String,
 )
 
+/** Downloadable-language UI state; owned by the app layer. */
+sealed interface LanguagePackUiState {
+    data object Idle : LanguagePackUiState
+    data object FetchingIndex : LanguagePackUiState
+    data class Available(
+        val entries: List<LanguageIndexEntry>,
+        /** code -> installed version. */
+        val installed: Map<String, Int>,
+        val downloadingCode: String? = null,
+    ) : LanguagePackUiState
+
+    data class Error(val offline: Boolean) : LanguagePackUiState
+}
+
 /**
  * W5 settings: an classic-style deep tree. Root lists the 12 sections plus About
  * under a search field that filters every leaf in the tree; tapping a result
@@ -258,6 +277,16 @@ fun SettingsScreen(
     onSaveProxy: (ProxyConfig, String?) -> Unit = { _, _ -> },
     proxyTestState: ProxyTestUiState = ProxyTestUiState.Idle,
     onTestProxy: (ProxyConfig, String?) -> Unit = { _, _ -> },
+    // Downloadable language packs: state + actions in the app layer;
+    // network only on the explicit fetch/download taps.
+    languagePackState: LanguagePackUiState = LanguagePackUiState.Idle,
+    onFetchLanguageIndex: () -> Unit = {},
+    onDownloadLanguagePack: (LanguageIndexEntry) -> Unit = {},
+    onDeleteLanguagePack: (String) -> Unit = {},
+    /** Deep link (drawer Themes/About): page + leaf to land on. */
+    deepLinkPageId: String? = null,
+    deepLinkLeafId: String? = null,
+    deepLinkNonce: Int = 0,
 ) {
     fun set(next: NavoraSettings) = onSettingsChange(next)
 
@@ -268,6 +297,13 @@ fun SettingsScreen(
     var choiceLeafId by rememberSaveable { mutableStateOf<String?>(null) }
     var highlightLeafId by rememberSaveable { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(deepLinkNonce) {
+        if (deepLinkNonce > 0 && deepLinkPageId != null) {
+            path = listOf(deepLinkPageId)
+            highlightLeafId = deepLinkLeafId
+            searchQuery = ""
+        }
+    }
     BackHandler(enabled = path.isNotEmpty()) {
         path = path.dropLast(1)
         highlightLeafId = null
@@ -462,7 +498,19 @@ fun SettingsScreen(
                                 AppLanguage.ENGLISH -> R.string.settings_language_english
                             }
                         },
-                    ) { set(settings.copy(language = it)) },
+                    ) {
+                        set(
+                            settings.copy(
+                                language = it,
+                                languagePackCode = "",
+                            ),
+                        )
+                    },
+                    custom(
+                        "language_packs",
+                        R.string.settings_language_packs,
+                        R.string.settings_language_packs_desc,
+                    ),
                 ),
                 grp(
                     R.string.settings_section_appearance,
@@ -2368,6 +2416,16 @@ fun SettingsScreen(
                         onDownloadUpdate = onDownloadUpdate,
                         onInstallUpdate = onInstallUpdate,
                     )
+                    "language_packs" -> LanguagePacksBlock(
+                        state = languagePackState,
+                        activeCode = settings.languagePackCode,
+                        onFetch = onFetchLanguageIndex,
+                        onDownload = onDownloadLanguagePack,
+                        onDelete = onDeleteLanguagePack,
+                        onUse = { code ->
+                            set(settings.copy(languagePackCode = code))
+                        },
+                    )
                     "about" -> AboutBlock(versionName)
                 }
             }
@@ -3421,6 +3479,215 @@ private fun GestureAction.labelRes(): Int = when (this) {
     GestureAction.TEMPO -> R.string.gesture_action_tempo
 }
 
+/** Language request/contribute entry points (prefilled issue). */
+object LanguageLinks {
+    const val REQUEST_LANGUAGE =
+        "https://github.com/AsterLywin/Navora/issues/new" +
+            "?title=Language%20request%3A%20" +
+            "&body=Please%20add%20my%20language%3A%20%0A%0A" +
+            "I%20can%20help%20translate%3A%20yes%2Fno"
+    const val TRANSLATE_GUIDE =
+        "https://github.com/AsterLywin/Navora/blob/main/" +
+            "translations/README.md"
+}
+
+/**
+ * Downloadable languages: explicit-tap fetch of the official index,
+ * per-pack completeness, download/update/delete/use, and the
+ * request/contribute entry points. Applying a pack recreates the
+ * activity (same as switching fa/en) so every surface re-reads
+ * strings through the pack resources.
+ */
+@Composable
+private fun LanguagePacksBlock(
+    state: LanguagePackUiState,
+    activeCode: String,
+    onFetch: () -> Unit,
+    onDownload: (LanguageIndexEntry) -> Unit,
+    onDelete: (String) -> Unit,
+    onUse: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.settings_language_packs_desc),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        when (state) {
+            LanguagePackUiState.Idle -> {
+                Button(onClick = onFetch) {
+                    Text(stringResource(R.string.settings_language_fetch))
+                }
+            }
+            LanguagePackUiState.FetchingIndex -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp))
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        stringResource(
+                            R.string.settings_language_fetching,
+                        ),
+                    )
+                }
+            }
+            is LanguagePackUiState.Error -> {
+                Text(
+                    text = stringResource(
+                        if (state.offline) {
+                            R.string.settings_language_error_offline
+                        } else {
+                            R.string.settings_language_error_failed
+                        },
+                    ),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onFetch) {
+                    Text(stringResource(R.string.settings_language_fetch))
+                }
+            }
+            is LanguagePackUiState.Available -> {
+                if (state.entries.isEmpty()) {
+                    Text(
+                        text = stringResource(
+                            R.string.settings_language_none_available,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                state.entries.forEach { entry ->
+                    val installedVersion = state.installed[entry.code]
+                    val downloading = state.downloadingCode == entry.code
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = entry.nativeName +
+                                    " · " + entry.englishName,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string
+                                        .settings_language_completeness,
+                                    entry.completenessPercent,
+                                ) + if (installedVersion != null) {
+                                    " · " + stringResource(
+                                        R.string
+                                            .settings_language_installed,
+                                    )
+                                } else {
+                                    ""
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                        when {
+                            downloading -> {
+                                CircularProgressIndicator(
+                                    Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    stringResource(
+                                        R.string
+                                            .settings_language_downloading,
+                                    ),
+                                )
+                            }
+                            installedVersion == null -> {
+                                TextButton(
+                                    onClick = { onDownload(entry) },
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            R.string
+                                                .settings_language_download,
+                                        ),
+                                    )
+                                }
+                            }
+                            else -> {
+                                if (entry.code == activeCode) {
+                                    Text(
+                                        stringResource(
+                                            R.string
+                                                .settings_language_active,
+                                        ),
+                                        color = NavoraIdentity.LiveRed,
+                                    )
+                                } else {
+                                    TextButton(
+                                        onClick = { onUse(entry.code) },
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                R.string
+                                                    .settings_language_use,
+                                            ),
+                                        )
+                                    }
+                                }
+                                if (entry.version > installedVersion) {
+                                    TextButton(
+                                        onClick = { onDownload(entry) },
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                R.string
+                                                    .settings_language_update,
+                                            ),
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { onDelete(entry.code) },
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            R.string
+                                                .settings_language_delete,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        AboutSection(
+            icon = Icons.Filled.Language,
+            title = stringResource(
+                R.string.settings_language_request_title,
+            ),
+            body = stringResource(
+                R.string.settings_language_request_body,
+            ),
+        )
+        AboutLinkRow(
+            label = stringResource(
+                R.string.settings_language_request_link,
+            ),
+            url = LanguageLinks.REQUEST_LANGUAGE,
+        )
+        AboutLinkRow(
+            label = stringResource(
+                R.string.settings_language_contribute_link,
+            ),
+            url = LanguageLinks.TRANSLATE_GUIDE,
+        )
+    }
+}
+
 /**
  * About page: emblem hero (deep black, silver, one red accent),
  * version chip, then license / credits / formats sections. Format
@@ -3481,6 +3748,33 @@ fun AboutBlock(versionName: String) {
             title = stringResource(R.string.settings_about_credits_title),
             body = stringResource(R.string.settings_about_credits),
         )
+        AboutSection(
+            icon = Icons.Filled.Person,
+            title = stringResource(R.string.settings_about_developer_title),
+            body = stringResource(R.string.settings_about_developer),
+        )
+        AboutSection(
+            icon = Icons.Filled.Favorite,
+            title = stringResource(R.string.settings_about_contribute_title),
+            body = stringResource(R.string.settings_about_contribute),
+        )
+        AboutLinkRow(
+            label = stringResource(R.string.settings_about_link_repo),
+            url = NavoraLinks.REPOSITORY,
+        )
+        AboutLinkRow(
+            label = stringResource(R.string.settings_about_link_bug),
+            url = NavoraLinks.NEW_BUG_REPORT,
+        )
+        AboutLinkRow(
+            label = stringResource(R.string.settings_about_link_idea),
+            url = NavoraLinks.NEW_IDEA,
+        )
+        AboutLinkRow(
+            label = stringResource(R.string.settings_about_link_issues),
+            url = NavoraLinks.ISSUES,
+        )
+        Spacer(Modifier.height(20.dp))
         // Formats
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -3532,6 +3826,54 @@ fun AboutBlock(versionName: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * Public project links shown in About. The repository has no issue
+ * templates, so bug/idea entry points use the plain new-issue page
+ * with a preselected label.
+ */
+object NavoraLinks {
+    const val REPOSITORY = "https://github.com/AsterLywin/Navora"
+    const val ISSUES = "https://github.com/AsterLywin/Navora/issues"
+    const val NEW_BUG_REPORT =
+        "https://github.com/AsterLywin/Navora/issues/new?labels=bug"
+    const val NEW_IDEA =
+        "https://github.com/AsterLywin/Navora/issues/new?labels=enhancement"
+}
+
+/** One tappable About link row; opens in the browser. */
+@Composable
+private fun AboutLinkRow(label: String, url: String) {
+    val uriHandler = LocalUriHandler.current
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable { uriHandler.openUri(url) }
+            .padding(vertical = 10.dp)
+            .semantics { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.OpenInNew,
+            contentDescription = null,
+            tint = NavoraIdentity.LiveRed,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.size(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = url,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
