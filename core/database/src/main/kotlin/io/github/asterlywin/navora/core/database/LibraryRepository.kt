@@ -93,6 +93,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
     private val playlistDao get() = db.playlistDao()
     private val queueDao get() = db.queueDao()
     private val bookmarkDao get() = db.bookmarkDao()
+    private val lyricsTranslationDao get() = db.lyricsTranslationDao()
 
     fun observeTracks(): Flow<List<Track>> =
         trackDao.observeAll().map { list -> list.map { it.toTrack() } }.safeList("tracks")
@@ -697,6 +698,61 @@ class LibraryRepository(private val db: NavoraDatabase) {
         bookmarkDao.autoForTrack(trackId)?.toBookmark()
 
     suspend fun deleteBookmark(id: Long) = bookmarkDao.delete(id)
+
+    // Lyrics translations ---------------------------------------------------
+
+    fun observeLyricsTranslation(trackId: Long): Flow<LyricsTranslationEntity?> =
+        lyricsTranslationDao.observe(trackId)
+
+    suspend fun lyricsTranslation(trackId: Long): LyricsTranslationEntity? =
+        lyricsTranslationDao.get(trackId)
+
+    /** Blank text deletes — an empty paste never stores an empty row. */
+    suspend fun saveLyricsTranslation(trackId: Long, text: String, shift: Int) {
+        if (text.isBlank()) {
+            lyricsTranslationDao.delete(trackId)
+        } else {
+            lyricsTranslationDao.upsert(
+                LyricsTranslationEntity(
+                    trackId = trackId,
+                    text = text.take(MAX_TRANSLATION_CHARS),
+                    shift = shift,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    suspend fun deleteLyricsTranslation(trackId: Long) =
+        lyricsTranslationDao.delete(trackId)
+
+    /**
+     * Bookmark toggle-off: remove every USER bookmark of [trackId]
+     * (auto resume point untouched) and return what was removed, so
+     * the UI can offer undo. Empty = nothing was bookmarked.
+     */
+    suspend fun removeUserBookmarks(trackId: Long): List<Bookmark> =
+        db.withTransaction {
+            val removed = bookmarkDao.userForTrack(trackId)
+            if (removed.isNotEmpty()) bookmarkDao.deleteUserForTrack(trackId)
+            removed.map { it.toBookmark() }
+        }
+
+    /** Undo of [removeUserBookmarks]: restore exactly what was removed. */
+    suspend fun restoreBookmarks(bookmarks: List<Bookmark>) {
+        if (bookmarks.isEmpty()) return
+        bookmarkDao.insertAll(
+            bookmarks.map {
+                BookmarkEntity(
+                    trackId = it.trackId,
+                    positionMs = it.positionMs.coerceAtLeast(0L),
+                    label = it.label,
+                    createdAtMs = it.createdAtMs,
+                    isAuto = it.isAuto,
+                )
+            },
+        )
+    }
 
     /** W7 bookmark manager rename (audit §3-9). */
     suspend fun renameBookmark(id: Long, label: String) =
@@ -1336,6 +1392,7 @@ class LibraryRepository(private val db: NavoraDatabase) {
 
         /** Safely under SQLite's 999-variable limit on Android 12. */
         private const val CHUNK = 400
+        private const val MAX_TRANSLATION_CHARS = 200_000
 
         private val WHITESPACE = Regex("\\s+")
 

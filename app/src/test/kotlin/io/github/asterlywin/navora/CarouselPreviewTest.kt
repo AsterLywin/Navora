@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.test.click
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
@@ -17,7 +19,29 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.database.NavoraDatabase
+import io.github.asterlywin.navora.core.ui.WaveformPeaks
+import io.github.asterlywin.navora.core.ui.WaveformPeaksState
+import io.github.asterlywin.navora.core.ui.WaveformSeekBar
+import kotlinx.coroutines.runBlocking
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.lyrics.LrcParser
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.ui.TrackRow
@@ -263,5 +287,201 @@ class CarouselPreviewTest {
         }
         compose.waitForIdle()
         capture("track-rows-no-separator.png")
+    }
+
+    @Test
+    fun `waveform progressive zoom pill speed ruler bookmark toggle`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NavoraDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repository = LibraryRepository(db)
+        runBlocking { repository.applyScan(carouselTracks) }
+        val controller = CarouselFakeController()
+        var speed by mutableStateOf(1f)
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f)) {
+                            NowPlayingScreen(
+                                controller = controller,
+                                repository = repository,
+                                speed = speed,
+                                onSpeedChange = { speed = it },
+                                onToggleFavorite = {},
+                                onOpenEqualizer = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        capture("waveform-progressive-zoom-pill.png")
+        // Zoom pill: in -> 2x red level, out -> back to 1x.
+        compose.onNodeWithContentDescription("Zoom waveform in").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("2×").assertExists()
+        capture("waveform-zoom-pill-2x.png")
+        compose.onNodeWithContentDescription("Zoom waveform out").performClick()
+        compose.waitForIdle()
+        // Bookmark toggle: add -> filled, tap again -> removed + undo.
+        compose.onNodeWithContentDescription("Add bookmark here").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription(
+                "Remove bookmarks from this track",
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+        capture("bookmark-on.png")
+        compose.onNodeWithContentDescription(
+            "Remove bookmarks from this track",
+        ).performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("Add bookmark here")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription(
+                "Remove bookmarks from this track",
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Speed ruler opens from the second-row value.
+        compose.onNodeWithText("1.00×").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("speed-value").assertExists()
+        capture("nowplaying-speed-ruler.png")
+        db.close()
+    }
+
+    @Test
+    fun `waveform progressive partial preview`() {
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    Box(
+                        Modifier.fillMaxSize().padding(21.dp),
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        WaveformSeekBar(
+                            fraction = 0.3f,
+                            seed = 2L,
+                            contentDescription = "Seek",
+                            onSeekFraction = {},
+                            peaksState = WaveformPeaksState.Partial(
+                                WaveformPeaks.seededPeaks(
+                                    2L, WaveformPeaks.BUCKET_COUNT,
+                                ),
+                                filledBuckets = 80,
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(53.dp),
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        capture("waveform-progressive-partial.png")
+    }
+
+    @Test
+    fun `lyrics english in rtl ui with persian translation preview`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NavoraDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repository = LibraryRepository(db)
+        runBlocking {
+            repository.applyScan(carouselTracks)
+            repository.saveLyricsTranslation(
+                2L,
+                "همه‌چیز روبه‌راه می‌شود\n" +
+                    "که در راه دوستش دارم؟\n" +
+                    "و هرگز رهایش نمی‌کنم",
+                shift = 0,
+            )
+        }
+        val document = LrcParser.parse(
+            "[00:55.00]Everything will be alright\n" +
+                "[01:00.00]That I love on the go?\n" +
+                "[01:05.00]And I will never let it go",
+        )
+        compose.setContent {
+            // fa UI: RTL layout direction around an English lyric.
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+            ) {
+                NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        NowPlayingScreen(
+                            controller = CarouselFakeController(),
+                            repository = repository,
+                            onToggleFavorite = {},
+                            onOpenEqualizer = {},
+                            lyricsLoader = { document },
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        // Single tap: inline lyrics in the title block, no navigation
+        // (cover + title area stay; pill switches to INFO).
+        compose.onNodeWithText("LYRICS").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription(
+                "x",
+            ).fetchSemanticsNodes().isEmpty()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("INFO").assertExists()
+        compose.onNodeWithText("Beta Song").assertDoesNotExist()
+        compose.onNodeWithText("که در راه دوستش دارم؟").assertExists()
+        capture("lyrics-inline-english-rtl.png")
+        // Double-tap-and-hold: full lyrics section.
+        compose.onNodeWithText("INFO").performTouchInput {
+            click()
+            down(center)
+            advanceEventTime(600)
+            up()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("That I love on the go?").assertExists()
+        compose.onNodeWithText("که در راه دوستش دارم؟").assertExists()
+        capture("lyrics-english-rtl-translation.png")
+        db.close()
+    }
+
+    @Test
+    fun `inline lyrics instrumental shows only music note`() {
+        val document = LrcParser.parse(
+            "[01:30.00]First line comes much later",
+        )
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+            ) {
+                NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        NowPlayingScreen(
+                            controller = CarouselFakeController(),
+                            onToggleFavorite = {},
+                            onOpenEqualizer = {},
+                            lyricsLoader = { document },
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("LYRICS").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(
+            "Instrumental part or no synced lyrics",
+        ).assertExists()
+        capture("lyrics-inline-instrumental-note.png")
     }
 }

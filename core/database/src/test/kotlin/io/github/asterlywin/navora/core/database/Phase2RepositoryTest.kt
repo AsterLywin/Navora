@@ -134,6 +134,32 @@ class Phase2RepositoryTest {
     }
 
     @Test
+    fun `bookmark toggle remove and undo restore exactly`() = runBlocking {
+        repository.applyScan(listOf(track(1), track(2)))
+        repository.saveAutoBookmark(1, 900_000)
+        repository.addBookmark(1, 60_000, "Intro")
+        repository.addBookmark(1, 120_000, "Chorus")
+        repository.addBookmark(2, 30_000)
+
+        val removed = repository.removeUserBookmarks(1)
+        assertEquals(listOf(60_000L, 120_000L), removed.map { it.positionMs })
+        assertEquals(listOf("Intro", "Chorus"), removed.map { it.label })
+        // Auto resume point and other tracks untouched.
+        val remaining = repository.observeBookmarksForTrack(1).first()
+        assertEquals(1, remaining.size)
+        assertTrue(remaining.single().isAuto)
+        assertEquals(1, repository.observeBookmarksForTrack(2).first().size)
+        // Removing again is a no-op.
+        assertTrue(repository.removeUserBookmarks(1).isEmpty())
+
+        repository.restoreBookmarks(removed)
+        val restored = repository.observeBookmarksForTrack(1).first()
+            .filter { !it.isAuto }
+        assertEquals(listOf(60_000L, 120_000L), restored.map { it.positionMs })
+        assertEquals(listOf("Intro", "Chorus"), restored.map { it.label })
+    }
+
+    @Test
     fun `duplicate playlist copies contents and kind`() = runBlocking {
         repository.applyScan(listOf(track(1), track(2)))
         val manual = repository.createPlaylist("Mine")

@@ -223,3 +223,18 @@ data class BookmarkEntity(
         isAuto = isAuto,
     )
 }
+
+/**
+ * User-pasted lyrics translation for one track (plain lines or timed
+ * LRC, exactly as pasted) plus the alignment shift. Separate table
+ * keyed by track id so rescans never touch it; embedding into file
+ * tags is deliberately not done (no clean cross-format field —
+ * ID3 USLT language variants are player-inconsistent).
+ */
+@Entity(tableName = "lyrics_translations")
+data class LyricsTranslationEntity(
+    @PrimaryKey val trackId: Long,
+    val text: String,
+    val shift: Int = 0,
+    val updatedAtMs: Long = 0L,
+)

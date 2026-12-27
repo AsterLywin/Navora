@@ -77,6 +77,7 @@ class Migration5To6Test {
             .addMigrations(
                 NavoraDatabase.MIGRATION_5_6,
                 NavoraDatabase.MIGRATION_6_7,
+                NavoraDatabase.MIGRATION_7_8,
             )
             .allowMainThreadQueries()
             .build()

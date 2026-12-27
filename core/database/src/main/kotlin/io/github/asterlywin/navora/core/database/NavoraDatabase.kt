@@ -16,8 +16,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QueueItemEntity::class,
         QueueMetaEntity::class,
         BookmarkEntity::class,
+        LyricsTranslationEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class NavoraDatabase : RoomDatabase() {
@@ -25,6 +26,7 @@ abstract class NavoraDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun queueDao(): QueueDao
     abstract fun bookmarkDao(): BookmarkDao
+    abstract fun lyricsTranslationDao(): LyricsTranslationDao
 
     companion object {
         /**
@@ -177,6 +179,25 @@ abstract class NavoraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 7 -> 8: user-pasted lyrics translations, one row per track.
+         * New table only; nothing existing is touched.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS lyrics_translations (
+                        trackId INTEGER NOT NULL PRIMARY KEY,
+                        text TEXT NOT NULL,
+                        shift INTEGER NOT NULL DEFAULT 0,
+                        updatedAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         @Volatile
         private var instance: NavoraDatabase? = null
 
@@ -188,7 +209,7 @@ abstract class NavoraDatabase : RoomDatabase() {
                     "navora.db",
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                 )
                     .build().also { instance = it }
             }

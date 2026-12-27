@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.SemanticsActions
@@ -204,13 +205,17 @@ class W3FlowTest {
             W3NowPlaying(controller, recorded, speed) { speed = it }
         }
         compose.waitForIdle()
-        // Cover/info is the default; the LYRICS pill toggles lyrics.
+        // Cover/info is the default; tapping LYRICS swaps the title
+        // block for inline lyrics in place (AIMP), pill -> INFO.
         compose.onNodeWithText("Beta Song").assertExists()
         compose.onNodeWithText("INFO").assertDoesNotExist()
         compose.onNodeWithText("LYRICS").performClick()
+        compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
-        compose.onNodeWithText("Second lyric line").assertExists()
-        compose.onNodeWithText("LYRICS").performClick()
+        compose.onNodeWithText("Third lyric line").assertExists()
+        compose.onNodeWithText("Beta Song").assertDoesNotExist()
+        compose.onNodeWithText("INFO").performClick()
+        compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
         compose.onNodeWithText("Beta Song").assertExists()
 
@@ -233,10 +238,12 @@ class W3FlowTest {
         // Speed value opens the tempo slider; setting it changes speed.
         compose.onNodeWithText("1.00×").performClick()
         compose.waitForIdle()
-        compose.onNodeWithContentDescription("Playback speed")
-            .performSemanticsAction(SemanticsActions.SetProgress) { it(1.25f) }
+        compose.onNodeWithText("1.25").performClick()
         compose.waitForIdle()
         assertEquals(1.25f, speed)
+        // Close the ruler via its label; second row returns.
+        compose.onNodeWithText("Playback speed").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("A-B").performClick()
         compose.waitForIdle()
         assertEquals(45_000L, controller.state.value.abRepeatStartMs)

@@ -418,6 +418,15 @@ interface BookmarkDao {
     @Query("DELETE FROM bookmarks WHERE trackId = :trackId AND isAuto = 1")
     suspend fun deleteAuto(trackId: Long)
 
+    @Query(
+        "SELECT * FROM bookmarks WHERE trackId = :trackId AND isAuto = 0 " +
+            "ORDER BY positionMs",
+    )
+    suspend fun userForTrack(trackId: Long): List<BookmarkEntity>
+
+    @Query("DELETE FROM bookmarks WHERE trackId = :trackId AND isAuto = 0")
+    suspend fun deleteUserForTrack(trackId: Long)
+
     @Query("DELETE FROM bookmarks WHERE trackId NOT IN (SELECT id FROM tracks)")
     suspend fun pruneOrphans()
 
@@ -426,4 +435,20 @@ interface BookmarkDao {
 
     @Query("DELETE FROM bookmarks")
     suspend fun deleteAll()
+}
+
+@Dao
+interface LyricsTranslationDao {
+
+    @Query("SELECT * FROM lyrics_translations WHERE trackId = :trackId")
+    fun observe(trackId: Long): Flow<LyricsTranslationEntity?>
+
+    @Query("SELECT * FROM lyrics_translations WHERE trackId = :trackId")
+    suspend fun get(trackId: Long): LyricsTranslationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: LyricsTranslationEntity)
+
+    @Query("DELETE FROM lyrics_translations WHERE trackId = :trackId")
+    suspend fun delete(trackId: Long)
 }

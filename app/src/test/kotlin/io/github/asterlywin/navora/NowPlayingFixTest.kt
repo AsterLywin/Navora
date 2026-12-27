@@ -21,6 +21,8 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.lyrics.LyricLine
@@ -241,7 +243,10 @@ class NowPlayingFixTest {
         val controller = FixFakeController(positionMs = 65_000)
         compose.setContent { FixNowPlaying(controller, syncedLyrics) }
         compose.waitForIdle()
-        compose.onNodeWithText("LYRICS").performClick()
+        // Full lyrics section: double-tap-and-hold on the pill.
+        compose.onNodeWithText("LYRICS").performTouchInput {
+            click(); down(center); advanceEventTime(600); up()
+        }
         compose.waitForIdle()
         compose.onNodeWithText("Third active line").assertExists()
         // Controls must not be pushed off-screen by the lyrics tab.
@@ -259,7 +264,9 @@ class NowPlayingFixTest {
         val controller = FixFakeController()
         compose.setContent { FixNowPlaying(controller, plainLyrics) }
         compose.waitForIdle()
-        compose.onNodeWithText("LYRICS").performClick()
+        compose.onNodeWithText("LYRICS").performTouchInput {
+            click(); down(center); advanceEventTime(600); up()
+        }
         compose.waitForIdle()
         compose.onNodeWithText(
             "These lyrics have no timing, so the current line cannot be highlighted.",
