@@ -142,6 +142,34 @@ class Phase7Test {
             currentVersionName = "0.2.0",
         )
         assertTrue(broken.check() is UpdateCheckResult.Failed)
+        assertEquals(
+            UpdateError.BAD_RESPONSE,
+            (broken.check() as UpdateCheckResult.Failed).error,
+        )
+
+        // Response classes: 404 no release yet (the real repo state),
+        // 403/429 rate limit, 5xx server, IO offline.
+        suspend fun errorFor(status: Int): UpdateError {
+            val m = UpdateManager(
+                context,
+                FakeFetcher { throw HttpException(status) },
+                currentVersionName = "0.2.0",
+            )
+            return (m.check() as UpdateCheckResult.Failed).error
+        }
+        assertEquals(UpdateError.NO_RELEASE, errorFor(404))
+        assertEquals(UpdateError.RATE_LIMITED, errorFor(403))
+        assertEquals(UpdateError.RATE_LIMITED, errorFor(429))
+        assertEquals(UpdateError.SERVER, errorFor(503))
+        val offline = UpdateManager(
+            context,
+            FakeFetcher { throw java.io.IOException("no net") },
+            currentVersionName = "0.2.0",
+        )
+        assertEquals(
+            UpdateError.OFFLINE,
+            (offline.check() as UpdateCheckResult.Failed).error,
+        )
     }
 
     @Test

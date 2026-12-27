@@ -61,4 +61,47 @@ class UpdateCheckerTest {
         assertNull(UpdateChecker.parseVersion(""))
         assertNull(UpdateChecker.parseVersion("a.b.c"))
     }
+
+    @Test
+    fun `abi asset selection picks matching then universal then any`() {
+        val assets = listOf(
+            "Navora-0.8.0-armeabi-v7a.apk",
+            "Navora-0.8.0-arm64-v8a.apk",
+            "Navora-0.8.0-universal.apk",
+        )
+        assertEquals(
+            "Navora-0.8.0-arm64-v8a.apk",
+            UpdateChecker.selectApkAssetName(
+                assets, listOf("arm64-v8a", "armeabi-v7a"),
+            ),
+        )
+        assertEquals(
+            "Navora-0.8.0-armeabi-v7a.apk",
+            UpdateChecker.selectApkAssetName(assets, listOf("armeabi-v7a")),
+        )
+        // Unknown ABI (x86) -> universal.
+        assertEquals(
+            "Navora-0.8.0-universal.apk",
+            UpdateChecker.selectApkAssetName(assets, listOf("x86_64")),
+        )
+        // Missing ABI asset -> universal fallback.
+        assertEquals(
+            "Navora-0.8.0-universal.apk",
+            UpdateChecker.selectApkAssetName(
+                listOf("Navora-0.8.0-universal.apk"), listOf("arm64-v8a"),
+            ),
+        )
+        // No universal either -> any APK; no APK -> null.
+        assertEquals(
+            "navora.apk",
+            UpdateChecker.selectApkAssetName(
+                listOf("navora.apk"), listOf("arm64-v8a"),
+            ),
+        )
+        assertNull(
+            UpdateChecker.selectApkAssetName(
+                listOf("notes.txt"), listOf("arm64-v8a"),
+            ),
+        )
+    }
 }

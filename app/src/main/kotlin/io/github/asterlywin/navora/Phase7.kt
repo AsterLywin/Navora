@@ -287,7 +287,10 @@ class OnlineLyricsRepository(
     }
 }
 
-enum class UpdateError { OFFLINE, SERVER, BAD_RESPONSE, DOWNLOAD_FAILED, DIGEST_MISMATCH, SIGNATURE_MISMATCH, NOT_NEWER }
+enum class UpdateError {
+    OFFLINE, SERVER, BAD_RESPONSE, NO_RELEASE, RATE_LIMITED,
+    DOWNLOAD_FAILED, DIGEST_MISMATCH, SIGNATURE_MISMATCH, NOT_NEWER,
+}
 
 sealed interface UpdateCheckResult {
     data class Available(val release: UpdateRelease) : UpdateCheckResult
@@ -316,7 +319,10 @@ class UpdateManager(
 ) {
     suspend fun check(): UpdateCheckResult = try {
         val json = fetcher.get(UpdateChecker.LATEST_RELEASE_API, MAX_RELEASE_BYTES)
-        val release = UpdateChecker.parseLatestRelease(json)
+        val release = UpdateChecker.parseLatestRelease(
+            json,
+            android.os.Build.SUPPORTED_ABIS.toList(),
+        )
             ?: return UpdateCheckResult.Failed(UpdateError.BAD_RESPONSE)
         if (UpdateChecker.isNewer(release, currentVersionName)) {
             UpdateCheckResult.Available(release)
@@ -326,8 +332,19 @@ class UpdateManager(
     } catch (e: CancellationException) {
         throw e
     } catch (e: HttpException) {
+        // Status classes the user can act on, never one opaque error:
+        // 404 = repo has no release yet (Aster's phone case: Navora
+        // has no GitHub Release, so /releases/latest is a 404),
+        // 403/429 = GitHub rate limit, 5xx = GitHub down.
+        Log.w(TAG, "Update check HTTP ${e.statusCode}")
         UpdateCheckResult.Failed(
-            if (e.statusCode in 500..599) UpdateError.SERVER else UpdateError.BAD_RESPONSE,
+            when {
+                e.statusCode == 404 -> UpdateError.NO_RELEASE
+                e.statusCode == 403 || e.statusCode == 429 ->
+                    UpdateError.RATE_LIMITED
+                e.statusCode in 500..599 -> UpdateError.SERVER
+                else -> UpdateError.BAD_RESPONSE
+            },
         )
     } catch (e: Exception) {
         Log.w(TAG, "Update check failed", e)

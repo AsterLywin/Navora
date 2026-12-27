@@ -238,10 +238,10 @@ class W3FlowTest {
         // Speed value opens the tempo slider; setting it changes speed.
         compose.onNodeWithText("1.00×").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("1.25").performClick()
+        compose.onNodeWithText("2×").performClick()
         compose.waitForIdle()
-        assertEquals(1.25f, speed)
-        // Close the ruler via its label; second row returns.
+        assertEquals(2f, speed)
+        // Close the slider via its label; second row returns.
         compose.onNodeWithText("Playback speed").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("A-B").performClick()

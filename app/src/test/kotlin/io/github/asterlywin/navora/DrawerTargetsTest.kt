@@ -40,10 +40,12 @@ class DrawerTargetsTest {
         val about = DrawerTargets.target(DrawerEntry.ABOUT)
         assertEquals(Destination.SETTINGS, about.destination)
         assertEquals("about", about.settingsPage)
-        // Plain Settings stays at the root.
+        // Plain Settings lands on the root, no subsection preselected
+        // (Aster: it opened inside Interface after a Themes visit).
         val settings = DrawerTargets.target(DrawerEntry.SETTINGS)
         assertEquals(Destination.SETTINGS, settings.destination)
         assertNull(settings.settingsPage)
+        assertNull(settings.settingsLeaf)
     }
 
     @Test

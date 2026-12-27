@@ -365,11 +365,13 @@ class CarouselPreviewTest {
                 "Remove bookmarks from this track",
             ).fetchSemanticsNodes().isNotEmpty()
         }
-        // Speed ruler opens from the second-row value.
+        // Minimal speed slider opens from the second-row value.
         compose.onNodeWithText("1.00×").performClick()
         compose.waitForIdle()
         compose.onNodeWithContentDescription("speed-value").assertExists()
-        capture("nowplaying-speed-ruler.png")
+        compose.onNodeWithText("0.5×").assertExists()
+        compose.onNodeWithText("2×").assertExists()
+        capture("nowplaying-speed-minimal.png")
         db.close()
     }
 

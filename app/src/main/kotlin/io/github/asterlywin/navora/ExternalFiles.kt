@@ -219,6 +219,10 @@ internal fun updateErrorMessageRes(error: UpdateError): Int = when (error) {
         io.github.asterlywin.navora.feature.settings.R.string.update_failed_server
     UpdateError.BAD_RESPONSE ->
         io.github.asterlywin.navora.feature.settings.R.string.update_failed_bad
+    UpdateError.NO_RELEASE ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_no_release
+    UpdateError.RATE_LIMITED ->
+        io.github.asterlywin.navora.feature.settings.R.string.update_failed_rate_limited
     UpdateError.DOWNLOAD_FAILED ->
         io.github.asterlywin.navora.feature.settings.R.string.update_failed_download
     UpdateError.DIGEST_MISMATCH ->

@@ -116,3 +116,35 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+
+// ABI splits (Aster approved): arm64-v8a + armeabi-v7a + universal
+// (x86 only inside universal). Same versionName/versionCode and
+// signer for every output; naming Navora-<version>-<abi>.apk and
+// Navora-<version>-universal.apk. Config only — APKs are built
+// only on Aster's explicit order.
+android {
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .firstOrNull {
+                    it.filterType ==
+                        com.android.build.api.variant.FilterConfiguration
+                            .FilterType.ABI
+                }?.identifier ?: "universal"
+            output.outputFileName.set(
+                "Navora-${variant.outputs.first().versionName.get()}-$abi.apk",
+            )
+        }
+    }
+}

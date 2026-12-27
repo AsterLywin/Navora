@@ -303,7 +303,11 @@ internal fun NavoraApp(
         target.filesTab?.let { tab ->
             filesTabRequest = tab to (filesTabRequest.second + 1)
         }
-        if (target.settingsPage != null) {
+        // Every Settings-bound drawer entry re-applies its page,
+        // including plain Settings (page = null = root): otherwise a
+        // previous Themes/About deep link stuck and Settings opened
+        // inside Interface (Aster phone report).
+        if (target.destination == Destination.SETTINGS) {
             settingsDeepLink = Triple(
                 target.settingsPage,
                 target.settingsLeaf,
@@ -1162,7 +1166,12 @@ internal fun NavoraApp(
         }
     }
 
-    fun checkForUpdate(announce: Boolean) {
+    /**
+     * [manual] = user tapped check: always report the result
+     * (available / up-to-date with version / failure). Auto check at
+     * start stays silent unless an update is available.
+     */
+    fun checkForUpdate(manual: Boolean) {
         if (updateState is UpdateUiState.Checking ||
             updateState is UpdateUiState.Downloading
         ) {
@@ -1172,20 +1181,38 @@ internal fun NavoraApp(
         scope.launch {
             updateState = when (val result = container.updateManager.check()) {
                 is UpdateCheckResult.Available -> {
-                    if (announce) {
+                    showMessage(
+                        resources.getString(
+                            R.string.update_available_snackbar,
+                            result.release.versionName,
+                        ),
+                    )
+                    UpdateUiState.Available(result.release)
+                }
+                UpdateCheckResult.UpToDate -> {
+                    if (manual) {
                         showMessage(
                             resources.getString(
-                                R.string.update_available_snackbar,
-                                result.release.versionName,
+                                io.github.asterlywin.navora.feature
+                                    .settings.R.string.update_up_to_date,
+                                BuildConfig.VERSION_NAME,
                             ),
                         )
                     }
-                    UpdateUiState.Available(result.release)
+                    UpdateUiState.UpToDate(BuildConfig.VERSION_NAME)
                 }
-                UpdateCheckResult.UpToDate -> UpdateUiState.UpToDate
-                is UpdateCheckResult.Failed -> UpdateUiState.Failed(
-                    updateErrorMessageRes(result.error),
-                )
+                is UpdateCheckResult.Failed -> {
+                    if (manual) {
+                        showMessage(
+                            resources.getString(
+                                updateErrorMessageRes(result.error),
+                            ),
+                        )
+                    }
+                    UpdateUiState.Failed(
+                        updateErrorMessageRes(result.error),
+                    )
+                }
             }
         }
     }
@@ -1224,7 +1251,7 @@ internal fun NavoraApp(
 
     // Opt-in update check at start (phase 7); silent unless one is available.
     LaunchedEffect(settings.updateCheckOnStart) {
-        if (settings.updateCheckOnStart) checkForUpdate(announce = true)
+        if (settings.updateCheckOnStart) checkForUpdate(manual = false)
     }
     val backupCreateLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -1989,7 +2016,7 @@ internal fun NavoraApp(
                             }
                         },
                         updateState = updateState,
-                        onCheckUpdate = { checkForUpdate(announce = false) },
+                        onCheckUpdate = { checkForUpdate(manual = true) },
                         onDownloadUpdate = { release ->
                             updateState = UpdateUiState.Downloading
                             scope.launch {

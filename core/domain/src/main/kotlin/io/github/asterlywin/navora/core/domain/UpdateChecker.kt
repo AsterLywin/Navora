@@ -47,7 +47,10 @@ object UpdateChecker {
      * prereleases, missing APK assets, foreign download URLs, or anything
      * malformed — a bad response is "no update", never a crash.
      */
-    fun parseLatestRelease(json: String): UpdateRelease? {
+    fun parseLatestRelease(
+        json: String,
+        supportedAbis: List<String> = emptyList(),
+    ): UpdateRelease? {
         val root = when (val result = BoundedJson.parse(json)) {
             is BoundedJson.Result.Ok -> result.value.asJsonObject()
             else -> null
@@ -62,12 +65,17 @@ object UpdateChecker {
             ?.takeIf { it.startsWith("https://github.com/$REPO_OWNER/$REPO_NAME/") }
             ?: RELEASES_PAGE
         val assets = root["assets"].asJsonArray() ?: return null
-        val apk = assets.take(MAX_ASSETS)
+        val apkAssets = assets.take(MAX_ASSETS)
             .mapNotNull { it.asJsonObject() }
-            .firstOrNull { asset ->
-                val name = asset.jsonString("name") ?: return@firstOrNull false
+            .filter { asset ->
+                val name = asset.jsonString("name") ?: return@filter false
                 name.endsWith(".apk", ignoreCase = true)
-            } ?: return null
+            }
+        val apkNameForPick = selectApkAssetName(
+            apkAssets.mapNotNull { it.jsonString("name") },
+            supportedAbis,
+        ) ?: return null
+        val apk = apkAssets.first { it.jsonString("name") == apkNameForPick }
         val apkName = apk.jsonString("name")?.trim()?.take(128)
             ?.takeIf { it.isNotEmpty() && '/' !in it && '\\' !in it } ?: return null
         val apkUrl = apk.jsonString("browser_download_url")?.trim()
@@ -119,6 +127,30 @@ object UpdateChecker {
             if (diff != 0) return diff
         }
         return 0
+    }
+
+    /**
+     * Picks the release APK for this device: exact ABI asset first
+     * (Navora-<version>-arm64-v8a.apk), then universal, then any APK.
+     * Pure and unit-tested.
+     */
+    fun selectApkAssetName(
+        assetNames: List<String>,
+        supportedAbis: List<String>,
+    ): String? {
+        val apks = assetNames.filter {
+            it.endsWith(".apk", ignoreCase = true)
+        }
+        if (apks.isEmpty()) return null
+        for (abi in supportedAbis) {
+            apks.firstOrNull {
+                it.contains(abi, ignoreCase = true)
+            }?.let { return it }
+        }
+        apks.firstOrNull {
+            it.contains("universal", ignoreCase = true)
+        }?.let { return it }
+        return apks.first()
     }
 
     fun isNewer(release: UpdateRelease, currentVersionName: String): Boolean =
