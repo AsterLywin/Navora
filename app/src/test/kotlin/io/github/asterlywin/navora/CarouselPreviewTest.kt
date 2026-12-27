@@ -462,10 +462,9 @@ class CarouselPreviewTest {
         capture("lyrics-inline-english-rtl.png")
         // Double-tap-and-hold: full lyrics section.
         compose.onNodeWithText("INFO").performTouchInput {
-            click()
-            down(center)
-            advanceEventTime(600)
-            up()
+            down(center); advanceEventTime(80); up()
+            advanceEventTime(150)
+            down(center); advanceEventTime(800); up()
         }
         compose.waitForIdle()
         compose.onNodeWithText("That I love on the go?").assertExists()

@@ -39,7 +39,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyColumn
@@ -895,113 +894,39 @@ fun NowPlayingScreen(
                                 true
                             }
                         }
+                        // Standard tap detector, not a raw event loop:
+                        // the hand-rolled 300ms/450ms windows lost real
+                        // finger double-tap-and-holds on device (video
+                        // evidence: pill only toggled inline, full
+                        // section never opened). Long-press alone also
+                        // opens the full section, so there are two
+                        // reliable ways in; quick double-tap toggles
+                        // inline once; single tap toggles/closes.
                         .pointerInput(showLyricsTab) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val firstDown = awaitPointerEvent()
-                                        .changes.firstOrNull { it.pressed }
-                                        ?: continue
-                                    firstDown.consume()
-                                    // Wait for first release.
-                                    var released = false
-                                    while (!released) {
-                                        val event = awaitPointerEvent()
-                                        if (event.changes.none { it.pressed }) {
-                                            released = true
-                                        }
+                            detectTapGestures(
+                                onLongPress = {
+                                    if (!showLyricsTab) {
+                                        tabName = NowPlayingTab.LYRICS.name
+                                        inlineLyrics = false
                                     }
-                                    // Second press within the double-tap
-                                    // window?
-                                    // NOTE: raw awaitPointerEvent +
-                                    // withTimeoutOrNull throws Compose's
-                                    // internal PointerEventTimeout-
-                                    // CancellationException on timeout,
-                                    // which withTimeoutOrNull does not
-                                    // catch; uncaught it killed this
-                                    // pointerInput coroutine 300ms
-                                    // after the first release (why
-                                    // double-tap-and-hold never worked
-                                    // on device). Catch by name.
-                                    val secondDown = try {
-                                        withTimeoutOrNull(300L) {
-                                        var down = false
-                                        while (!down) {
-                                            val event = awaitPointerEvent()
-                                            if (event.changes.any { it.pressed }) {
-                                                down = true
-                                            }
-                                        }
-                                            true
-                                        }
-                                    } catch (e: kotlinx.coroutines
-                                        .CancellationException
-                                    ) {
-                                        if (e::class.simpleName ==
-                                            "PointerEventTimeout" +
-                                            "CancellationException"
-                                        ) {
-                                            null
-                                        } else {
-                                            throw e
-                                        }
-                                    }
-                                    if (secondDown == null) {
-                                        // Single tap.
-                                        if (showLyricsTab) {
-                                            tabName = NowPlayingTab.INFO.name
-                                            inlineLyrics = false
-                                        } else {
-                                            inlineLyrics = !inlineLyrics
-                                        }
+                                },
+                                onDoubleTap = {
+                                    if (showLyricsTab) {
+                                        tabName = NowPlayingTab.INFO.name
+                                        inlineLyrics = false
                                     } else {
-                                        // Held second press = full section.
-                                        val held = try {
-                                            withTimeoutOrNull(450L) {
-                                            var up = false
-                                            while (!up) {
-                                                val event = awaitPointerEvent()
-                                                if (event.changes.none {
-                                                        it.pressed
-                                                    }
-                                                ) {
-                                                    up = true
-                                                }
-                                            }
-                                                true
-                                            }
-                                        } catch (e: kotlinx.coroutines
-                                            .CancellationException
-                                        ) {
-                                            if (e::class.simpleName ==
-                                                "PointerEventTimeout" +
-                                                "CancellationException"
-                                            ) {
-                                                null
-                                            } else {
-                                                throw e
-                                            }
-                                        }
-                                        if (held == null) {
-                                            tabName = NowPlayingTab.LYRICS.name
-                                            inlineLyrics = false
-                                            // Swallow the eventual release.
-                                            var up = false
-                                            while (!up) {
-                                                val event = awaitPointerEvent()
-                                                if (event.changes.none {
-                                                        it.pressed
-                                                    }
-                                                ) {
-                                                    up = true
-                                                }
-                                            }
-                                        } else if (!showLyricsTab) {
-                                            // Quick double tap: one toggle.
-                                            inlineLyrics = !inlineLyrics
-                                        }
+                                        inlineLyrics = !inlineLyrics
                                     }
-                                }
-                            }
+                                },
+                                onTap = {
+                                    if (showLyricsTab) {
+                                        tabName = NowPlayingTab.INFO.name
+                                        inlineLyrics = false
+                                    } else {
+                                        inlineLyrics = !inlineLyrics
+                                    }
+                                },
+                            )
                         }
                         .padding(horizontal = 22.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,

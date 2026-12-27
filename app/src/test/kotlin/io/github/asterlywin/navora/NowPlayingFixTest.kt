@@ -64,10 +64,13 @@ private val fixTracks = listOf(
     ),
 )
 
-private class FixFakeController(positionMs: Long = 65_000) : PlaybackController {
+private class FixFakeController(
+    positionMs: Long = 65_000,
+    isPlaying: Boolean = true,
+) : PlaybackController {
     private val _state = MutableStateFlow(
         PlaybackState(
-            queue = fixTracks, currentIndex = 0, isPlaying = true,
+            queue = fixTracks, currentIndex = 0, isPlaying = isPlaying,
             positionMs = positionMs, durationMs = 212_000,
         ),
     )
@@ -130,7 +133,7 @@ private val plainLyrics = LyricsDocument(
 @Composable
 private fun FixNowPlaying(
     controller: FixFakeController,
-    lyrics: LyricsDocument,
+    lyrics: LyricsDocument?,
     rtl: Boolean = false,
     recorded: MutableList<String> = mutableListOf(),
 ) {
@@ -250,7 +253,9 @@ class NowPlayingFixTest {
         compose.waitForIdle()
         // Full lyrics section: double-tap-and-hold on the pill.
         compose.onNodeWithText("LYRICS").performTouchInput {
-            click(); down(center); advanceEventTime(600); up()
+            down(center); advanceEventTime(80); up()
+            advanceEventTime(150)
+            down(center); advanceEventTime(800); up()
         }
         compose.waitForIdle()
         compose.onNodeWithText("Third active line").assertExists()
@@ -259,6 +264,7 @@ class NowPlayingFixTest {
         compose.onNodeWithContentDescription("Pause").assertExists()
         compose.onNodeWithContentDescription("Seek").assertExists()
         // Tap-to-seek on a synced line.
+        compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("Fourth line").performClick()
         compose.waitForIdle()
         assertEquals(90_000L, controller.state.value.positionMs)
@@ -270,7 +276,9 @@ class NowPlayingFixTest {
         compose.setContent { FixNowPlaying(controller, plainLyrics) }
         compose.waitForIdle()
         compose.onNodeWithText("LYRICS").performTouchInput {
-            click(); down(center); advanceEventTime(600); up()
+            down(center); advanceEventTime(80); up()
+            advanceEventTime(150)
+            down(center); advanceEventTime(800); up()
         }
         compose.waitForIdle()
         compose.onNodeWithText(
@@ -457,6 +465,45 @@ class NowPlayingFixTest {
         compose.onNodeWithText("INFO").assertExists()
         // Inline shows active + next, not the whole list.
         compose.onNodeWithText("First line").assertDoesNotExist()
+    }
+
+    @Test
+    fun `lyrics repeated toggles then double tap hold opens section paused no lyrics`() {
+        // Video evidence: paused, track without lyrics, pill only
+        // toggled inline and the full section never opened.
+        val controller = FixFakeController(positionMs = 60_000, isPlaying = false)
+        compose.setContent { FixNowPlaying(controller, null) }
+        compose.waitForIdle()
+        // Repeated single toggles first, like the video.
+        repeat(3) {
+            compose.onNodeWithText(
+                if (it % 2 == 0) "LYRICS" else "INFO",
+            ).performTouchInput { click() }
+            compose.mainClock.advanceTimeBy(600)
+            compose.waitForIdle()
+        }
+        compose.onNodeWithText("INFO").assertExists()
+        // Double-tap-and-hold: full section must open even with no
+        // lyrics, showing the empty/search state, never nothing.
+        compose.onNodeWithText("INFO").performTouchInput {
+            down(center); advanceEventTime(80); up()
+            advanceEventTime(150)
+            down(center); advanceEventTime(800); up()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("No lyrics in this file or next to it.").assertExists()
+        compose.onNodeWithText("Fetch online lyrics").assertExists()
+    }
+
+    @Test
+    fun `lyrics long press alone opens full section`() {
+        val controller = FixFakeController(isPlaying = false)
+        compose.setContent { FixNowPlaying(controller, syncedLyrics) }
+        compose.waitForIdle()
+        compose.onNodeWithText("LYRICS").performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithText("First line").assertExists()
+        compose.onNodeWithText("Fifth line").assertExists()
     }
 
     @Test

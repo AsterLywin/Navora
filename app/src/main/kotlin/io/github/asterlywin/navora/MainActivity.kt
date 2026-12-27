@@ -17,6 +17,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.MaterialTheme
@@ -24,6 +25,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -44,6 +56,73 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+
+/** Language/layout flip transition (Aster-approved mock feel):
+ * exit fade + slide toward the old direction ~380ms, content flips
+ * via recreate, then slide in from the opposite side with scale
+ * 0.985 -> 1, ease-out cubic, ~800ms total. */
+internal data class LanguageTransitionSpec(
+    val exitOffsetDp: Float,
+    val enterOffsetDp: Float,
+    val exitMs: Int = 380,
+    val enterMs: Int = 420,
+    val enterScaleFrom: Float = 0.985f,
+)
+
+internal fun languageTransitionSpec(rtl: Boolean): LanguageTransitionSpec =
+    if (rtl) {
+        LanguageTransitionSpec(exitOffsetDp = -48f, enterOffsetDp = 48f)
+    } else {
+        LanguageTransitionSpec(exitOffsetDp = 48f, enterOffsetDp = -48f)
+    }
+
+@androidx.compose.runtime.Composable
+private fun LanguageTransition(
+    exiting: Boolean,
+    content: @androidx.compose.runtime.Composable () -> Unit,
+) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val spec = languageTransitionSpec(rtl)
+    val reducedMotion = rememberReducedMotion()
+    val progress = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    LaunchedEffect(exiting, reducedMotion) {
+        if (reducedMotion) {
+            progress.snapTo(1f)
+        } else if (exiting) {
+            progress.animateTo(
+                2f,
+                tween(spec.exitMs, easing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)),
+            )
+        } else {
+            progress.animateTo(
+                1f,
+                tween(spec.enterMs, easing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)),
+            )
+        }
+    }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            val p = progress.value
+            alpha = when {
+                p <= 1f -> p
+                else -> (2f - p).coerceIn(0f, 1f)
+            }
+            val offsetDp = when {
+                p <= 1f -> spec.enterOffsetDp * (1f - p)
+                else -> spec.exitOffsetDp * (p - 1f)
+            }
+            translationX = with(density) { offsetDp.dp.toPx() }
+            val scale = when {
+                p <= 1f -> spec.enterScaleFrom +
+                    (1f - spec.enterScaleFrom) * p
+                else -> 1f - (1f - spec.enterScaleFrom) * (p - 1f)
+            }
+            scaleX = scale
+            scaleY = scale
+        },
+    ) { content() }
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -269,6 +348,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
             }
+            var languageExiting by remember { mutableStateOf(false) }
+            val languageReducedMotion = rememberReducedMotion()
+            LaunchedEffect(languageExiting) {
+                if (languageExiting) {
+                    delay(380)
+                    recreate()
+                }
+            }
             NavoraTheme(
                 themeMode = settings.themeMode,
                 nightScheduleEnabled = settings.nightScheduleEnabled,
@@ -291,17 +378,25 @@ class MainActivity : ComponentActivity() {
                 layoutSkin = settings.layoutSkin,
             ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                  LanguageTransition(exiting = languageExiting) {
                     NavoraApp(
                         container = container,
                         settings = settings,
                         externalUris = pendingExternalUris,
                         onExternalConsumed = { pendingExternalUris = emptyList() },
-                        onLanguageChanged = { recreate() },
+                        onLanguageChanged = {
+                            if (languageReducedMotion) {
+                                recreate()
+                            } else if (!languageExiting) {
+                                languageExiting = true
+                            }
+                        },
                         shortcut = pendingShortcut,
                         onShortcutConsumed = { pendingShortcut = null },
                         voiceQuery = pendingVoiceQuery,
                         onVoiceQueryConsumed = { pendingVoiceQuery = null },
                     )
+                  }
                 }
             }
         }

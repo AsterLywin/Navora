@@ -252,6 +252,42 @@ sealed interface LanguagePackUiState {
  * bordered cards, crack dividers under group headers, mono numbers.
  */
 @OptIn(ExperimentalLayoutApi::class)
+/**
+ * Settings numeric values in fa/ar: Persian/Arabic-Indic digits,
+ * bidi-isolated so a value like «×۱٫۰۰» or «۱۰۰٪» never reorders or
+ * collides with neighbouring Latin text (Aster: Persian and English
+ * numerals overlapping in settings). Technical strings without
+ * digits pass through untouched.
+ */
+internal fun localizeSettingsDigits(text: String, language: String): String {
+    val zero = when (language) {
+        "fa" -> '۰'
+        "ar" -> '٠'
+        else -> return text
+    }
+    if (text.none { it.isDigit() }) return text
+    val converted = buildString(text.length) {
+        for (ch in text) {
+            append(
+                when {
+                    ch in '0'..'9' -> zero + (ch - '0')
+                    ch == '.' && language == "fa" -> '٫'
+                    else -> ch
+                },
+            )
+        }
+    }
+    // First-strong isolate: keeps sign/percent placement stable in RTL.
+    return "\u2066" + converted + "\u2069"
+}
+
+@Composable
+internal fun localizedSettingsValue(text: String): String =
+    localizeSettingsDigits(
+        text,
+        LocalConfiguration.current.locales[0]?.language.orEmpty(),
+    )
+
 @Composable
 fun SettingsScreen(
     settings: NavoraSettings,
@@ -1873,7 +1909,7 @@ fun SettingsScreen(
     @Composable
     fun ValuePill(text: String) {
         Text(
-            text = text,
+            text = localizedSettingsValue(text),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
@@ -1954,9 +1990,16 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = leaf.valueText,
+                        text = localizedSettingsValue(leaf.valueText),
                         style = MaterialTheme.typography.labelLarge,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = if (
+                            LocalConfiguration.current.locales[0]
+                                ?.language in listOf("fa", "ar")
+                        ) {
+                            FontFamily.Default
+                        } else {
+                            FontFamily.Monospace
+                        },
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -2463,9 +2506,11 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = group.leaves.size.toString(),
+                    text = localizedSettingsValue(
+                        group.leaves.size.toString(),
+                    ),
                     style = MaterialTheme.typography.labelMedium,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = FontFamily.Default,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
