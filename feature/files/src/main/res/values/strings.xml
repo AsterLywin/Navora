@@ -161,4 +161,7 @@
   <string name="info_stereo">Stereo</string>
   <string name="info_mono">Mono</string>
   <string name="info_channels_value">%1$d channels</string>
+  <string name="tag_fetch_youtube_cover">Fetch YouTube thumbnail as cover</string>
+  <string name="tag_fetch_youtube_cover_done">YouTube thumbnail ready — save to embed it</string>
+  <string name="tag_fetch_youtube_cover_failed">Could not fetch the YouTube thumbnail</string>
 </resources>

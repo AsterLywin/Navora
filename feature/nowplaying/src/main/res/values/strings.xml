@@ -27,6 +27,11 @@
   <string name="action_rate">Rate</string>
   <string name="action_add_bookmark">Add bookmark here</string>
   <string name="bookmark_added">Bookmark added at %1$s</string>
+  <string name="action_remove_bookmark">Remove bookmarks from this track</string>
+  <string name="bookmark_removed">Bookmarks removed</string>
+  <string name="bookmark_undo">Undo</string>
+  <string name="nowplaying_waveform_zoom">Waveform zoom</string>
+  <string name="nowplaying_speed_reset">Reset playback speed</string>
   <string name="bookmarks_title">Bookmarks</string>
   <string name="bookmarks_empty">No bookmarks for this track</string>
   <string name="bookmark_auto">Resume point</string>
@@ -178,4 +183,23 @@
   <string name="menu_player_send_to_playlists">Send to playlists…</string>
   <string name="menu_player_remove_from_playlist">Remove from playlist</string>
   <string name="menu_player_remove_from_device">Remove from device</string>
+  <string name="lyrics_translation_add">Add translation</string>
+  <string name="lyrics_translation_edit">Edit translation</string>
+  <string name="lyrics_translation_title">Lyrics translation</string>
+  <string name="lyrics_translation_hint">Paste the translation, one line per original line (timed LRC also works)</string>
+  <string name="lyrics_translation_copy_original">Copy original</string>
+  <string name="lyrics_translation_copied">Original lyrics copied</string>
+  <string name="lyrics_translation_counts">Original %1$d lines · translation %2$d lines</string>
+  <string name="lyrics_translation_mismatch">Line counts differ — shift the pairing until the preview matches</string>
+  <string name="lyrics_translation_shift">Shift</string>
+  <string name="lyrics_translation_save">Save translation</string>
+  <string name="lyrics_translation_delete">Delete translation</string>
+  <string name="lyrics_translation_delete_confirm">Delete the saved translation for this track?</string>
+  <string name="lyrics_mode_original">Original</string>
+  <string name="lyrics_mode_both">Both</string>
+  <string name="lyrics_mode_translation">Translation</string>
+  <string name="nowplaying_info_pill">INFO</string>
+  <string name="nowplaying_lyrics_pill_desc">Lyrics: tap for inline lyrics, double-tap and hold for full lyrics</string>
+  <string name="nowplaying_info_pill_desc">Info: tap to show track info, double-tap and hold for full lyrics</string>
+  <string name="lyrics_inline_note_desc">Instrumental part or no synced lyrics</string>
 </resources>

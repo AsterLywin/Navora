@@ -161,4 +161,7 @@
   <string name="info_stereo">استریو</string>
   <string name="info_mono">مونو</string>
   <string name="info_channels_value">%1$d کانال</string>
+  <string name="tag_fetch_youtube_cover">گرفتن بندانگشتی یوتیوب به‌عنوان کاور</string>
+  <string name="tag_fetch_youtube_cover_done">بندانگشتی یوتیوب آماده است — برای جاسازی ذخیره کنید</string>
+  <string name="tag_fetch_youtube_cover_failed">بندانگشتی یوتیوب گرفته نشد</string>
 </resources>

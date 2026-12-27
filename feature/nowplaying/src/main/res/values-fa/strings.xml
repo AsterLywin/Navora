@@ -27,6 +27,11 @@
   <string name="action_rate">امتیاز بده</string>
   <string name="action_add_bookmark">اینجا بوک‌مارک بگذار</string>
   <string name="bookmark_added">بوک‌مارک در %1$s گذاشته شد</string>
+  <string name="action_remove_bookmark">نشانک‌های این آهنگ را بردار</string>
+  <string name="bookmark_removed">نشانک‌ها برداشته شد</string>
+  <string name="bookmark_undo">برگردان</string>
+  <string name="nowplaying_waveform_zoom">بزرگ‌نمایی موج‌نما</string>
+  <string name="nowplaying_speed_reset">بازنشانی سرعت پخش</string>
   <string name="bookmarks_title">بوک‌مارک‌ها</string>
   <string name="bookmarks_empty">برای این آهنگ بوک‌مارکی نیست</string>
   <string name="bookmark_auto">نقطه ادامه</string>
@@ -178,4 +183,23 @@
   <string name="menu_player_send_to_playlists">ارسال به چند لیست…</string>
   <string name="menu_player_remove_from_playlist">حذف از لیست پخش</string>
   <string name="menu_player_remove_from_device">حذف از دستگاه</string>
+  <string name="lyrics_translation_add">افزودن ترجمه</string>
+  <string name="lyrics_translation_edit">ویرایش ترجمه</string>
+  <string name="lyrics_translation_title">ترجمه متن آهنگ</string>
+  <string name="lyrics_translation_hint">ترجمه را بچسبانید؛ هر خط روبه‌روی یک خط متن اصلی (LRC زمان‌دار هم می‌شود)</string>
+  <string name="lyrics_translation_copy_original">کپی متن اصلی</string>
+  <string name="lyrics_translation_copied">متن اصلی کپی شد</string>
+  <string name="lyrics_translation_counts">متن اصلی %1$d خط · ترجمه %2$d خط</string>
+  <string name="lyrics_translation_mismatch">تعداد خط‌ها یکی نیست — جابه‌جایی را تنظیم کنید تا پیش‌نمایش درست شود</string>
+  <string name="lyrics_translation_shift">جابه‌جایی</string>
+  <string name="lyrics_translation_save">ذخیره ترجمه</string>
+  <string name="lyrics_translation_delete">حذف ترجمه</string>
+  <string name="lyrics_translation_delete_confirm">ترجمه ذخیره‌شده این آهنگ حذف شود؟</string>
+  <string name="lyrics_mode_original">اصلی</string>
+  <string name="lyrics_mode_both">هر دو</string>
+  <string name="lyrics_mode_translation">ترجمه</string>
+  <string name="nowplaying_info_pill">INFO</string>
+  <string name="nowplaying_lyrics_pill_desc">متن آهنگ: ضربه برای نمایش درجا، دو ضربه و نگه‌داشتن برای بخش کامل متن</string>
+  <string name="nowplaying_info_pill_desc">مشخصات: ضربه برای نمایش مشخصات آهنگ، دو ضربه و نگه‌داشتن برای بخش کامل متن</string>
+  <string name="lyrics_inline_note_desc">بخش بی‌کلام یا بدون متن هماهنگ</string>
 </resources>

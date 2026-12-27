@@ -22,8 +22,24 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -35,6 +51,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Share
@@ -49,6 +66,8 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Snooze
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,16 +76,20 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.background
@@ -105,9 +128,9 @@ import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.ShadowShards
 import io.github.asterlywin.navora.core.ui.LocalIsTabletLayout
 import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
-import io.github.asterlywin.navora.core.ui.SharpSlider
 import io.github.asterlywin.navora.core.ui.WaveformSeekBar
 import io.github.asterlywin.navora.core.ui.WaveformZoom
+import io.github.asterlywin.navora.core.ui.SpeedRuler
 import io.github.asterlywin.navora.core.ui.WaveformPeaksState
 import io.github.asterlywin.navora.core.ui.prefetchWaveformPeaks
 import io.github.asterlywin.navora.core.ui.rememberTagEditWithConsent
@@ -135,7 +158,10 @@ import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
+import io.github.asterlywin.navora.core.lyrics.LyricsDisplayMode
 import io.github.asterlywin.navora.core.lyrics.LyricsDocument
+import io.github.asterlywin.navora.core.lyrics.LyricsTranslationAligner
+import io.github.asterlywin.navora.core.lyrics.isRtlText
 import io.github.asterlywin.navora.core.lyrics.LyricsWordTiming
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsCandidate
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsError
@@ -146,6 +172,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import io.github.asterlywin.navora.core.media.LyricsSidecarWriter
 import io.github.asterlywin.navora.core.media.SidecarWriteOutcome
 import io.github.asterlywin.navora.core.media.TagChanges
@@ -224,6 +253,11 @@ fun NowPlayingScreen(
     val skin = LocalLayoutSkinSpec.current
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var tabName by rememberSaveable { mutableStateOf(NowPlayingTab.INFO.name) }
+    // AIMP-style inline lyrics: single tap on the pill swaps the
+    // title block for the current lines in place; only
+    // double-tap-and-hold opens the full lyrics section. Persists
+    // across track changes and process death (saveable), like tab.
+    var inlineLyrics by rememberSaveable { mutableStateOf(false) }
     val tab = NowPlayingTab.entries.firstOrNull { it.name == tabName }
         ?: NowPlayingTab.INFO
     var bookmarksOpen by rememberSaveable { mutableStateOf(false) }
@@ -260,11 +294,14 @@ fun NowPlayingScreen(
         }
     }
     val bookmarkAddedMessage = stringResource(R.string.bookmark_added)
+    val bookmarkRemovedMessage = stringResource(R.string.bookmark_removed)
+    val bookmarkUndoLabel = stringResource(R.string.bookmark_undo)
     // Bookmark icon state: filled red (like the heart) while the
     // current track has at least one USER bookmark, outline when
     // none. Observed live, so adding one here, returning to a
     // bookmarked track, and deleting the last one in the manager all
-    // flip it immediately. Tap still ADDS a bookmark at the position.
+    // flip it immediately. Tap toggles: outline adds at the position,
+    // filled removes the track's user bookmarks (with undo).
     val trackBookmarks by remember(repository, track?.id) {
         val repo = repository
         val id = track?.id
@@ -486,6 +523,7 @@ fun NowPlayingScreen(
                         },
                         lyricsSidecarWriter = lyricsSidecarWriter,
                         wordByWord = wordByWordLyrics,
+                        repository = repository,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -695,14 +733,24 @@ fun NowPlayingScreen(
                 }
             }
 
-            // LYRICS pill: toggles the lyrics view over the cover.
+            // LYRICS/INFO pill (AIMP): tap swaps title block <->
+            // inline lyrics in place; double-tap-and-hold opens the
+            // full lyrics section. Single tap never navigates.
             if (lyricsAvailable) {
+                val pillActive = showLyricsTab || inlineLyrics
+                val pillDesc = stringResource(
+                    if (pillActive) {
+                        R.string.nowplaying_info_pill_desc
+                    } else {
+                        R.string.nowplaying_lyrics_pill_desc
+                    },
+                )
                 Box(
                     Modifier
                         .padding(top = 10.dp)
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (showLyricsTab) {
+                            if (pillActive) {
                                 NavoraIdentity.LiveRed.copy(alpha = 0.16f)
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant
@@ -710,28 +758,112 @@ fun NowPlayingScreen(
                         )
                         .border(
                             1.dp,
-                            if (showLyricsTab) {
+                            if (pillActive) {
                                 NavoraIdentity.LiveRed
                             } else {
                                 MaterialTheme.colorScheme.outline
                             },
                             RoundedCornerShape(50),
                         )
-                        .clickable {
-                            tabName = if (showLyricsTab) {
-                                NowPlayingTab.INFO.name
-                            } else {
-                                NowPlayingTab.LYRICS.name
+                        .semantics {
+                            contentDescription = pillDesc
+                            role = androidx.compose.ui.semantics.Role.Button
+                            onClick {
+                                if (showLyricsTab) {
+                                    tabName = NowPlayingTab.INFO.name
+                                    inlineLyrics = false
+                                } else {
+                                    inlineLyrics = !inlineLyrics
+                                }
+                                true
+                            }
+                        }
+                        .pointerInput(showLyricsTab) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val firstDown = awaitPointerEvent()
+                                        .changes.firstOrNull { it.pressed }
+                                        ?: continue
+                                    firstDown.consume()
+                                    // Wait for first release.
+                                    var released = false
+                                    while (!released) {
+                                        val event = awaitPointerEvent()
+                                        if (event.changes.none { it.pressed }) {
+                                            released = true
+                                        }
+                                    }
+                                    // Second press within the double-tap
+                                    // window?
+                                    val secondDown = withTimeoutOrNull(300L) {
+                                        var down = false
+                                        while (!down) {
+                                            val event = awaitPointerEvent()
+                                            if (event.changes.any { it.pressed }) {
+                                                down = true
+                                            }
+                                        }
+                                        true
+                                    }
+                                    if (secondDown == null) {
+                                        // Single tap.
+                                        if (showLyricsTab) {
+                                            tabName = NowPlayingTab.INFO.name
+                                            inlineLyrics = false
+                                        } else {
+                                            inlineLyrics = !inlineLyrics
+                                        }
+                                    } else {
+                                        // Held second press = full section.
+                                        val held = withTimeoutOrNull(450L) {
+                                            var up = false
+                                            while (!up) {
+                                                val event = awaitPointerEvent()
+                                                if (event.changes.none {
+                                                        it.pressed
+                                                    }
+                                                ) {
+                                                    up = true
+                                                }
+                                            }
+                                            true
+                                        }
+                                        if (held == null) {
+                                            tabName = NowPlayingTab.LYRICS.name
+                                            inlineLyrics = false
+                                            // Swallow the eventual release.
+                                            var up = false
+                                            while (!up) {
+                                                val event = awaitPointerEvent()
+                                                if (event.changes.none {
+                                                        it.pressed
+                                                    }
+                                                ) {
+                                                    up = true
+                                                }
+                                            }
+                                        } else if (!showLyricsTab) {
+                                            // Quick double tap: one toggle.
+                                            inlineLyrics = !inlineLyrics
+                                        }
+                                    }
+                                }
                             }
                         }
                         .padding(horizontal = 22.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = stringResource(R.string.nowplaying_lyrics_pill),
+                        text = stringResource(
+                            if (pillActive) {
+                                R.string.nowplaying_info_pill
+                            } else {
+                                R.string.nowplaying_lyrics_pill
+                            },
+                        ),
                         fontSize = 13.3.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (showLyricsTab) {
+                        color = if (pillActive) {
                             NavoraIdentity.LiveRed
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -743,8 +875,9 @@ fun NowPlayingScreen(
 
             // Bookmark + centered title/artist/album + overflow, in
             // physical order (bookmark left, overflow right) like the
-            // reference, in every language. Tap bookmark = add one here,
-            // long-press = the bookmark manager. Rating stars are gone
+            // reference, in every language. Tap bookmark = toggle
+            // (add here / remove with undo), long-press = the bookmark
+            // manager. Rating stars are gone
             // from this screen on purpose: rating lives in the track
             // long-press menu and the media session only.
             CompositionLocalProvider(
@@ -759,22 +892,57 @@ fun NowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val addBookmarkLabel = stringResource(R.string.action_add_bookmark)
+                val removeBookmarkLabel = stringResource(
+                    R.string.action_remove_bookmark,
+                )
                 val bookmarksLabel = stringResource(R.string.bookmarks_title)
                 Box(
                     Modifier.size(skin.playerTopButtonDp.dp).combinedClickable(
-                        onClickLabel = addBookmarkLabel,
+                        onClickLabel = if (hasBookmark) {
+                            removeBookmarkLabel
+                        } else {
+                            addBookmarkLabel
+                        },
                         onLongClickLabel = bookmarksLabel,
                         onClick = {
                             val position = state.positionMs
+                            val repo = repository
                             scope.launch {
-                                runCatching {
-                                    repository?.addBookmark(track.id, position)
-                                }.onSuccess {
-                                    snackbar.showSnackbar(
-                                        bookmarkAddedMessage.format(
-                                            formatDuration(position),
-                                        ),
-                                    )
+                                if (repo == null) return@launch
+                                if (hasBookmark) {
+                                    // Toggle off: remove all user
+                                    // bookmarks of this track; undo
+                                    // restores exactly what was removed.
+                                    val removed = runCatching {
+                                        repo.removeUserBookmarks(track.id)
+                                    }.getOrDefault(emptyList())
+                                    if (removed.isNotEmpty()) {
+                                        // Replace any showing snackbar
+                                        // (e.g. "added") so Undo is
+                                        // reachable immediately.
+                                        snackbar.currentSnackbarData?.dismiss()
+                                        val result = snackbar.showSnackbar(
+                                            message = bookmarkRemovedMessage,
+                                            actionLabel = bookmarkUndoLabel,
+                                        )
+                                        if (result ==
+                                            SnackbarResult.ActionPerformed
+                                        ) {
+                                            runCatching {
+                                                repo.restoreBookmarks(removed)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    runCatching {
+                                        repo.addBookmark(track.id, position)
+                                    }.onSuccess {
+                                        snackbar.showSnackbar(
+                                            bookmarkAddedMessage.format(
+                                                formatDuration(position),
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -791,7 +959,11 @@ fun NowPlayingScreen(
                     Icon(
                         if (hasBookmark) Icons.Filled.Bookmark
                         else Icons.Filled.BookmarkBorder,
-                        contentDescription = addBookmarkLabel,
+                        contentDescription = if (hasBookmark) {
+                            removeBookmarkLabel
+                        } else {
+                            addBookmarkLabel
+                        },
                         tint = if (hasBookmark) {
                             NavoraIdentity.LiveRed
                         } else {
@@ -807,6 +979,19 @@ fun NowPlayingScreen(
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                  if (inlineLyrics && lyricsAvailable && !showLyricsTab) {
+                    InlineLyrics(
+                        track = track,
+                        positionMs = state.positionMs,
+                        sampledAtUptimeMs = state.positionSampledAtUptimeMs,
+                        isPlaying = state.isPlaying,
+                        durationMs = state.durationMs,
+                        speed = speed,
+                        loader = lyricsLoader!!,
+                        repository = repository,
+                        wordByWord = wordByWordLyrics,
+                    )
+                  } else {
                   AnimatedContent(
                     targetState = track,
                     contentKey = { it.id },
@@ -870,20 +1055,7 @@ fun NowPlayingScreen(
                     }
                     }
                   }
-                    // Live synced-lyrics line under the title block:
-                    // current line + next line dim, only when local
-                    // synced lyrics exist and the lyrics view is off.
-                    if (lyricsAvailable && !showLyricsTab) {
-                        InfoLyricsLine(
-                            track = track,
-                            positionMs = state.positionMs,
-                            sampledAtUptimeMs = state.positionSampledAtUptimeMs,
-                            isPlaying = state.isPlaying,
-                            durationMs = state.durationMs,
-                            speed = speed,
-                            loader = lyricsLoader!!,
-                        )
-                    }
+                  }
                     if (skin.playerShowStatsLine &&
                         (track.playCount > 0 || track.totalListenedMs > 0)
                     ) {
@@ -988,7 +1160,8 @@ fun NowPlayingScreen(
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .border(1.dp, MaterialTheme.colorScheme.outline)
-                    .padding(horizontal = 10.7.dp, vertical = 10.7.dp),
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.7.dp, vertical = 8.dp),
             ) {
                 // Transport direction is physical (prev left of play,
                 // next right) in every language — RTL must not mirror it.
@@ -1117,8 +1290,10 @@ fun NowPlayingScreen(
                         },
                     )
                 }
-                // Second row (audit): speed / queue info / A-B.
-                Row(
+                // Second row (audit): speed / queue info / A-B. Hidden
+                // while the speed ruler is open so the smart-shuffle
+                // chip is never pushed off the bottom.
+                if (!tempoOpen) Row(
                     Modifier.fillMaxWidth().height(skin.playerSecondRowHeightDp.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1188,41 +1363,15 @@ fun NowPlayingScreen(
                     )
                 }
                 }
-                // Tempo slider on the player (audit item 17): tap the
-                // speed value to open; drag sets speed live, tap the
-                // value again (or 1.00x) to reset/close.
-                val speedLabel = stringResource(R.string.nowplaying_speed)
+                // Speed ruler on the player: tap the speed value in the
+                // second row to open; ruler drag sets speed live with
+                // preset detents, double-tap / value tap resets 1.00x.
                 if (tempoOpen) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.nowplaying_speed),
-                            fontSize = 12.7.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        SharpSlider(
-                            value = speed.coerceIn(0.5f, 2f),
-                            onValueChange = { value ->
-                                val stepped = (value * 20).toInt() / 20f
-                                if (stepped != speed) onSpeedChange(stepped)
-                            },
-                            valueRange = 0.5f..2f,
-                            steps = 29,
-                            modifier = Modifier.weight(1f).semantics {
-                                contentDescription = speedLabel
-                            },
-                        )
-                        Text(
-                            text = localizedDigits("%.2f×".format(speed)),
-                            fontSize = 12.7.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier
-                                .clickable { onSpeedChange(1f) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                        )
-                    }
+                    SpeedRulerControl(
+                        speed = speed,
+                        onSpeedChange = onSpeedChange,
+                        onClose = { tempoOpen = false },
+                    )
                 }
                 // Smart shuffle as a toggle chip — no settings switch on
                 // this screen (audit G7). Layout skins may hide the chip;
@@ -1413,55 +1562,13 @@ private fun SeekSection(
                 onClickLabel = stringResource(R.string.nowplaying_jump_to_time),
             ) { jumpOpen = true },
         )
-        // Waveform zoom buttons (pinch on the bar also works); the
-        // window follows the playhead, seek maps through it.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "−",
-                fontSize = 16.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .clickable(
-                        onClickLabel = stringResource(
-                            R.string.nowplaying_waveform_zoom_out,
-                        ),
-                    ) { waveformZoom = WaveformZoom.zoomOut(waveformZoom) }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-            Text(
-                text = if (waveformZoom <= WaveformZoom.MIN_ZOOM) {
-                    "1×"
-                } else {
-                    "%.0f×".format(waveformZoom)
-                },
-                fontSize = 12.7.sp,
-                fontFamily = FontFamily.Monospace,
-                color = if (waveformZoom > WaveformZoom.MIN_ZOOM) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier
-                    .clickable(
-                        onClickLabel = stringResource(
-                            R.string.nowplaying_waveform_zoom_reset,
-                        ),
-                    ) { waveformZoom = WaveformZoom.MIN_ZOOM }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-            )
-            Text(
-                text = "+",
-                fontSize = 16.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .clickable(
-                        onClickLabel = stringResource(
-                            R.string.nowplaying_waveform_zoom_in,
-                        ),
-                    ) { waveformZoom = WaveformZoom.zoomIn(waveformZoom) }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-        }
+        // Waveform zoom pill: magnifier buttons in a bordered pill so
+        // it reads as waveform zoom, never as playback speed. Pinch on
+        // the bar drives the same state.
+        WaveformZoomPill(
+            zoom = waveformZoom,
+            onZoomChange = { waveformZoom = it },
+        )
         Text(
             formatDuration(durationMs),
             fontSize = 12.7.sp,
@@ -1472,13 +1579,16 @@ private fun SeekSection(
 }
 
 /**
- * Live synced-lyrics line for the INFO tab: loads local lyrics once per
- * track (no online fetch from here — that stays an explicit LYRICS-tab
- * action), shows the active line and the next line dimmed. Unsynced or
- * missing lyrics render nothing, so INFO keeps its old shape.
+ * AIMP-style inline lyrics in the title block: current line
+ * prominent (karaoke words when synced), translation pair under it
+ * when one is saved, next line dimmed. Instrumental gaps, before
+ * the first line, after the last, unsynced or missing lyrics show
+ * ONLY a music note (Aster: «نه فقط نوت بیاد هیچ توضیحی نیار») —
+ * no visible text, accessibility label only. Height is reserved so
+ * the layout never jumps.
  */
 @Composable
-private fun InfoLyricsLine(
+private fun InlineLyrics(
     track: Track,
     positionMs: Long,
     sampledAtUptimeMs: Long = 0L,
@@ -1486,15 +1596,21 @@ private fun InfoLyricsLine(
     durationMs: Long,
     speed: Float,
     loader: suspend (Track) -> LyricsDocument?,
+    repository: LibraryRepository? = null,
+    wordByWord: Boolean = true,
 ) {
     var document by remember(track.id, track.uri) {
         mutableStateOf<LyricsDocument?>(null)
     }
+    var loaded by remember(track.id, track.uri) { mutableStateOf(false) }
     LaunchedEffect(track.id, track.uri) {
         document = runCatching { loader(track) }.getOrNull()
+        loaded = true
     }
-    val doc = document?.takeIf { it.isSynced && it.lines.isNotEmpty() }
-        ?: return
+    val translationEntity by remember(repository, track.id) {
+        repository?.observeLyricsTranslation(track.id)
+            ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = null)
     val livePositionMs = rememberInterpolatedPositionMs(
         positionMs = positionMs,
         isPlaying = isPlaying,
@@ -1504,37 +1620,182 @@ private fun InfoLyricsLine(
         sampledAtUptimeMs = sampledAtUptimeMs,
         stepMs = LYRICS_POSITION_STEP_MS,
     )
-    val active = doc.activeIndex(livePositionMs)
-    if (active < 0) return
-    val current = doc.lines[active].text
-    val next = doc.lines.getOrNull(active + 1)?.text.orEmpty()
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val doc = document
+    val active = if (doc?.isSynced == true) {
+        doc.activeIndex(livePositionMs)
+    } else {
+        -1
+    }
+    val current = doc?.lines?.getOrNull(active)
+    val lastTime = doc?.lines?.lastOrNull { it.timeMs != null }?.timeMs
+    val instrumental = !loaded || doc == null || !doc.isSynced ||
+        active < 0 || current == null || current.text.isBlank() ||
+        (lastTime != null && livePositionMs > lastTime + 12_000L &&
+            active == doc.lines.lastIndex)
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = 88.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        if (current.isNotBlank()) {
-            Text(
-                text = current,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
+        if (instrumental || current == null) {
+            val reducedMotion = rememberReducedMotion()
+            val pulse = if (reducedMotion) {
+                0.55f
+            } else {
+                val transition =
+                    androidx.compose.animation.core.rememberInfiniteTransition(
+                        label = "notePulse",
+                    )
+                val alpha by transition.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 0.75f,
+                    animationSpec =
+                        androidx.compose.animation.core.infiniteRepeatable(
+                            animation = androidx.compose.animation.core.tween(
+                                1400,
+                            ),
+                            repeatMode =
+                                androidx.compose.animation.core.RepeatMode.Reverse,
+                        ),
+                    label = "noteAlpha",
+                )
+                alpha
+            }
+            Icon(
+                Icons.Filled.MusicNote,
+                contentDescription = stringResource(
+                    R.string.lyrics_inline_note_desc,
+                ),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    .copy(alpha = pulse),
+                modifier = Modifier.size(40.dp),
             )
-        }
-        if (next.isNotBlank()) {
-            Text(
-                text = next,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
+        } else {
+            val aligned = remember(doc, translationEntity) {
+                val entity = translationEntity
+                if (doc != null && entity != null) {
+                    LyricsTranslationAligner.align(
+                        doc.lines, entity.text, entity.shift,
+                    )
+                } else {
+                    null
+                }
+            }
+            val translation = aligned?.byOriginalIndex?.getOrNull(active)
+            val next = doc.lines.getOrNull(active + 1)?.text.orEmpty()
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides if (
+                        isRtlText(current.text)
+                    ) {
+                        LayoutDirection.Rtl
+                    } else {
+                        LayoutDirection.Ltr
+                    },
+                ) {
+                    if (wordByWord && current.timeMs != null) {
+                        val wordTiming = remember(doc) {
+                            doc?.let { LyricsWordTiming(it.lines) }
+                        }
+                        val sung = wordTiming?.sungWordCount(
+                            active, livePositionMs,
+                        ) ?: 0
+                        val words = remember(current) {
+                            if (current.words.isNotEmpty()) {
+                                current.words.map { it.text }
+                            } else {
+                                current.text.split(WHITESPACE_REGEX)
+                                    .filter { it.isNotEmpty() }
+                            }
+                        }
+                        val sungColor = NavoraIdentity.LiveRed
+                        val restColor = MaterialTheme.colorScheme.onSurface
+                        Text(
+                            text = buildAnnotatedString {
+                                words.forEachIndexed { wordIndex, word ->
+                                    if (wordIndex > 0) append(" ")
+                                    withStyle(
+                                        SpanStyle(
+                                            color = if (wordIndex < sung) {
+                                                sungColor
+                                            } else {
+                                                restColor
+                                            },
+                                            fontWeight = if (wordIndex < sung) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Normal
+                                            },
+                                        ),
+                                    ) { append(word) }
+                                }
+                            },
+                            fontSize = 18.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(
+                            text = current.text,
+                            fontSize = 18.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (translation != null) {
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides if (
+                            isRtlText(translation)
+                        ) {
+                            LayoutDirection.Rtl
+                        } else {
+                            LayoutDirection.Ltr
+                        },
+                    ) {
+                        Text(
+                            text = translation,
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            color = NavoraIdentity.LiveRed.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (next.isNotBlank()) {
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides if (isRtlText(next)) {
+                            LayoutDirection.Rtl
+                        } else {
+                            LayoutDirection.Ltr
+                        },
+                    ) {
+                        Text(
+                            text = next,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
 private enum class NowPlayingTab { LYRICS, INFO }
 
 /**
@@ -1677,6 +1938,7 @@ private fun LyricsContent(
     onRewriteFinished: (fileRewritten: Boolean) -> Unit = {},
     lyricsSidecarWriter: LyricsSidecarWriter? = null,
     wordByWord: Boolean = true,
+    repository: LibraryRepository? = null,
 ) {
     var document by remember(track.id, track.uri) { mutableStateOf<LyricsDocument?>(null) }
     var loaded by remember(track.id, track.uri) { mutableStateOf(false) }
@@ -1703,6 +1965,24 @@ private fun LyricsContent(
     // Embed goes through the MediaStore write-consent flow (system
     // dialog + automatic retry) instead of failing ReadOnly.
     val embedEditor = rememberTagEditWithConsent(tagEditor)
+    // User-pasted translation (DB, per track; survives rescan).
+    val translationEntity by remember(repository, track.id) {
+        repository?.observeLyricsTranslation(track.id)
+            ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    var displayMode by rememberSaveable(track.id) {
+        mutableStateOf(LyricsDisplayMode.BOTH)
+    }
+    var translationEditorOpen by remember(track.id) { mutableStateOf(false) }
+    val alignedTranslation = remember(document, translationEntity) {
+        val doc = document
+        val entity = translationEntity
+        if (doc != null && entity != null) {
+            LyricsTranslationAligner.align(doc.lines, entity.text, entity.shift)
+        } else {
+            null
+        }
+    }
 
     fun requestSave(kind: LyricsSaveKind) {
         val doc = document ?: return
@@ -1994,6 +2274,87 @@ private fun LyricsContent(
                         },
                     )
                 }
+                // Translation: mode toggle + add/edit. User-pasted
+                // only; the translation inherits the original timing.
+                if (repository != null) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (alignedTranslation?.hasAny == true) {
+                            LyricsDisplayMode.entries.forEach { mode ->
+                                val selected = displayMode == mode
+                                TextButton(onClick = { displayMode = mode }) {
+                                    Text(
+                                        text = stringResource(
+                                            when (mode) {
+                                                LyricsDisplayMode.ORIGINAL ->
+                                                    R.string.lyrics_mode_original
+                                                LyricsDisplayMode.BOTH ->
+                                                    R.string.lyrics_mode_both
+                                                LyricsDisplayMode.TRANSLATION ->
+                                                    R.string.lyrics_mode_translation
+                                            },
+                                        ),
+                                        color = if (selected) {
+                                            NavoraIdentity.LiveRed
+                                        } else {
+                                            MaterialTheme.colorScheme
+                                                .onSurfaceVariant
+                                        },
+                                        fontWeight = if (selected) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = { translationEditorOpen = true },
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (translationEntity != null) {
+                                        R.string.lyrics_translation_edit
+                                    } else {
+                                        R.string.lyrics_translation_add
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (translationEditorOpen && repository != null) {
+                    LyricsTranslationEditor(
+                        original = doc.lines,
+                        initialText = translationEntity?.text.orEmpty(),
+                        initialShift = translationEntity?.shift ?: 0,
+                        hasExisting = translationEntity != null,
+                        onDismiss = { translationEditorOpen = false },
+                        onSave = { text, shift ->
+                            translationEditorOpen = false
+                            scope.launch {
+                                runCatching {
+                                    repository.saveLyricsTranslation(
+                                        track.id, text, shift,
+                                    )
+                                }
+                            }
+                        },
+                        onDelete = {
+                            translationEditorOpen = false
+                            scope.launch {
+                                runCatching {
+                                    repository.deleteLyricsTranslation(track.id)
+                                }
+                            }
+                        },
+                    )
+                }
                 if (!doc.isSynced) {
                     // Honest label: plain embedded text has no timing, so
                     // nothing can highlight — say so and offer the synced
@@ -2084,6 +2445,31 @@ private fun LyricsContent(
                     itemsIndexed(doc.lines, key = { index, line -> "$index-${line.timeMs}" }) {
                         index, line ->
                         val isActive = index == active
+                        val translation =
+                            alignedTranslation?.byOriginalIndex?.getOrNull(index)
+                        val showOriginal =
+                            displayMode != LyricsDisplayMode.TRANSLATION ||
+                                translation == null
+                        val showTranslation =
+                            displayMode != LyricsDisplayMode.ORIGINAL &&
+                                translation != null
+                        // Per-line direction from content, not app
+                        // locale: English lyrics in the fa UI read
+                        // LTR left-aligned ("...go?" not "?That..."),
+                        // Persian lines RTL right-aligned. The active
+                        // bar sits at the line's start edge.
+                        CompositionLocalProvider(
+                            LocalLayoutDirection provides if (
+                                isRtlText(
+                                    if (showOriginal) line.text
+                                    else translation.orEmpty(),
+                                )
+                            ) {
+                                LayoutDirection.Rtl
+                            } else {
+                                LayoutDirection.Ltr
+                            },
+                        ) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -2109,6 +2495,8 @@ private fun LyricsContent(
                                 )
                                 Spacer(Modifier.size(10.dp))
                             }
+                            Column(Modifier.weight(1f)) {
+                            if (showOriginal) {
                             if (isActive && wordByWord && line.timeMs != null) {
                                 // Word-by-word: sung words in live red, the
                                 // rest of the line in primary text.
@@ -2168,6 +2556,44 @@ private fun LyricsContent(
                                     },
                                 )
                             }
+                            }
+                            if (showTranslation && translation != null) {
+                                // Translation: own direction under the
+                                // original, smaller and dimmer; the
+                                // active pair highlights together.
+                                CompositionLocalProvider(
+                                    LocalLayoutDirection provides if (
+                                        isRtlText(translation)
+                                    ) {
+                                        LayoutDirection.Rtl
+                                    } else {
+                                        LayoutDirection.Ltr
+                                    },
+                                ) {
+                                    Text(
+                                        text = translation,
+                                        fontSize = if (isActive) 16.sp else 14.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = if (isActive) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                        color = if (isActive) {
+                                            NavoraIdentity.LiveRed
+                                                .copy(alpha = 0.85f)
+                                        } else {
+                                            MaterialTheme.colorScheme
+                                                .onSurfaceVariant
+                                                .copy(alpha = 0.75f)
+                                        },
+                                        textAlign = TextAlign.Start,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            }
+                        }
                         }
                     }
                 }
@@ -2206,6 +2632,194 @@ private fun LyricsContent(
             }
         }
     }
+}
+
+/**
+ * Paste-translation editor: copy the original out, paste the
+ * translation back, see the pairing (counts + shift stepper +
+ * preview pairs) before saving. A count mismatch is shown, never
+ * silently misaligned. Empty save / delete ask first.
+ */
+@Composable
+private fun LyricsTranslationEditor(
+    original: List<io.github.asterlywin.navora.core.lyrics.LyricLine>,
+    initialText: String,
+    initialShift: Int,
+    hasExisting: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, Int) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var text by remember { mutableStateOf(initialText) }
+    var shift by remember { mutableStateOf(initialShift) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val copiedMessage = stringResource(R.string.lyrics_translation_copied)
+    var copied by remember { mutableStateOf(false) }
+    val aligned = remember(original, text, shift) {
+        LyricsTranslationAligner.align(original, text, shift)
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = {
+                Text(stringResource(R.string.lyrics_translation_delete))
+            },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.lyrics_translation_delete_confirm,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onDelete) {
+                    Text(stringResource(R.string.lyrics_translation_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.lyrics_save_cancel))
+                }
+            },
+        )
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.lyrics_translation_title)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(
+                    androidx.compose.foundation.rememberScrollState(),
+                ),
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = {
+                        Text(stringResource(R.string.lyrics_translation_hint))
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 260.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = {
+                        clipboard.setText(
+                            AnnotatedString(
+                                LyricsTranslationAligner
+                                    .originalTextForCopy(original),
+                            ),
+                        )
+                        copied = true
+                    }) {
+                        Text(
+                            stringResource(
+                                R.string.lyrics_translation_copy_original,
+                            ),
+                        )
+                    }
+                    if (copied) {
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            text = copiedMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.lyrics_translation_counts,
+                        aligned.originalCount,
+                        aligned.translationCount,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (aligned.countsMatch) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        NavoraIdentity.LiveRed
+                    },
+                )
+                if (!aligned.countsMatch && !aligned.timed) {
+                    Text(
+                        text = stringResource(
+                            R.string.lyrics_translation_mismatch,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NavoraIdentity.LiveRed,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(
+                                R.string.lyrics_translation_shift,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        OutlinedButton(onClick = { shift-- }) { Text("−") }
+                        Text(
+                            text = shift.toString(),
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            fontWeight = FontWeight.Bold,
+                        )
+                        OutlinedButton(onClick = { shift++ }) { Text("+") }
+                    }
+                }
+                // Preview pairs: first lines exactly as they will show.
+                Spacer(Modifier.size(8.dp))
+                original.indices
+                    .filter {
+                        LyricsTranslationAligner.isAlignable(
+                            original[it].text,
+                        )
+                    }
+                    .take(6)
+                    .forEach { index ->
+                        Text(
+                            text = original[index].text,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = aligned.byOriginalIndex[index] ?: "—",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (text.isBlank() && hasExisting) {
+                        confirmDelete = true
+                    } else {
+                        onSave(text, shift)
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.lyrics_translation_save))
+            }
+        },
+        dismissButton = {
+            Row {
+                if (hasExisting) {
+                    TextButton(onClick = { confirmDelete = true }) {
+                        Text(
+                            stringResource(R.string.lyrics_translation_delete),
+                            color = NavoraIdentity.LiveRed,
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.lyrics_save_cancel))
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -2601,6 +3215,273 @@ internal fun TransportToggle(
                             if (active) "toggle-dot-on" else "toggle-dot-off"
                     },
             )
+        }
+    }
+}
+
+/**
+ * Waveform zoom pill (Aster: the bare - 1x + read as playback speed).
+ * Magnifier buttons in a bordered pill, >=40dp targets, red while
+ * zoomed, disabled at the limits, tap the level to reset to 1x.
+ */
+@Composable
+private fun WaveformZoomPill(zoom: Float, onZoomChange: (Float) -> Unit) {
+    val zoomed = zoom > WaveformZoom.MIN_ZOOM
+    val accent = if (zoomed) {
+        NavoraIdentity.LiveRed
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(
+                1.dp,
+                if (zoomed) {
+                    NavoraIdentity.LiveRed
+                } else {
+                    MaterialTheme.colorScheme.outline
+                },
+                RoundedCornerShape(50),
+            )
+            .semantics {
+                contentDescription = "waveform-zoom-pill"
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = { onZoomChange(WaveformZoom.zoomOut(zoom)) },
+            enabled = zoom > WaveformZoom.MIN_ZOOM,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                Icons.Filled.ZoomOut,
+                contentDescription = stringResource(
+                    R.string.nowplaying_waveform_zoom_out,
+                ),
+                tint = accent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Text(
+            text = if (zoom <= WaveformZoom.MIN_ZOOM) {
+                "1×"
+            } else if (zoom % 1f == 0f) {
+                "%.0f×".format(zoom)
+            } else {
+                "%.1f×".format(zoom)
+            },
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (zoomed) FontWeight.Bold else FontWeight.Normal,
+            color = accent,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .width(44.dp)
+                .clickable(
+                    onClickLabel = stringResource(
+                        R.string.nowplaying_waveform_zoom_reset,
+                    ),
+                ) { onZoomChange(WaveformZoom.MIN_ZOOM) }
+                .padding(vertical = 10.dp)
+                .semantics {
+                    contentDescription = "waveform-zoom-level"
+                },
+        )
+        IconButton(
+            onClick = { onZoomChange(WaveformZoom.zoomIn(zoom)) },
+            enabled = zoom < WaveformZoom.MAX_ZOOM,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                Icons.Filled.ZoomIn,
+                contentDescription = stringResource(
+                    R.string.nowplaying_waveform_zoom_in,
+                ),
+                tint = accent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Player-grade playback-speed ruler — deliberately unlike the settings
+ * sliders (dotted track + diamond): a tick ruler with preset detents
+ * (0.5/0.75/1.0/1.25/1.5/2.0), red fill from the 1.00 detent to the
+ * thumb, big current value, snap-to-preset with free drag between,
+ * double-tap (or tap the value) resets to 1.00x.
+ */
+@Composable
+private fun SpeedRulerControl(
+    speed: Float,
+    onSpeedChange: (Float) -> Unit,
+    onClose: () -> Unit = {},
+) {
+    val speedLabel = stringResource(R.string.nowplaying_speed)
+    val resetLabel = stringResource(R.string.nowplaying_speed_reset)
+    val current = SpeedRuler.sanitize(speed)
+    val active = current != 1f
+    val trackColor = MaterialTheme.colorScheme.outline
+    val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Label tap closes the ruler (the second row that opened
+            // it is hidden while it is open).
+            Text(
+                text = speedLabel,
+                fontSize = 12.7.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable { onClose() }
+                    .padding(vertical = 4.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = localizedDigits("×%.2f".format(current)),
+                fontSize = 20.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = if (active) {
+                    NavoraIdentity.LiveRed
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier
+                    .clickable(onClickLabel = resetLabel) { onSpeedChange(1f) }
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .semantics { contentDescription = "speed-value" },
+            )
+        }
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .semantics {
+                    contentDescription = speedLabel
+                    progressBarRangeInfo =
+                        androidx.compose.ui.semantics.ProgressBarRangeInfo(
+                            current = current,
+                            range = SpeedRuler.MIN_SPEED..SpeedRuler.MAX_SPEED,
+                        )
+                    setProgress { target ->
+                        onSpeedChange(SpeedRuler.sanitize(target))
+                        true
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { offset ->
+                            onSpeedChange(
+                                SpeedRuler.speedAt(offset.x / size.width),
+                            )
+                        },
+                        onDoubleTap = { onSpeedChange(1f) },
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        onSpeedChange(
+                            SpeedRuler.speedAt(change.position.x / size.width),
+                        )
+                    }
+                },
+        ) {
+            val widthPx = constraints.maxWidth.toFloat()
+            Canvas(Modifier.fillMaxSize()) {
+                val midY = size.height * 0.45f
+                val oneX = SpeedRuler.fraction(1f) * size.width
+                val thumbX = SpeedRuler.fraction(current) * size.width
+                // Base track.
+                drawLine(
+                    color = trackColor,
+                    start = Offset(0f, midY),
+                    end = Offset(size.width, midY),
+                    strokeWidth = 2f,
+                )
+                // Red fill from the 1.00 detent to the thumb.
+                if (active) {
+                    drawLine(
+                        color = NavoraIdentity.LiveRed,
+                        start = Offset(minOf(oneX, thumbX), midY),
+                        end = Offset(maxOf(oneX, thumbX), midY),
+                        strokeWidth = 3f,
+                    )
+                }
+                // Minor ticks every 0.05, preset ticks taller.
+                var step = 0
+                while (step <= 30) {
+                    val value = SpeedRuler.MIN_SPEED + step * 0.05f
+                    val x = SpeedRuler.fraction(value) * size.width
+                    val preset = SpeedRuler.isPreset(value)
+                    val tickH = if (preset) size.height * 0.42f else size.height * 0.22f
+                    drawLine(
+                        color = if (preset && value == 1f) {
+                            NavoraIdentity.LiveRed
+                        } else {
+                            tickColor.copy(alpha = if (preset) 0.9f else 0.45f)
+                        },
+                        start = Offset(x, midY - tickH / 2),
+                        end = Offset(x, midY + tickH / 2),
+                        strokeWidth = if (preset) 2.5f else 1.5f,
+                    )
+                    step++
+                }
+                // Thumb: sharp diamond, red while off 1.00.
+                val r = 8f
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(thumbX, midY - r)
+                    lineTo(thumbX + r * 0.72f, midY)
+                    lineTo(thumbX, midY + r)
+                    lineTo(thumbX - r * 0.72f, midY)
+                    close()
+                }
+                drawPath(
+                    path,
+                    color = if (active) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        tickColor
+                    },
+                )
+            }
+            // Preset labels at their true ruler positions.
+            SpeedRuler.PRESETS.forEach { preset ->
+                val fraction = SpeedRuler.fraction(preset)
+                Text(
+                    text = localizedDigits(
+                        if (preset % 1f == 0f) {
+                            "%.0f".format(preset)
+                        } else {
+                            "%.2f".format(preset).trimEnd('0')
+                        },
+                    ),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (preset == current) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(
+                            start = with(
+                                androidx.compose.ui.platform.LocalDensity.current,
+                            ) {
+                                ((fraction * widthPx) - 14f).coerceAtLeast(0f)
+                                    .toDp()
+                            },
+                        )
+                        .clickable { onSpeedChange(preset) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
         }
     }
 }

@@ -126,6 +126,7 @@ import io.github.asterlywin.navora.core.media.AudioTags
 import io.github.asterlywin.navora.core.media.TagChanges
 import io.github.asterlywin.navora.core.media.TagEditOutcome
 import io.github.asterlywin.navora.core.media.TagEditor
+import io.github.asterlywin.navora.core.media.YoutubeThumbnail
 import io.github.asterlywin.navora.core.model.FileBrowserSort
 import io.github.asterlywin.navora.core.model.NaturalText
 import io.github.asterlywin.navora.core.model.ProxyConfig
@@ -1783,6 +1784,14 @@ fun FileInfoDialog(
                             },
                             onMessage = { message = it },
                             onSetGroupArtwork = onSetGroupArtwork,
+                            youtubeVideoId = YoutubeThumbnail.videoIdIn(
+                                tags?.comment,
+                            ),
+                            onFetchedCover = { bytes ->
+                                newArtwork = bytes
+                                newArtworkMime = "image/jpeg"
+                                removeArtwork = false
+                            },
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
@@ -1944,6 +1953,11 @@ private fun CoverEditor(
     onRemove: () -> Unit,
     onMessage: (String) -> Unit,
     onSetGroupArtwork: ((Boolean, String?) -> Unit)?,
+    /** Set when the comment tag carries a YouTube watch URL (rips
+     *  whose only cover was Telegram's thumbnail): explicit-tap fetch,
+     *  like online lyrics — never a silent network call. */
+    youtubeVideoId: String? = null,
+    onFetchedCover: (ByteArray) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2024,6 +2038,37 @@ private fun CoverEditor(
                 if (artwork != null) {
                     TextButton(onClick = onRemove) {
                         Text(stringResource(R.string.tag_remove_cover))
+                    }
+                }
+                if (youtubeVideoId != null) {
+                    val doneMessage = stringResource(
+                        R.string.tag_fetch_youtube_cover_done,
+                    )
+                    val failedMessage = stringResource(
+                        R.string.tag_fetch_youtube_cover_failed,
+                    )
+                    var fetching by remember { mutableStateOf(false) }
+                    TextButton(
+                        enabled = !fetching,
+                        onClick = {
+                            fetching = true
+                            scope.launch {
+                                val bytes = withContext(Dispatchers.IO) {
+                                    YoutubeThumbnail.fetchSquareJpeg(
+                                        youtubeVideoId,
+                                    )
+                                }
+                                fetching = false
+                                if (bytes != null) {
+                                    onFetchedCover(bytes)
+                                    onMessage(doneMessage)
+                                } else {
+                                    onMessage(failedMessage)
+                                }
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.tag_fetch_youtube_cover))
                     }
                 }
             }
