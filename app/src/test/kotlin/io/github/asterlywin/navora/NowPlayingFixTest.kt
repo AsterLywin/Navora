@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -23,6 +26,8 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.lyrics.LyricLine
@@ -395,6 +400,102 @@ class NowPlayingFixTest {
         compose.waitForIdle()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val out = previewFile("navora-player-preview.png")
+        out.parentFile?.mkdirs()
+        FileOutputStream(out).use {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+        assertTrue(out.length() > 0)
+    }
+
+    @Test
+    fun `ab long press shows guide within screen bounds`() {
+        val controller = FixFakeController()
+        compose.setContent { FixNowPlaying(controller, syncedLyrics) }
+        compose.waitForIdle()
+        compose.onNodeWithText("A-B").performTouchInput { longClick() }
+        compose.waitForIdle()
+        val guide = compose.onNodeWithText(
+            "A-B repeat is off. Tap to set the loop start (A) at the current position.",
+        )
+        guide.assertExists()
+        guide.assertIsDisplayed()
+        val bounds = guide.getBoundsInRoot()
+        val root = compose.onAllNodes(androidx.compose.ui.test.isRoot())[0].getBoundsInRoot()
+        assertTrue("guide $bounds must be inside root $root",
+            bounds.top >= root.top && bounds.bottom <= root.bottom &&
+                bounds.left >= root.left && bounds.right <= root.right)
+        assertTrue("long press must not cycle A-B", controller.recorded.none { it == "ab" })
+    }
+
+    @Test
+    fun `lyrics double tap and hold opens full lyrics section`() {
+        val controller = FixFakeController()
+        compose.setContent { FixNowPlaying(controller, syncedLyrics) }
+        compose.waitForIdle()
+        compose.onNodeWithText("LYRICS").performTouchInput {
+            down(center); advanceEventTime(80); up()
+            advanceEventTime(120)
+            down(center); advanceEventTime(700); up()
+        }
+        compose.waitForIdle()
+        // Full section: INFO pill + non-active lines listed.
+        compose.onNodeWithText("INFO").assertExists()
+        compose.onNodeWithText("First line").assertExists()
+        compose.onNodeWithText("Fifth line").assertExists()
+    }
+
+    @Test
+    fun `lyrics single tap toggles inline only`() {
+        val controller = FixFakeController()
+        compose.setContent { FixNowPlaying(controller, syncedLyrics) }
+        compose.waitForIdle()
+        compose.onNodeWithText("LYRICS").performTouchInput {
+            down(center); advanceEventTime(80); up()
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        compose.onNodeWithText("INFO").assertExists()
+        // Inline shows active + next, not the whole list.
+        compose.onNodeWithText("First line").assertDoesNotExist()
+    }
+
+    @Test
+    fun `render waveform mid detection preview`() {
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .padding(horizontal = 21.3.dp, vertical = 40.dp),
+                    ) {
+                        io.github.asterlywin.navora.core.ui.WaveformSeekBar(
+                            fraction = 0.3f,
+                            seed = 1L,
+                            contentDescription = "Seek",
+                            onSeekFraction = {},
+                            peaksState =
+                                io.github.asterlywin.navora.core.ui
+                                    .WaveformPeaksState.Partial(
+                                        FloatArray(160) { i ->
+                                            0.25f + 0.65f *
+                                                kotlin.math.abs(
+                                                    kotlin.math.sin(i * 0.55f),
+                                                )
+                                        },
+                                        filledBuckets = 96,
+                                    ),
+                            modifier = Modifier.fillMaxWidth().height(53.3.dp),
+                        )
+                    }
+                }
+            }
+        }
+        // Let the sweep chase the real 60% progress, then capture
+        // mid-rise behind the edge.
+        compose.mainClock.advanceTimeBy(180)
+        compose.waitForIdle()
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val out = previewFile("waveform-detection-mid.png")
         out.parentFile?.mkdirs()
         FileOutputStream(out).use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
