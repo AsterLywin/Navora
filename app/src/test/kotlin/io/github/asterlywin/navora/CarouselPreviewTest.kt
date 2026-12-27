@@ -25,7 +25,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import android.content.Context
@@ -45,6 +44,17 @@ import androidx.compose.ui.unit.LayoutDirection
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.ui.TrackRow
+import io.github.asterlywin.navora.core.ui.CloseDragCallbacks
+import io.github.asterlywin.navora.core.ui.playerSheet
+import io.github.asterlywin.navora.core.ui.playerSheetMini
+import io.github.asterlywin.navora.core.ui.rememberPlayerSheetState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.launch
 import io.github.asterlywin.navora.feature.nowplaying.NowPlayingScreen
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.PlaybackState
@@ -107,8 +117,14 @@ private class CarouselFakeController : PlaybackController {
     override fun seekTo(positionMs: Long) = update { it.copy(positionMs = positionMs) }
     override fun seekToIndex(index: Int) = update { it.copy(currentIndex = index) }
     override fun setShuffle(enabled: Boolean) = update { it.copy(shuffle = enabled) }
+    // Mirror service semantics: smart-on enables shuffle itself.
     override fun setSmartShuffle(enabled: Boolean) =
-        update { it.copy(smartShuffle = enabled) }
+        update {
+            it.copy(
+                smartShuffle = enabled,
+                shuffle = if (enabled) true else it.shuffle,
+            )
+        }
     override fun setRepeat(mode: RepeatMode) = update { it.copy(repeat = mode) }
     override fun setSleepTimer(minutes: Int) {}
     override fun cycleAbRepeat() {}
@@ -260,6 +276,8 @@ class CarouselPreviewTest {
             .performClick()
         compose.waitForIdle()
         assertTrue(controller.state.value.smartShuffle)
+        // Chip tap enabled shuffle too (honest red state).
+        assertTrue(controller.state.value.shuffle)
         compose.onNodeWithContentDescription("Smart shuffle: on")
             .assertExists()
     }
@@ -483,5 +501,121 @@ class CarouselPreviewTest {
             "Instrumental part or no synced lyrics",
         ).assertExists()
         capture("lyrics-inline-instrumental-note.png")
+    }
+
+    @Test
+    fun `sheet drag close spring back and mid drag preview`() {
+        val controller = CarouselFakeController()
+        var closed = false
+        var sheetOffset = -1f
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                val sheet = rememberPlayerSheetState()
+                val scope = rememberCoroutineScope()
+                val density = LocalDensity.current.density
+                var open by remember { mutableStateOf(true) }
+                val closeDrag = remember {
+                    CloseDragCallbacks(
+                        onStart = {},
+                        onDrag = { dy ->
+                            scope.launch { sheet.dragTo(dy) }
+                        },
+                        onRelease = { _, velocityY ->
+                            scope.launch {
+                                val didClose = sheet.settle(
+                                    velocityY, density,
+                                    reducedMotion = false,
+                                )
+                                sheetOffset = sheet.offsetPx.value
+                                if (didClose) {
+                                    open = false
+                                    closed = true
+                                }
+                            }
+                        },
+                    )
+                }
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    Box(Modifier.fillMaxSize()) {
+                        // Library behind the sheet.
+                        Column(Modifier.fillMaxSize()) {
+                            carouselTracks.forEachIndexed { index, track ->
+                                TrackRow(
+                                    track = track,
+                                    isCurrent = index == 1,
+                                    onClick = {},
+                                    onOverflow = {},
+                                )
+                            }
+                        }
+                        // Mini-player entering as the sheet leaves.
+                        Box(
+                            Modifier.align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(72.dp)
+                                .playerSheetMini(sheet)
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .surfaceVariant,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.material3.Text(
+                                "Beta Song — Artist Two",
+                            )
+                        }
+                        if (open) {
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .playerSheet(sheet),
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme
+                                        .background,
+                                ) {
+                                    NowPlayingScreen(
+                                        controller = controller,
+                                        onToggleFavorite = {},
+                                        onOpenEqualizer = {},
+                                        gesturesEnabled = true,
+                                        closeDrag = closeDrag,
+                                        sheetState = sheet,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        val cover = compose.onNodeWithContentDescription("Second Album")
+        // Small drag, release: springs back, player stays open.
+        cover.performTouchInput {
+            down(center)
+            // Stepwise: a real finger emits many events; one jump
+            // would be eaten as touch slop by the axis claim.
+            repeat(6) { moveBy(Offset(0f, center.y * 0.06f)) }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        cover.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(900)
+        assertTrue("small drag must not close", !closed)
+        assertTrue(
+            "sheet springs back to rest, offset=$sheetOffset",
+            sheetOffset in 0f..2f,
+        )
+        // Big drag past threshold: mid-drag preview, then close.
+        cover.performTouchInput {
+            down(center)
+            repeat(26) { moveBy(Offset(0f, center.y * 0.1f)) }
+        }
+        compose.mainClock.advanceTimeBy(150)
+        capture("player-sheet-drag-mid.png")
+        cover.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1200)
+        assertTrue("past-threshold drag closes", closed)
+        capture("player-sheet-closed-mini.png")
     }
 }

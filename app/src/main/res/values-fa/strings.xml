@@ -191,4 +191,10 @@
   <string name="widget_preview_title">Title</string>
   <string name="widget_preview_artist_album">Artist - Album</string>
   <string name="widget_preview_queue">۱/۱۲</string>
+  <string name="language_prompt_title">شاید زبانت موجود باشد</string>
+  <string name="language_prompt_body">ناورا فارسی و انگلیسی را داخل خود دارد. شاید بستهٔ زبان %1$s برای دانلود موجود باشد — یا با انگلیسی ادامه بده.</string>
+  <string name="language_prompt_download">دانلود %1$s</string>
+  <string name="language_prompt_english">ادامه با انگلیسی</string>
+  <string name="language_prompt_not_available">%1$s هنوز موجود نیست. از تنظیمات، زبان می‌توانی درخواستش کنی یا در ترجمهٔ ناورا کمک کنی.</string>
+  <string name="language_prompt_failed">دانلود کامل نشد. با انگلیسی ادامه می‌دهیم؛ از تنظیمات، زبان می‌توانی دوباره تلاش کنی.</string>
 </resources>

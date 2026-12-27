@@ -191,4 +191,10 @@
   <string name="widget_preview_title">Title</string>
   <string name="widget_preview_artist_album">Artist - Album</string>
   <string name="widget_preview_queue">1/12</string>
+  <string name="language_prompt_title">Your language may be available</string>
+  <string name="language_prompt_body">Navora speaks Persian and English built in. A %1$s language pack may be available to download — or continue in English.</string>
+  <string name="language_prompt_download">Download %1$s</string>
+  <string name="language_prompt_english">Continue in English</string>
+  <string name="language_prompt_not_available">%1$s is not available yet. You can request it or help translate Navora from Settings, Language.</string>
+  <string name="language_prompt_failed">The download did not finish. Continuing in English; you can retry from Settings, Language.</string>
 </resources>

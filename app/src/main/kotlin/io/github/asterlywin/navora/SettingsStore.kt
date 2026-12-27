@@ -39,6 +39,7 @@ internal fun isCriticalSettingKey(key: String): Boolean = key in CRITICAL_SETTIN
 
 private val CRITICAL_SETTING_KEYS = setOf(
     NavoraSettings.KEY_LANGUAGE,
+    NavoraSettings.KEY_LANGUAGE_PACK,
     NavoraSettings.KEY_RESUME,
     NavoraSettings.KEY_START_ACTION,
     NavoraSettings.KEY_AUTO_CLOSE_IDLE_MINUTES,
@@ -164,11 +165,18 @@ class SettingsStore(private val context: Context) {
         // it was computed against defaults.
         PersistedSettings.publish(settings, markLoaded = _loaded.value)
         // Bootstrap language mirror: only when it actually changed.
-        if (settings.language.name != lastLanguageName) {
-            lastLanguageName = settings.language.name
+        // A downloaded pack rides the same key as "pack:<code>" so
+        // attachBaseContext can apply it before DataStore loads.
+        val bootstrapLanguage = if (settings.languagePackCode.isNotBlank()) {
+            "pack:" + settings.languagePackCode
+        } else {
+            settings.language.name
+        }
+        if (bootstrapLanguage != lastLanguageName) {
+            lastLanguageName = bootstrapLanguage
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_LANGUAGE, settings.language.name)
+                .putString(KEY_LANGUAGE, bootstrapLanguage)
                 .apply()
         }
         if (persist) schedulePersist(settings)

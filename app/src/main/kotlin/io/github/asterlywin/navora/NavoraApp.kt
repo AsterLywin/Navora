@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
@@ -67,9 +68,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -113,6 +116,11 @@ import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.core.ui.SelectionActionBar
 import io.github.asterlywin.navora.core.ui.SelectionHeader
 import io.github.asterlywin.navora.core.ui.SelectionToolbarState
+import io.github.asterlywin.navora.core.ui.CloseDragCallbacks
+import io.github.asterlywin.navora.core.ui.playerSheet
+import io.github.asterlywin.navora.core.ui.playerSheetMini
+import io.github.asterlywin.navora.core.ui.rememberPlayerSheetState
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.feature.dsp.DspScreen
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryTab
@@ -126,6 +134,13 @@ import io.github.asterlywin.navora.feature.files.FileInfoDialog
 import io.github.asterlywin.navora.feature.files.FilesScreen
 import io.github.asterlywin.navora.feature.settings.SettingsScreen
 import io.github.asterlywin.navora.feature.settings.ProxyTestUiState
+import io.github.asterlywin.navora.core.media.LanguagePackDownloader
+import io.github.asterlywin.navora.core.media.LanguagePackError
+import io.github.asterlywin.navora.core.media.LanguagePackResult
+import io.github.asterlywin.navora.core.media.LanguagePromptDecision
+import io.github.asterlywin.navora.core.media.languagePromptDecision
+import io.github.asterlywin.navora.core.settingsschema.AppLanguage
+import io.github.asterlywin.navora.feature.settings.LanguagePackUiState
 import io.github.asterlywin.navora.feature.settings.UpdateUiState
 import io.github.asterlywin.navora.core.settingsschema.FileTheme
 import io.github.asterlywin.navora.core.settingsschema.ThemeFileCodec
@@ -190,6 +205,57 @@ internal fun NavoraApp(
     // the selection toolbar (the reference player), mini-player untouched between.
     val selectionToolbar = remember { SelectionToolbarState() }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    // Swipe-down-to-close sheet: offset lives in an Animatable read
+    // only in graphicsLayer lambdas, so dragging recomposes nothing.
+    // sheetActive (dragging/settling) is the only composition state
+    // it flips, at gesture start/end.
+    val playerSheet = rememberPlayerSheetState()
+    var sheetActive by remember { mutableStateOf(false) }
+    val sheetReducedMotion = rememberReducedMotion()
+    val sheetDensity = LocalDensity.current.density
+    var sheetDragBasePx by remember { mutableStateOf(0f) }
+    fun closePlayerAnimated() {
+        if (!nowPlayingOpen || sheetActive) return
+        sheetActive = true
+        scope.launch {
+            playerSheet.animateClose(sheetReducedMotion)
+            nowPlayingOpen = false
+            sheetActive = false
+        }
+    }
+    val sheetCloseDrag = remember(playerSheet, sheetReducedMotion) {
+        CloseDragCallbacks(
+            onStart = {
+                sheetActive = true
+                sheetDragBasePx = playerSheet.offsetPx.value
+            },
+            onDrag = { dyPx ->
+                scope.launch {
+                    playerSheet.dragTo(sheetDragBasePx + dyPx)
+                }
+            },
+            onRelease = { _, velocityY ->
+                scope.launch {
+                    val closed = playerSheet.settle(
+                        velocityYPxPerSec = velocityY,
+                        density = sheetDensity,
+                        reducedMotion = sheetReducedMotion,
+                    )
+                    if (closed) nowPlayingOpen = false
+                    sheetActive = false
+                }
+            },
+        )
+    }
+    // Reset the sheet once it leaves composition (after a close
+    // settle), so the next open starts at rest with no flash.
+    DisposableEffect(nowPlayingOpen) {
+        onDispose {
+            if (!nowPlayingOpen) {
+                scope.launch { playerSheet.reset() }
+            }
+        }
+    }
     // W7 dedicated managers opened from Playlists (audit G12): a layer over
     // the content like now-playing, not a peer destination. "QUEUE" /
     // "BOOKMARKS", null = closed; survives rotation like nowPlayingOpen.
@@ -219,6 +285,36 @@ internal fun NavoraApp(
         nowPlayingOpen = false
         managerOverlay = which
     }
+    // Drawer deep links: Files tab (Radio) + Settings page/leaf
+    // (Themes, About). Nonces re-apply on every drawer tap.
+    var filesTabRequest by rememberSaveable {
+        mutableStateOf(0 to 0)
+    }
+    var settingsDeepLink by rememberSaveable {
+        mutableStateOf(Triple<String?, String?, Int>(null, null, 0))
+    }
+    fun applyDrawerTarget(entry: DrawerEntry) {
+        val target = DrawerTargets.target(entry)
+        closeDrawer()
+        target.manager?.let {
+            openManager(it)
+            return
+        }
+        target.filesTab?.let { tab ->
+            filesTabRequest = tab to (filesTabRequest.second + 1)
+        }
+        if (target.settingsPage != null) {
+            settingsDeepLink = Triple(
+                target.settingsPage,
+                target.settingsLeaf,
+                settingsDeepLink.third + 1,
+            )
+        }
+        when {
+            target.libraryTab != null -> goLibraryTab(target.libraryTab)
+            target.destination != null -> navigate(target.destination)
+        }
+    }
     // System back: close the drawer first, then the manager layer, then
     // the now-playing layer, then pop the content stack; only at the
     // root does back leave the app (audit G1).
@@ -231,7 +327,7 @@ internal fun NavoraApp(
         } else if (managerOverlay != null) {
             managerOverlay = null
         } else if (nowPlayingOpen) {
-            nowPlayingOpen = false
+            closePlayerAnimated()
         } else if (backStack.back()) {
             destination = backStack.current
             canGoBack = backStack.canGoBack
@@ -357,7 +453,7 @@ internal fun NavoraApp(
             }
             GestureAction.GO_TO_LIBRARY -> navigate(Destination.LIBRARY)
             GestureAction.GO_TO_PLAYLISTS -> navigate(Destination.PLAYLISTS)
-            GestureAction.CLOSE_PLAYER -> nowPlayingOpen = false
+            GestureAction.CLOSE_PLAYER -> closePlayerAnimated()
             GestureAction.STOP -> controller.stop()
             GestureAction.VOLUME -> volumeSteps(1)
             GestureAction.TEMPO -> tempoSteps(1)
@@ -379,6 +475,35 @@ internal fun NavoraApp(
         installedThemes = withContext(Dispatchers.IO) { container.themeStore.list() }
     }
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var languagePackState by remember {
+        mutableStateOf<LanguagePackUiState>(LanguagePackUiState.Idle)
+    }
+    // First-run system-language prompt: shown once per language
+    // code when the device language is neither built-in nor an
+    // installed pack. The dialog itself does no network; only
+    // tapping Download fetches the index, then the pack if present.
+    var languagePromptCode by remember { mutableStateOf<String?>(null) }
+    var languagePromptBusy by remember { mutableStateOf(false) }
+    var languagePromptMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        container.settingsStore.loaded.first { it }
+        val current = container.settingsStore.settings.value
+        val systemCode = android.content.res.Resources.getSystem()
+            .configuration.locales[0]?.language.orEmpty()
+        val installed = withContext(Dispatchers.IO) {
+            LanguagePackFiles.store(context).installedCodes().toSet()
+        }
+        val decision = languagePromptDecision(
+            systemLanguageCode = systemCode,
+            userChoseBuiltIn = current.language != AppLanguage.SYSTEM,
+            activePackCode = current.languagePackCode,
+            installedCodes = installed,
+            dismissedCodes = current.dismissedLanguagePrompts,
+        )
+        if (decision == LanguagePromptDecision.PROMPT) {
+            languagePromptCode = systemCode.lowercase()
+        }
+    }
     var proxyConfig by remember { mutableStateOf(container.proxyStore.current()) }
     var proxyHasPassword by remember { mutableStateOf(container.proxyStore.hasPassword()) }
     var proxyTestState by remember {
@@ -1065,6 +1190,38 @@ internal fun NavoraApp(
         }
     }
 
+    // Downloadable language packs: network only on explicit taps
+    // in Settings > Language; failures leave the language untouched.
+    fun languagePackInstalledVersions(): Map<String, Int> {
+        val store = LanguagePackFiles.store(context)
+        return store.installedCodes().mapNotNull { code ->
+            store.load(code)?.let { code to it.meta.version }
+        }.toMap()
+    }
+
+    fun fetchLanguageIndex() {
+        if (languagePackState is LanguagePackUiState.FetchingIndex) return
+        languagePackState = LanguagePackUiState.FetchingIndex
+        scope.launch {
+            val downloader = LanguagePackDownloader(
+                LanguagePackFiles.store(context),
+            )
+            languagePackState = when (
+                val result = downloader.fetchIndex()
+            ) {
+                is LanguagePackResult.Ok -> LanguagePackUiState.Available(
+                    entries = result.value,
+                    installed = withContext(Dispatchers.IO) {
+                        languagePackInstalledVersions()
+                    },
+                )
+                is LanguagePackResult.Failed -> LanguagePackUiState.Error(
+                    offline = result.error is LanguagePackError.Offline,
+                )
+            }
+        }
+    }
+
     // Opt-in update check at start (phase 7); silent unless one is available.
     LaunchedEffect(settings.updateCheckOnStart) {
         if (settings.updateCheckOnStart) checkForUpdate(announce = true)
@@ -1337,64 +1494,45 @@ internal fun NavoraApp(
                     repository = container.repository,
                     destination = destination,
                     libraryTab = libraryTab,
-                    onHome = {
-                        closeDrawer()
-                        goLibraryTab(LibraryTab.SONGS)
-                    },
+                    onHome = { applyDrawerTarget(DrawerEntry.HOME) },
                     onMyMusic = {
-                        closeDrawer()
-                        navigate(Destination.LIBRARY)
+                        applyDrawerTarget(DrawerEntry.MY_MUSIC)
                     },
-                    onSound = {
-                        closeDrawer()
-                        navigate(Destination.SOUND)
-                    },
+                    onSound = { applyDrawerTarget(DrawerEntry.SOUND) },
                     onBookmarks = {
-                        closeDrawer()
-                        openManager("BOOKMARKS")
+                        applyDrawerTarget(DrawerEntry.BOOKMARKS)
                     },
                     onFavorites = {
-                        closeDrawer()
-                        goLibraryTab(LibraryTab.FAVORITES)
+                        applyDrawerTarget(DrawerEntry.FAVORITES)
                     },
-                    onQueue = {
-                        closeDrawer()
-                        openManager("QUEUE")
-                    },
+                    onQueue = { applyDrawerTarget(DrawerEntry.QUEUE) },
                     onCreatePlaylist = {
                         closeDrawer()
                         createPlaylistFromShell()
                     },
                     onManagePlaylists = {
-                        closeDrawer()
-                        navigate(Destination.PLAYLISTS)
+                        applyDrawerTarget(DrawerEntry.MANAGE_PLAYLISTS)
                     },
                     // PlaylistsScreen has no initial-playlist parameter,
                     // so a drawer playlist lands on the playlists screen
                     // only; opening that exact playlist is not host-wired.
                     onPlaylist = {
-                        closeDrawer()
-                        navigate(Destination.PLAYLISTS)
+                        applyDrawerTarget(DrawerEntry.PLAYLIST)
                     },
-                    onFiles = {
-                        closeDrawer()
-                        navigate(Destination.FILES)
-                    },
-                    // Radio and network sources live inside FilesScreen
-                    // (its radio/network tabs), so both entries land there.
+                    onFiles = { applyDrawerTarget(DrawerEntry.FILES) },
+                    // Radio lives in FilesScreen's radio tab; the
+                    // target selects that tab (it used to land on
+                    // the files tab — Aster's report).
                     onRadioNetwork = {
-                        closeDrawer()
-                        navigate(Destination.FILES)
+                        applyDrawerTarget(DrawerEntry.RADIO_NETWORK)
                     },
-                    // Themes and About both live inside SettingsScreen.
-                    onThemes = {
-                        closeDrawer()
-                        navigate(Destination.SETTINGS)
-                    },
+                    // Themes deep-links into Settings > Interface,
+                    // highlighted at the ready-theme leaf.
+                    onThemes = { applyDrawerTarget(DrawerEntry.THEMES) },
                     onSettings = {
-                        closeDrawer()
-                        navigate(Destination.SETTINGS)
+                        applyDrawerTarget(DrawerEntry.SETTINGS)
                     },
+                    onAbout = { applyDrawerTarget(DrawerEntry.ABOUT) },
                     onExit = {
                         // Drawer state is not saveable, so nothing leaks
                         // into the next launch; close first anyway so
@@ -1408,12 +1546,21 @@ internal fun NavoraApp(
         },
     ) {
     CompositionLocalProvider(LocalLayoutDirection provides appLayoutDirection) {
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
+        modifier = if (nowPlayingOpen && !sheetActive) {
+            // Library/mini stay composed behind the sheet for the
+            // drag reveal, but must not be reachable by TalkBack
+            // while the player covers them at rest.
+            Modifier.clearAndSetSemantics {}
+        } else {
+            Modifier
+        },
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             // Now-playing and the managers carry their own headers; the
             // shell top bar only frames the content destinations.
-            if (!nowPlayingOpen && managerOverlay == null) {
+            if (managerOverlay == null) {
                 if (selectionToolbar.active &&
                     destination == Destination.LIBRARY
                 ) {
@@ -1439,7 +1586,7 @@ internal fun NavoraApp(
             // One fused identity surface: mini-player and the contextual
             // toolbar share the surfaceVariant background under a single
             // top hairline. No NavigationBar/NavigationRail anywhere.
-            val toolbarVisible = !nowPlayingOpen && managerOverlay == null &&
+            val toolbarVisible = managerOverlay == null &&
                 destination != Destination.SOUND &&
                 destination != Destination.SETTINGS
             Column(
@@ -1453,7 +1600,13 @@ internal fun NavoraApp(
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                 }
-                if (!nowPlayingOpen) {
+                Box(
+                    if (nowPlayingOpen) {
+                        Modifier.playerSheetMini(playerSheet)
+                    } else {
+                        Modifier
+                    },
+                ) {
                     // Playback state is collected inside the host, not at
                     // the NavoraApp root: the 500ms position ticker then
                     // recomposes only the mini-player, not the scaffold
@@ -1751,6 +1904,8 @@ internal fun NavoraApp(
                         }
                     },
                     onScanRoot = { root -> scanSafRoot(root) },
+                    requestedSourcesTab = filesTabRequest.first,
+                    sourcesTabRequestNonce = filesTabRequest.second,
                     networkStore = container.networkStore,
                     networkTimeoutMs = settings.networkTimeoutSeconds * 1000,
                     showHiddenFolders = settings.showHiddenFolders,
@@ -1780,7 +1935,8 @@ internal fun NavoraApp(
                     SettingsScreen(
                         settings = settings,
                         onSettingsChange = { new ->
-                            val languageChanged = new.language != settings.language
+                            val languageChanged = new.language != settings.language ||
+                                new.languagePackCode != settings.languagePackCode
                             container.settingsStore.update { new }
                             if (languageChanged) onLanguageChanged()
                         },
@@ -1960,6 +2116,70 @@ internal fun NavoraApp(
                             proxyTestState = ProxyTestUiState.Idle
                         },
                         proxyTestState = proxyTestState,
+                        deepLinkPageId = settingsDeepLink.first,
+                        deepLinkLeafId = settingsDeepLink.second,
+                        deepLinkNonce = settingsDeepLink.third,
+                        languagePackState = languagePackState,
+                        onFetchLanguageIndex = { fetchLanguageIndex() },
+                        onDownloadLanguagePack = { entry ->
+                            val current = languagePackState
+                            if (current is LanguagePackUiState.Available) {
+                                languagePackState = current.copy(
+                                    downloadingCode = entry.code,
+                                )
+                                scope.launch {
+                                    val downloader =
+                                        LanguagePackDownloader(
+                                            LanguagePackFiles
+                                                .store(context),
+                                        )
+                                    val result = downloader
+                                        .downloadAndInstall(entry)
+                                    languagePackState = when (result) {
+                                        is LanguagePackResult.Ok ->
+                                            current.copy(
+                                                installed = withContext(
+                                                    Dispatchers.IO,
+                                                ) {
+                                                    languagePackInstalledVersions()
+                                                },
+                                                downloadingCode = null,
+                                            )
+                                        is LanguagePackResult.Failed ->
+                                            LanguagePackUiState.Error(
+                                                offline = result.error is
+                                                    LanguagePackError.Offline,
+                                            )
+                                    }
+                                }
+                            }
+                        },
+                        onDeleteLanguagePack = { code ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    LanguagePackFiles.store(context)
+                                        .delete(code)
+                                }
+                                if (settings.languagePackCode == code) {
+                                    container.settingsStore.update {
+                                        it.copy(languagePackCode = "")
+                                    }
+                                    onLanguageChanged()
+                                }
+                                val current = languagePackState
+                                if (current is
+                                    LanguagePackUiState.Available
+                                ) {
+                                    languagePackState = current.copy(
+                                        installed = withContext(
+                                            Dispatchers.IO,
+                                        ) {
+                                            languagePackInstalledVersions()
+                                        },
+                                    )
+                                }
+                            }
+                        },
                         onTestProxy = { config, password ->
                             if (proxyTestState !is ProxyTestUiState.Testing) {
                                 proxyTestState = ProxyTestUiState.Testing
@@ -1984,72 +2204,6 @@ internal fun NavoraApp(
                     )
                 }
             }
-            }
-            if (nowPlayingOpen) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.fillMaxSize()) {
-                    NowPlayingScreen(
-                    controller = container.controller,
-                    onToggleFavorite = { track ->
-                        scope.launch {
-                            runCatching {
-                                container.repository.setFavorite(track.id, !track.isFavorite)
-                            }.onSuccess {
-                                // Flip the heart/menu/widget now, not on
-                                // the next queue reload.
-                                container.controller.onTrackFavoriteChanged(
-                                    track.id, !track.isFavorite,
-                                )
-                            }.onFailure { Log.e("NavoraApp", "Favorite toggle failed", it) }
-                        }
-                    },
-                    onOpenEqualizer = { navigate(Destination.SOUND) },
-                    repository = container.repository,
-                    onSmartShuffleChanged = { enabled ->
-                        container.settingsStore.update { it.copy(smartShuffle = enabled) }
-                    },
-                    lyricsLoader = { track ->
-                        container.lyricsLoader.load(track, settings.preferSidecarLyrics)
-                    },
-                    fullArtworkLoader = { track ->
-                        fullArtworkUri(context, container, track)
-                    },
-                    showLyrics = settings.showLyrics,
-                    onOpenFileInfo = { infoTrack = it },
-                    onlineLyricsFetcher = { track ->
-                        container.onlineLyrics.fetch(track)
-                    },
-                    onlineLyricsAccept = { track, candidate ->
-                        container.onlineLyrics.accept(track, candidate)
-                    },
-                    onlineLyricsAuto = settings.onlineLyricsAuto,
-                    tagEditor = container.tagEditor,
-                    lyricsSidecarWriter = container.lyricsSidecarWriter,
-                    trackActions = trackActions,
-                    wordByWordLyrics = settings.wordByWordLyrics,
-                    speed = settings.speed,
-                    onSpeedChange = { newSpeed ->
-                        container.settingsStore.update { it.copy(speed = newSpeed) }
-                    },
-                    gesturesEnabled = settings.gesturesEnabled,
-                    gestureActions = settings.gestureActions,
-                    onGestureAction = { gestureAction(it) },
-                    onVolumeSteps = { volumeSteps(it) },
-                    onTempoSteps = { tempoSteps(it) },
-                    gestureFeedback = gestureFeedback,
-                    onGestureFeedback = { gestureFeedback = it },
-                    seekStepSeconds = settings.seekStepSeconds,
-                    dspSettings = settings.dsp,
-                    onDspSettingsChange = { dsp ->
-                        container.settingsStore.update { it.withDsp(dsp) }
-                    },
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onGoToAlbum = { track -> goToCallbacks.onGoToAlbum(track) },
-                    onGoToPlaylist = { openManager("QUEUE") },
-                    onClosePlayer = { nowPlayingOpen = false },
-                    )
-                    }
-                }
             }
             // W7 managers as a layer over the content (opened from
             // Playlists); system back closes the layer first.
@@ -2146,8 +2300,215 @@ internal fun NavoraApp(
             }
         }
     }
+    // Player sheet over the whole shell: dragging it down reveals
+    // the library, top bar and mini-player already in place behind
+    // it (mock-approved close animation). Transform is graphicsLayer
+    // only; insets pad the content, background covers the full sheet.
+    if (nowPlayingOpen) {
+        Box(Modifier.fillMaxSize().playerSheet(playerSheet)) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    NowPlayingScreen(
+                    controller = container.controller,
+                    onToggleFavorite = { track ->
+                        scope.launch {
+                            runCatching {
+                                container.repository.setFavorite(track.id, !track.isFavorite)
+                            }.onSuccess {
+                                // Flip the heart/menu/widget now, not on
+                                // the next queue reload.
+                                container.controller.onTrackFavoriteChanged(
+                                    track.id, !track.isFavorite,
+                                )
+                            }.onFailure { Log.e("NavoraApp", "Favorite toggle failed", it) }
+                        }
+                    },
+                    onOpenEqualizer = { navigate(Destination.SOUND) },
+                    repository = container.repository,
+                    onSmartShuffleChanged = { enabled ->
+                        container.settingsStore.update { it.copy(smartShuffle = enabled) }
+                    },
+                    lyricsLoader = { track ->
+                        container.lyricsLoader.load(track, settings.preferSidecarLyrics)
+                    },
+                    fullArtworkLoader = { track ->
+                        fullArtworkUri(context, container, track)
+                    },
+                    showLyrics = settings.showLyrics,
+                    onOpenFileInfo = { infoTrack = it },
+                    onlineLyricsFetcher = { track ->
+                        container.onlineLyrics.fetch(track)
+                    },
+                    onlineLyricsAccept = { track, candidate ->
+                        container.onlineLyrics.accept(track, candidate)
+                    },
+                    onlineLyricsAuto = settings.onlineLyricsAuto,
+                    tagEditor = container.tagEditor,
+                    lyricsSidecarWriter = container.lyricsSidecarWriter,
+                    trackActions = trackActions,
+                    wordByWordLyrics = settings.wordByWordLyrics,
+                    speed = settings.speed,
+                    onSpeedChange = { newSpeed ->
+                        container.settingsStore.update { it.copy(speed = newSpeed) }
+                    },
+                    gesturesEnabled = settings.gesturesEnabled,
+                    gestureActions = settings.gestureActions,
+                    onGestureAction = { gestureAction(it) },
+                    onVolumeSteps = { volumeSteps(it) },
+                    onTempoSteps = { tempoSteps(it) },
+                    gestureFeedback = gestureFeedback,
+                    onGestureFeedback = { gestureFeedback = it },
+                    seekStepSeconds = settings.seekStepSeconds,
+                    dspSettings = settings.dsp,
+                    onDspSettingsChange = { dsp ->
+                        container.settingsStore.update { it.withDsp(dsp) }
+                    },
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onGoToAlbum = { track -> goToCallbacks.onGoToAlbum(track) },
+                    onGoToPlaylist = { openManager("QUEUE") },
+                    onClosePlayer = { closePlayerAnimated() },
+                    closeDrag = sheetCloseDrag,
+                    sheetState = playerSheet,
+                    )
+                    }
+                }
+        }
     }
     }
+    }
+    }
+    }
+
+    languagePromptCode?.let { code ->
+        val nativeName = remember(code) {
+            java.util.Locale(code).getDisplayLanguage(
+                java.util.Locale(code),
+            ).replaceFirstChar { it.titlecase(java.util.Locale(code)) }
+        }
+        fun dismissPrompt() {
+            container.settingsStore.update {
+                it.copy(
+                    dismissedLanguagePrompts =
+                        it.dismissedLanguagePrompts + code,
+                )
+            }
+            languagePromptCode = null
+            languagePromptMessage = null
+        }
+        AlertDialog(
+            onDismissRequest = { if (!languagePromptBusy) dismissPrompt() },
+            title = {
+                Text(stringResource(R.string.language_prompt_title))
+            },
+            text = {
+                Column {
+                    Text(
+                        languagePromptMessage ?: stringResource(
+                            R.string.language_prompt_body, nativeName,
+                        ),
+                    )
+                    if (languagePromptBusy) {
+                        Spacer(Modifier.size(12.dp))
+                        CircularProgressIndicator(Modifier.size(20.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                if (languagePromptMessage == null) {
+                    TextButton(
+                        enabled = !languagePromptBusy,
+                        onClick = {
+                            languagePromptBusy = true
+                            scope.launch {
+                                val downloader = LanguagePackDownloader(
+                                    LanguagePackFiles.store(context),
+                                )
+                                val index = downloader.fetchIndex()
+                                val entry = (index as?
+                                    LanguagePackResult.Ok)
+                                    ?.value?.firstOrNull { it.code == code }
+                                when {
+                                    entry != null -> {
+                                        val installed = downloader
+                                            .downloadAndInstall(entry)
+                                        languagePromptBusy = false
+                                        if (installed is
+                                            LanguagePackResult.Ok
+                                        ) {
+                                            container.settingsStore
+                                                .update {
+                                                    it.copy(
+                                                        languagePackCode =
+                                                            code,
+                                                    )
+                                                }
+                                            languagePromptCode = null
+                                            onLanguageChanged()
+                                        } else {
+                                            languagePromptMessage =
+                                                resources.getString(
+                                                    R.string
+                                                        .language_prompt_failed,
+                                                )
+                                        }
+                                    }
+                                    index is LanguagePackResult.Ok -> {
+                                        languagePromptBusy = false
+                                        languagePromptMessage =
+                                            resources.getString(
+                                                R.string
+                                                    .language_prompt_not_available,
+                                                nativeName,
+                                            )
+                                    }
+                                    else -> {
+                                        languagePromptBusy = false
+                                        languagePromptMessage =
+                                            resources.getString(
+                                                R.string
+                                                    .language_prompt_failed,
+                                            )
+                                    }
+                                }
+                            }
+                        },
+                    ) {
+                        Text(
+                            stringResource(
+                                R.string.language_prompt_download,
+                                nativeName,
+                            ),
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !languagePromptBusy,
+                    onClick = {
+                        if (languagePromptMessage == null) {
+                            container.settingsStore.update {
+                                it.copy(language = AppLanguage.ENGLISH)
+                            }
+                            languagePromptCode = null
+                            onLanguageChanged()
+                        } else {
+                            dismissPrompt()
+                        }
+                    },
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.language_prompt_english,
+                        ),
+                    )
+                }
+            },
+        )
     }
 
     pendingRestore?.let { backup ->
@@ -2379,24 +2740,27 @@ internal fun NavoraApp(
                         }
                         else -> null
                     }
+                    val updatedTrack = track.copy(
+                        title = tags.title.ifBlank { track.title },
+                        artist = tags.artist,
+                        album = tags.album,
+                        albumArtist = tags.albumArtist.ifBlank { tags.artist },
+                        genre = tags.genre.takeIf { it.isNotBlank() },
+                        year = tags.year,
+                        trackNumber = tags.trackNumber,
+                        discNumber = tags.discNumber,
+                        artworkUri = artworkUri,
+                    )
                     runCatching {
-                        container.repository.updateTrackMetadata(
-                            track.copy(
-                                title = tags.title.ifBlank { track.title },
-                                artist = tags.artist,
-                                album = tags.album,
-                                albumArtist = tags.albumArtist.ifBlank { tags.artist },
-                                genre = tags.genre.takeIf { it.isNotBlank() },
-                                year = tags.year,
-                                trackNumber = tags.trackNumber,
-                                discNumber = tags.discNumber,
-                                artworkUri = artworkUri,
-                            ),
-                        )
+                        container.repository.updateTrackMetadata(updatedTrack)
                     }.onFailure {
                         Log.e("NavoraApp", "Tag edit library update failed", it)
                         showMessage(resources.getString(R.string.tag_edit_update_failed))
                     }
+                    // Refresh queue snapshot + live media metadata so
+                    // now-playing/mini/notification/widget/queue rows
+                    // show the edit now, not the pre-edit snapshot.
+                    container.controller.onTrackMetadataChanged(updatedTrack)
                     if (artworkChanged) {
                         withContext(Dispatchers.IO) {
                             runCatching { clearArtworkCache(context) }

@@ -488,6 +488,7 @@ internal fun ShellDrawer(
     onRadioNetwork: () -> Unit,
     onThemes: () -> Unit,
     onSettings: () -> Unit,
+    onAbout: () -> Unit = onSettings,
     onExit: () -> Unit,
 ) {
     // Counts only: mapping to size + distinct keeps list churn (a
@@ -721,7 +722,7 @@ internal fun ShellDrawer(
                     contentDescription = stringResource(R.string.nav_settings),
                 )
             }
-            IconButton(onClick = onSettings) {
+            IconButton(onClick = onAbout) {
                 Icon(
                     Icons.Filled.Info,
                     contentDescription = stringResource(R.string.shell_about),

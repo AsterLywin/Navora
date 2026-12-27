@@ -58,6 +58,35 @@ class MainActivity : ComponentActivity() {
             newBase.getSharedPreferences(SettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(SettingsStore.KEY_LANGUAGE, AppLanguage.SYSTEM.name)
         }.getOrNull()
+        // Downloaded language pack: "pack:<code>" in the bootstrap
+        // mirror. A missing/corrupt pack falls through to the
+        // built-in language — never a broken UI.
+        if (language?.startsWith("pack:") == true) {
+            val code = language.removePrefix("pack:")
+            val pack = runCatching {
+                LanguagePackFiles.loadSelected(newBase, code)
+            }.getOrNull()
+            if (pack != null) {
+                super.attachBaseContext(newBase.withLanguagePack(pack))
+                return
+            }
+        }
+        // Following the system language with a matching pack
+        // already installed: apply it without asking. An explicit
+        // fa/en choice above always wins over the system.
+        if (language == null || language == AppLanguage.SYSTEM.name) {
+            val systemCode = newBase.resources.configuration
+                .locales[0]?.language.orEmpty()
+            if (systemCode != "fa" && systemCode != "en") {
+                val pack = runCatching {
+                    LanguagePackFiles.loadSelected(newBase, systemCode)
+                }.getOrNull()
+                if (pack != null) {
+                    super.attachBaseContext(newBase.withLanguagePack(pack))
+                    return
+                }
+            }
+        }
         val locale = when (language) {
             AppLanguage.PERSIAN.name -> Locale("fa")
             AppLanguage.ENGLISH.name -> Locale("en")
