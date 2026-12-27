@@ -296,4 +296,40 @@ class QueueManagerTest {
             rewriteRestorePositionMs(59_000L, 6_000L, true, 0L),
         )
     }
+
+    @Test
+    fun `rewrite restore never resets index to first track`() {
+        // Aster regression: embedding lyrics jumped to track 1 of 218.
+        // The plan must land on the captured index, playing or paused,
+        // errored or not, trimmed or full timeline.
+        for (errored in listOf(true, false)) {
+            for (trimmed in listOf(true, false)) {
+                val plan = rewriteRestorePlan(
+                    capturedQueueIndex = 25,
+                    queueSize = 218,
+                    playerTrimmed = trimmed,
+                    capturedPositionMs = 59_000L,
+                    elapsedMs = 6_000L,
+                    wasPlaying = true,
+                    errored = errored,
+                    livePositionMs = 65_000L,
+                    durationMs = 199_000L,
+                )
+                assertEquals(25, plan.queueIndex)
+                assertEquals(if (trimmed) 0 else 25, plan.playerIndex)
+                assertEquals(65_000L, plan.positionMs)
+                assertEquals(true, plan.playWhenReady)
+            }
+        }
+        // Paused edit: same index, exact position, stays paused.
+        val paused = rewriteRestorePlan(
+            capturedQueueIndex = 25, queueSize = 218,
+            playerTrimmed = false, capturedPositionMs = 59_000L,
+            elapsedMs = 6_000L, wasPlaying = false, errored = true,
+            livePositionMs = 0L, durationMs = 199_000L,
+        )
+        assertEquals(25, paused.queueIndex)
+        assertEquals(59_000L, paused.positionMs)
+        assertEquals(false, paused.playWhenReady)
+    }
 }

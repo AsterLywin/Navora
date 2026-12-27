@@ -476,3 +476,52 @@ object PlaybackErrorPolicy {
     fun shouldAutoSkip(consecutiveSkips: Int, queueSize: Int, hasNext: Boolean): Boolean =
         hasNext && consecutiveSkips < maxConsecutiveSkips(queueSize)
 }
+
+/**
+ * Where a rewrite restore must land. The index is the one CAPTURED at
+ * rewrite start — never re-read from the queue/player at finish time:
+ * during the rewrite the player can transiently report index 0
+ * (error on the truncated file, media-item replacement), and trusting
+ * that synced the queue to the first track (Aster, 0.7.0: embedding
+ * lyrics jumped playback to the first song of the list).
+ * [playerIndex] is the timeline index to seek (0 while trimmed to a
+ * single item, else the queue index); [queueIndex] is restored into
+ * the QueueManager so the queue position display stays correct.
+ */
+data class RewriteRestorePlan(
+    val queueIndex: Int,
+    val playerIndex: Int,
+    val positionMs: Long,
+    val playWhenReady: Boolean,
+)
+
+fun rewriteRestorePlan(
+    capturedQueueIndex: Int,
+    queueSize: Int,
+    playerTrimmed: Boolean,
+    capturedPositionMs: Long,
+    elapsedMs: Long,
+    wasPlaying: Boolean,
+    errored: Boolean,
+    livePositionMs: Long,
+    durationMs: Long,
+): RewriteRestorePlan {
+    val queueIndex = if (queueSize > 0) {
+        capturedQueueIndex.coerceIn(0, queueSize - 1)
+    } else {
+        0
+    }
+    val position = if (errored) {
+        rewriteRestorePositionMs(
+            capturedPositionMs, elapsedMs, wasPlaying, durationMs,
+        )
+    } else {
+        livePositionMs.coerceAtLeast(0L)
+    }
+    return RewriteRestorePlan(
+        queueIndex = queueIndex,
+        playerIndex = if (playerTrimmed) 0 else queueIndex,
+        positionMs = position,
+        playWhenReady = wasPlaying,
+    )
+}

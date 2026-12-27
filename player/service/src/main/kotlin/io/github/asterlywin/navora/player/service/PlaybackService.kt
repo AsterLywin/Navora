@@ -83,7 +83,7 @@ import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.player.api.PlaybackErrorPolicy
 import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
-import io.github.asterlywin.navora.player.api.rewriteRestorePositionMs
+import io.github.asterlywin.navora.player.api.rewriteRestorePlan
 import io.github.asterlywin.navora.player.api.StreamBus
 import io.github.asterlywin.navora.sources.network.CredentialStore
 import io.github.asterlywin.navora.sources.network.HlsStream
@@ -243,6 +243,10 @@ class PlaybackService : MediaLibraryService() {
      */
     private data class RewriteGuard(
         val trackId: Long,
+        /** Queue index at rewrite start — the restore target. Never
+         *  re-read at finish: the player can transiently report 0
+         *  during the rewrite and that reset the queue to track 1. */
+        val capturedQueueIndex: Int,
         val capturedPositionMs: Long,
         val wasPlaying: Boolean,
         val startedAtElapsedMs: Long,
@@ -2198,6 +2202,7 @@ class PlaybackService : MediaLibraryService() {
         if (!::player.isInitialized) return
         rewriteGuard = RewriteGuard(
             trackId = trackId,
+            capturedQueueIndex = queueManager.currentIndex,
             capturedPositionMs = player.currentPosition.coerceAtLeast(0L),
             wasPlaying = player.playWhenReady,
             startedAtElapsedMs = android.os.SystemClock.elapsedRealtime(),
@@ -2216,31 +2221,47 @@ class PlaybackService : MediaLibraryService() {
     fun onTrackFileRewriteFinished(trackId: Long, fileRewritten: Boolean) {
         val guard = rewriteGuard ?: return
         if (guard.trackId != trackId) return
-        rewriteGuard = null
-        if (queueManager.current?.id != trackId) return
-        if (!fileRewritten && !guard.errored) return
-        if (!::player.isInitialized) return
-        val target = if (guard.errored) {
-            rewriteRestorePositionMs(
-                capturedMs = guard.capturedPositionMs,
-                elapsedMs = android.os.SystemClock.elapsedRealtime() -
-                    guard.startedAtElapsedMs,
-                wasPlaying = guard.wasPlaying,
-                durationMs = player.duration.coerceAtLeast(0L),
-            )
-        } else {
-            player.currentPosition.coerceAtLeast(0L)
+        // NOTE: do not bail when queueManager.current no longer matches:
+        // if the index was transiently reset mid-rewrite, this handler
+        // is exactly what must restore it (captured index below).
+        // The guard stays set through the restore so publishState
+        // cannot sync the queue to a transient player index.
+        if (!fileRewritten && !guard.errored) {
+            rewriteGuard = null
+            return
         }
+        if (!::player.isInitialized) {
+            rewriteGuard = null
+            return
+        }
+        val plan = rewriteRestorePlan(
+            capturedQueueIndex = guard.capturedQueueIndex,
+            queueSize = queueManager.queue.size,
+            playerTrimmed = playerTrimmed,
+            capturedPositionMs = guard.capturedPositionMs,
+            elapsedMs = android.os.SystemClock.elapsedRealtime() -
+                guard.startedAtElapsedMs,
+            wasPlaying = guard.wasPlaying,
+            errored = guard.errored,
+            livePositionMs = player.currentPosition.coerceAtLeast(0L),
+            durationMs = player.duration.coerceAtLeast(0L),
+        )
         runCatching {
             interruptFadeForSeek()
-            val index = player.currentMediaItemIndex
+            // Replace ONLY the current item in place (same timeline
+            // index, queue untouched). A fresh cache key forces a new
+            // media source over the rewritten bytes; replacing with an
+            // equal item could keep the extractor's stale offset map.
+            // Media3 cannot keep decoding the old byte offsets after
+            // the tag size shifted them, so this reopen (a brief
+            // rebuffer at the same position) is the floor — but it must
+            // never change track or restart the song.
             val item = player.currentMediaItem
-            if (item != null && index in 0 until player.mediaItemCount) {
-                // A fresh cache key forces a new media source over the
-                // rewritten bytes; replacing with an equal item could
-                // keep the extractor's stale offset map.
+            if (item != null &&
+                plan.playerIndex in 0 until player.mediaItemCount
+            ) {
                 player.replaceMediaItem(
-                    index,
+                    plan.playerIndex,
                     item.buildUpon()
                         .setCustomCacheKey(
                             "navora-rewrite-" + System.nanoTime(),
@@ -2248,12 +2269,19 @@ class PlaybackService : MediaLibraryService() {
                         .build(),
                 )
             }
-            player.seekTo(queueManager.currentIndex.coerceAtLeast(0), target)
+            // Restore the queue index from the capture, not from
+            // whatever the player transiently reported mid-rewrite.
+            if (queueManager.currentIndex != plan.queueIndex) {
+                queueManager.seekToIndex(plan.queueIndex)
+            }
+            player.seekTo(plan.playerIndex, plan.positionMs)
             if (needsPrepare() || guard.errored) player.prepare()
-            player.playWhenReady = guard.wasPlaying
-            if (guard.wasPlaying) player.play() else player.pause()
+            player.playWhenReady = plan.playWhenReady
+            if (plan.playWhenReady) player.play() else player.pause()
         }.onFailure { Log.e(TAG, "Rewrite playback restore failed", it) }
+        rewriteGuard = null
         publishState()
+        persistQueueMeta()
     }
 
     private fun updateCurrentUserRating(rating: Int) {
@@ -2945,7 +2973,8 @@ class PlaybackService : MediaLibraryService() {
         val playerIndex = player.currentMediaItemIndex
         // While trimmed the player index is always 0; the queue index is
         // QueueManager's alone and must not be overwritten from the player.
-        if (!playerTrimmed && playerIndex in queueManager.queue.indices &&
+        if (!playerTrimmed && rewriteGuard == null &&
+            playerIndex in queueManager.queue.indices &&
             playerIndex != queueManager.currentIndex
         ) {
             queueManager.seekToIndex(playerIndex)
