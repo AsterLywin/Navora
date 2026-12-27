@@ -910,7 +910,18 @@ fun NowPlayingScreen(
                                     }
                                     // Second press within the double-tap
                                     // window?
-                                    val secondDown = withTimeoutOrNull(300L) {
+                                    // NOTE: raw awaitPointerEvent +
+                                    // withTimeoutOrNull throws Compose's
+                                    // internal PointerEventTimeout-
+                                    // CancellationException on timeout,
+                                    // which withTimeoutOrNull does not
+                                    // catch; uncaught it killed this
+                                    // pointerInput coroutine 300ms
+                                    // after the first release (why
+                                    // double-tap-and-hold never worked
+                                    // on device). Catch by name.
+                                    val secondDown = try {
+                                        withTimeoutOrNull(300L) {
                                         var down = false
                                         while (!down) {
                                             val event = awaitPointerEvent()
@@ -918,7 +929,19 @@ fun NowPlayingScreen(
                                                 down = true
                                             }
                                         }
-                                        true
+                                            true
+                                        }
+                                    } catch (e: kotlinx.coroutines
+                                        .CancellationException
+                                    ) {
+                                        if (e::class.simpleName ==
+                                            "PointerEventTimeout" +
+                                            "CancellationException"
+                                        ) {
+                                            null
+                                        } else {
+                                            throw e
+                                        }
                                     }
                                     if (secondDown == null) {
                                         // Single tap.
@@ -930,7 +953,8 @@ fun NowPlayingScreen(
                                         }
                                     } else {
                                         // Held second press = full section.
-                                        val held = withTimeoutOrNull(450L) {
+                                        val held = try {
+                                            withTimeoutOrNull(450L) {
                                             var up = false
                                             while (!up) {
                                                 val event = awaitPointerEvent()
@@ -941,7 +965,19 @@ fun NowPlayingScreen(
                                                     up = true
                                                 }
                                             }
-                                            true
+                                                true
+                                            }
+                                        } catch (e: kotlinx.coroutines
+                                            .CancellationException
+                                        ) {
+                                            if (e::class.simpleName ==
+                                                "PointerEventTimeout" +
+                                                "CancellationException"
+                                            ) {
+                                                null
+                                            } else {
+                                                throw e
+                                            }
                                         }
                                         if (held == null) {
                                             tabName = NowPlayingTab.LYRICS.name
@@ -1464,9 +1500,6 @@ fun NowPlayingScreen(
                             ),
                             visible = showAbGuide,
                             onDismiss = { showAbGuide = false },
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(bottom = 40.dp),
                         )
                         Text(
                             text = when {
