@@ -197,4 +197,5 @@
   <string name="language_prompt_english">ادامه با انگلیسی</string>
   <string name="language_prompt_not_available">%1$s هنوز موجود نیست. از تنظیمات، زبان می‌توانی درخواستش کنی یا در ترجمهٔ ناورا کمک کنی.</string>
   <string name="language_prompt_failed">دانلود کامل نشد. با انگلیسی ادامه می‌دهیم؛ از تنظیمات، زبان می‌توانی دوباره تلاش کنی.</string>
+  <string name="language_pack_recovered">بستهٔ زبان دانلودشده آسیب دیده بود؛ حذف شد و ناورا به زبان داخلی برگشت. از تنظیمات، زبان می‌توانی دوباره دانلودش کنی.</string>
 </resources>
