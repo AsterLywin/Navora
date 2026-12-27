@@ -35,6 +35,9 @@ internal object ArtworkCache {
     /** Longest edge of a cached cover, matching the app UI's writer. */
     const val MAX_CACHED_EDGE_PX = 1600
 
+    /** Cached-cover cap; oldest by mtime are pruned beyond it. */
+    const val MAX_CACHED_FILES = 200
+
     fun dir(context: Context): File = File(context.cacheDir, DIR_NAME)
 
     /** File-name prefix every cached cover of [trackUri] shares. */
@@ -104,7 +107,12 @@ internal object ArtworkCache {
             ) ?: return@runCatching null
             dir.mkdirs()
             val file = File(dir, cacheFileName(keySeed, bytes))
-            if (file.exists() && file.length() > 0L) return@runCatching file
+            if (file.exists() && file.length() > 0L) {
+                // LRU touch: a cover in active use must not be the
+                // next prune victim just because it was written early.
+                runCatching { file.setLastModified(System.currentTimeMillis()) }
+                return@runCatching file
+            }
             val temp = File(dir, file.name + ".tmp")
             FileOutputStream(temp).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
@@ -113,8 +121,29 @@ internal object ArtworkCache {
                 temp.delete()
                 return@runCatching null
             }
+            pruneDir(dir, keep = file)
             file
         }.onFailure { Log.e(TAG, "Artwork cache write failed", it) }.getOrNull()
+
+    /**
+     * Bound the shared artwork dir: beyond [MAX_CACHED_FILES] covers,
+     * delete oldest by mtime (the just-written [keep] always stays).
+     * The dir was unbounded — one <=1600px JPEG per track ever
+     * played. IO only; called from the extraction write path.
+     */
+    fun pruneDir(dir: File, keep: File? = null) {
+        runCatching {
+            val covers = dir.listFiles { file ->
+                file.isFile && prefixOf(file.name) != null
+            } ?: return
+            if (covers.size <= MAX_CACHED_FILES) return
+            covers.sortedBy { it.lastModified() }
+                .dropLast(MAX_CACHED_FILES)
+                .forEach { file ->
+                    if (file != keep) file.delete()
+                }
+        }.onFailure { Log.w(TAG, "Artwork cache prune failed", it) }
+    }
 
     /** True for track URIs whose embedded picture can be read locally. */
     fun isLocalTrackUri(trackUri: String): Boolean {

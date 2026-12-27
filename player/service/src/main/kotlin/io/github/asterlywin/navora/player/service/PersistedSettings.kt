@@ -132,13 +132,23 @@ object PersistedSettings {
         if (markLoaded) _loaded.value = true
     }
 
-    /** Write changed keys (the SettingsStore's coalesced persist). */
+    /**
+     * Write changed keys and remove [deletions] (the SettingsStore's
+     * coalesced persist). Deletions are how a cleared nullable
+     * setting leaves the disk: it is absent from the settings map,
+     * so without an explicit remove the old value would resurrect
+     * on the next load.
+     */
     suspend fun writeChangedKeys(
         context: Context,
         changed: Map<String, String>,
+        deletions: Set<String> = emptySet(),
     ) {
-        if (changed.isEmpty()) return
+        if (changed.isEmpty() && deletions.isEmpty()) return
         dataStore(context).edit { prefs ->
+            deletions.forEach { key ->
+                prefs.remove(stringPreferencesKey(key))
+            }
             changed.forEach { (key, value) ->
                 prefs[stringPreferencesKey(key)] = value
             }

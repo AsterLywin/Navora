@@ -223,13 +223,34 @@ class PlaybackService : MediaLibraryService() {
     private var playerTrimmed: Boolean = false
     private var abRepeatStartMs: Long? = null
     private var abRepeatEndMs: Long? = null
-    private var restored = false
 
     // Restore serialization: one restore job at a time; commands arriving
-    // during it record intent instead of racing a second restore.
+    // during it are arbitrated by the gate (deferred state commands,
+    // pause/stop suppressing autoplay, clear/fresh queue superseding)
+    // instead of racing a second restore or being lost/overridden.
     private var restoreJob: Job? = null
-    private var pendingPlayIntent: Boolean = false
-    private var pendingRestoreAction: (() -> Unit)? = null
+    private val restoreGate = RestoreGate()
+    /** Surface-signature queue hash, cached by queue-list identity. */
+    private val queueHashCache = QueueHashCache()
+    /**
+     * Bumped whenever the player queue is (re)loaded or cleared; the
+     * rewrite guard captures it so a fresh queue during a file rewrite
+     * is never yanked back to the rewritten track.
+     */
+    private var queueGeneration: Int = 0
+    /**
+     * A restore skipped the full queue rewrite (identity unchanged);
+     * the first later meta persist must do one full save instead, so
+     * persisted items left behind by deleted tracks are healed before
+     * a meta index can drift against them (see restoreQueue).
+     */
+    private var queuePersistHealPending: Boolean = false
+    /**
+     * In-flight persisted-queue clear. Restores and full saves join it
+     * first, so a clear issued during a restore cannot be undone by
+     * the restore reading (or a save landing before) the delete.
+     */
+    private var pendingClearJob: Job? = null
     /** Sleep-timer-from-settings arms once, at first playback after restore. */
     private var sleepTimerFromSettingsArmed: Boolean = false
     /** Consecutive local-error auto-skips since the last STATE_READY. */
@@ -250,7 +271,15 @@ class PlaybackService : MediaLibraryService() {
         val capturedPositionMs: Long,
         val wasPlaying: Boolean,
         val startedAtElapsedMs: Long,
+        /** [queueGeneration] at rewrite start. */
+        val queueGeneration: Int,
         var errored: Boolean = false,
+        /**
+         * The user explicitly moved (skip/seek/pick) or the track
+         * ended naturally during the rewrite: the finish handler must
+         * not restore over their new position/track.
+         */
+        var userMoved: Boolean = false,
     )
     private var rewriteGuard: RewriteGuard? = null
     /** Serial conflated persist (see launchPersist). */
@@ -357,6 +386,15 @@ class PlaybackService : MediaLibraryService() {
         // loaded gate before deciding.
         PersistedSettings.ensureLoaded(applicationContext)
         repository = LibraryRepository(NavoraDatabase.get(this))
+        // Excluded folders apply to this repository too (Auto browse,
+        // smart playlists): it is a separate instance from the app's,
+        // and without this wiring a cold service leaked excluded
+        // tracks into Auto/search. Reads the persisted-settings
+        // mirror, so it is live once the cold load lands and follows
+        // every later settings edit.
+        repository.excludedFoldersProvider = {
+            PersistedSettings.settings.value?.excludedFolders ?: emptySet()
+        }
         outputMonitor = OutputMonitor(this)
 
         fun renderersFactory(chain: DspChain) = object : DefaultRenderersFactory(this) {
@@ -744,6 +782,18 @@ class PlaybackService : MediaLibraryService() {
                         }
                 }
                 lastButtons = buttons
+            }
+        }
+        // First playback can start before persisted settings land
+        // (fresh queue, no restore): arm the settings sleep timer
+        // when the load arrives instead of never.
+        scope.launch {
+            PersistedSettings.loaded.collect { loaded ->
+                if (loaded && ::player.isInitialized &&
+                    player.playWhenReady && queueManager.queue.isNotEmpty()
+                ) {
+                    maybeArmSleepTimerFromSettings()
+                }
             }
         }
         registerDeviceReceiver()
@@ -1282,8 +1332,9 @@ class PlaybackService : MediaLibraryService() {
         flushItemStats(completed = false)
         resetItemStats()
         consecutiveErrorSkips = 0
-        pendingPlayIntent = false
-        pendingRestoreAction = null
+        // A fresh queue supersedes any in-flight restore: its load and
+        // deferred actions must not yank this queue when they land.
+        restoreGate.supersede()
         // Original order is preserved inside QueueManager even when the
         // queue starts shuffled, so unshuffling restores it.
         queueManager.setQueue(tracks, startIndex, shuffle)
@@ -1297,6 +1348,7 @@ class PlaybackService : MediaLibraryService() {
 
     fun playNext(track: Track) {
         val wasEmpty = queueManager.isEmpty
+        if (wasEmpty) restoreGate.supersede()
         queueManager.playNext(track)
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = true)
@@ -1312,6 +1364,7 @@ class PlaybackService : MediaLibraryService() {
 
     fun addToQueue(track: Track) {
         val wasEmpty = queueManager.isEmpty
+        if (wasEmpty) restoreGate.supersede()
         queueManager.addToQueue(track)
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = false)
@@ -1325,6 +1378,8 @@ class PlaybackService : MediaLibraryService() {
     fun addToQueueBeginning(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         val wasEmpty = queueManager.isEmpty
+        if (wasEmpty) restoreGate.supersede()
+        markRewriteUserMoved()
         queueManager.addToQueueBeginning(tracks)
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = false)
@@ -1338,6 +1393,7 @@ class PlaybackService : MediaLibraryService() {
     fun addAllToQueue(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         val wasEmpty = queueManager.isEmpty
+        if (wasEmpty) restoreGate.supersede()
         queueManager.addAllToQueue(tracks)
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = false)
@@ -1351,6 +1407,7 @@ class PlaybackService : MediaLibraryService() {
     fun playNextAll(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         val wasEmpty = queueManager.isEmpty
+        if (wasEmpty) restoreGate.supersede()
         queueManager.playNextAll(tracks)
         if (wasEmpty) {
             loadQueueIntoPlayer(0, 0L, playWhenReady = true)
@@ -1366,6 +1423,7 @@ class PlaybackService : MediaLibraryService() {
 
     fun removeFromQueue(index: Int) {
         if (index !in queueManager.queue.indices) return
+        if (index <= queueManager.currentIndex) markRewriteUserMoved()
         val removingCurrent = index == queueManager.currentIndex
         val wasPlaying = player.playWhenReady
         queueManager.removeAt(index)
@@ -1401,6 +1459,7 @@ class PlaybackService : MediaLibraryService() {
             (fromIndex !in 0 until player.mediaItemCount ||
                 toIndex !in 0 until player.mediaItemCount)
         ) return
+        markRewriteUserMoved()
         queueManager.move(fromIndex, toIndex)
         if (!playerTrimmed) player.moveMediaItem(fromIndex, toIndex)
         publishState()
@@ -1408,6 +1467,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun clearQueue() {
+        // Clearing during a restore must not be resurrected by it.
+        restoreGate.supersede()
+        queueGeneration++
+        queuePersistHealPending = false
         wasPlayingBeforeMute = false
         pauseBetweenJob?.cancel()
         persistJob?.cancel()
@@ -1431,11 +1494,28 @@ class PlaybackService : MediaLibraryService() {
         runCatching { triggerNotificationUpdate() }
             .onFailure { Log.e(TAG, "Notification update failed", it) }
         publishState()
-        scope.launch {
+        pendingClearJob = scope.launch {
             runCatching { repository.clearQueue() }
                 .onFailure { Log.e(TAG, "Clearing persisted queue failed", it) }
         }
     }
+
+    /** Explicit user move during a file rewrite: finish must not restore. */
+    private fun markRewriteUserMoved() {
+        rewriteGuard?.userMoved = true
+    }
+
+    /**
+     * Cold command against a still-empty queue: while a restore is in
+     * flight, [action] is queued to run on the restored queue (arrival
+     * order) instead of acting on the empty manager and being lost.
+     * True = deferred, caller returns. Playback actions (next/previous)
+     * pass [playback] so a later pause/stop can still cancel them.
+     */
+    private fun deferUntilRestored(
+        playback: Boolean = false,
+        action: () -> Unit,
+    ): Boolean = queueManager.isEmpty && restoreGate.defer(playback, action)
 
     /**
      * True when the player needs prepare() before it can play again: after
@@ -1451,8 +1531,9 @@ class PlaybackService : MediaLibraryService() {
         if (queueManager.isEmpty) {
             // Widget/Tile/Auto resume after process death: restore the
             // persisted queue first, then play it. During an in-flight
-            // restore this only records intent (applied when it lands).
-            pendingPlayIntent = true
+            // restore this only records intent (applied when it lands,
+            // and it wins over an earlier pause/stop suppression).
+            restoreGate.requestPlay()
             restoreQueue()
         } else {
             applyJumpBackIfNeeded()
@@ -1507,9 +1588,10 @@ class PlaybackService : MediaLibraryService() {
         pauseBetweenJob?.cancel()
         reconnectJob?.cancel()
         reconnecting = false
-        // A pause during restore cancels the recorded play intent.
-        pendingPlayIntent = false
-        pendingRestoreAction = null
+        // A pause during restore cancels the play intent, queued
+        // playback actions and the start-action autoplay; deferred
+        // state commands (shuffle etc.) still apply when it lands.
+        restoreGate.suppressAutoplay(stop = false)
         val fadeMs = playPauseFadeMs()
         when {
             // Already fading out to pause: let that ramp finish.
@@ -1544,8 +1626,12 @@ class PlaybackService : MediaLibraryService() {
         // playWhenReady, but the user's intent is already "pausing", so
         // a toggle there means play (cancel the ramp back up).
         when {
-            queueManager.isEmpty && restoreJob?.isActive == true ->
-                pendingPlayIntent = !pendingPlayIntent
+            queueManager.isEmpty && restoreGate.isActive ->
+                if (restoreGate.playIntent) {
+                    restoreGate.suppressAutoplay(stop = false)
+                } else {
+                    restoreGate.requestPlay()
+                }
             queueManager.isEmpty -> play()
             pendingFadeEndAction != null -> play()
             player.playWhenReady -> pause()
@@ -1689,6 +1775,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun next() {
+        markRewriteUserMoved()
         if (queueManager.isEmpty) {
             // Cold start (widget): restore, then advance and play — unless
             // the restored queue is suspended/sleep-stopped (W7), in which
@@ -1778,6 +1865,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun previous() {
+        markRewriteUserMoved()
         if (queueManager.isEmpty) {
             restoreQueue {
                 previousInternal()
@@ -1831,6 +1919,7 @@ class PlaybackService : MediaLibraryService() {
      * pick plays, matching [previousInternal]'s trimmed branch.
      */
     fun previousTrack() {
+        markRewriteUserMoved()
         if (queueManager.isEmpty) {
             restoreQueue {
                 previousTrackInternal()
@@ -1869,6 +1958,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun seekTo(positionMs: Long) {
+        markRewriteUserMoved()
+        if (deferUntilRestored {
+                if (queueManager.queue.isNotEmpty()) seekTo(positionMs)
+            }
+        ) return
         interruptFadeForSeek()
         val recover = needsPrepare()
         player.seekTo(positionMs.coerceAtLeast(0L))
@@ -1880,6 +1974,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun seekToIndex(index: Int) {
+        markRewriteUserMoved()
+        if (deferUntilRestored(playback = true) { seekToIndex(index) }) return
         if (index !in queueManager.queue.indices) return
         consecutiveErrorSkips = 0
         if (playerTrimmed) {
@@ -1900,6 +1996,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** W7: suspend/resume the queue (audit §3-8). Persisted with the queue. */
     fun setQueueSuspended(suspended: Boolean) {
+        if (deferUntilRestored { setQueueSuspended(suspended) }) return
         if (queueManager.suspended == suspended) return
         queueManager.setSuspended(suspended)
         if (suspended) crossfader?.stop()
@@ -1909,6 +2006,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun setShuffle(enabled: Boolean) {
+        if (deferUntilRestored { setShuffle(enabled) }) return
         if (enabled == queueManager.shuffle) return
         val position = player.currentPosition
         // playWhenReady: reshuffling while buffering must not pause playback.
@@ -1923,6 +2021,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun setSmartShuffle(enabled: Boolean) {
+        if (deferUntilRestored { setSmartShuffle(enabled) }) return
         if (enabled == queueManager.smartShuffle) return
         val position = player.currentPosition
         val wasPlaying = player.playWhenReady
@@ -1939,6 +2038,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun setRepeat(mode: RepeatMode) {
+        if (deferUntilRestored { setRepeat(mode) }) return
         queueManager.repeat = mode
         refreshPlayerTrim()
         publishState()
@@ -1968,6 +2068,8 @@ class PlaybackService : MediaLibraryService() {
      * even with repeat-all/one on (the timer wins over repeat).
      */
     fun setSleepTimerPlan(plan: SleepTimerPlan?) {
+        // Cold: arm against the restored queue size/index, not empty.
+        if (deferUntilRestored { setSleepTimerPlan(plan) }) return
         // A plan set through here is the user's manual choice; the
         // setting-armed path re-marks its own timer afterwards.
         sleepTimerFromSettings = false
@@ -2012,6 +2114,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** A-B part repeat cycle: set A -> set B -> clear (audit W3). */
     fun cycleAbRepeat() {
+        if (deferUntilRestored { cycleAbRepeat() }) return
         val position = player.currentPosition.coerceAtLeast(0L)
         when {
             abRepeatStartMs == null -> {
@@ -2040,9 +2143,9 @@ class PlaybackService : MediaLibraryService() {
         pauseBetweenJob?.cancel()
         reconnectJob?.cancel()
         reconnecting = false
-        // A stop during restore cancels the recorded play intent, like pause.
-        pendingPlayIntent = false
-        pendingRestoreAction = null
+        // A stop during restore cancels the play intent and autoplay
+        // like pause, and the queue lands stopped (see restoreQueue).
+        restoreGate.suppressAutoplay(stop = true)
         val fadeMs = playPauseFadeMs()
         if (fadeMs > 0 && player.isPlaying &&
             !(pendingFadeEndAction == FadeEndAction.STOP &&
@@ -2074,19 +2177,25 @@ class PlaybackService : MediaLibraryService() {
     // Phase 5 extended control commands --------------------------------------
 
     fun seekForward() {
+        if (deferUntilRestored { seekForward() }) return
         val step = ControlBus.settings.value.sanitized().seekStepSeconds * 1_000L
         val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         seekTo((player.currentPosition + step).coerceAtMost(duration))
     }
 
     fun seekBackward() {
+        if (deferUntilRestored { seekBackward() }) return
         val step = ControlBus.settings.value.sanitized().seekStepSeconds * 1_000L
         seekTo((player.currentPosition - step).coerceAtLeast(0L))
     }
 
-    fun toggleShuffle() = setShuffle(!queueManager.shuffle)
+    fun toggleShuffle() {
+        if (deferUntilRestored { toggleShuffle() }) return
+        setShuffle(!queueManager.shuffle)
+    }
 
     fun cycleRepeat() {
+        if (deferUntilRestored { cycleRepeat() }) return
         setRepeat(
             when (queueManager.repeat) {
                 RepeatMode.OFF -> RepeatMode.ALL
@@ -2098,6 +2207,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** First track of the next different album in the queue. */
     fun nextAlbum() {
+        if (deferUntilRestored(playback = true) { nextAlbum() }) return
         if (queueManager.suspended) return
         val queue = queueManager.queue
         val current = queueManager.current ?: return
@@ -2109,6 +2219,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** First track of the previous different album in the queue. */
     fun previousAlbum() {
+        if (deferUntilRestored(playback = true) { previousAlbum() }) return
         val queue = queueManager.queue
         val current = queueManager.current ?: return
         var index = queueManager.currentIndex - 1
@@ -2136,6 +2247,7 @@ class PlaybackService : MediaLibraryService() {
     private fun currentFavorite(): Boolean = favoriteOf(queueManager.current)
 
     fun toggleFavoriteCurrent() {
+        if (deferUntilRestored { toggleFavoriteCurrent() }) return
         val track = queueManager.current ?: return
         scope.launch {
             runCatching {
@@ -2200,12 +2312,20 @@ class PlaybackService : MediaLibraryService() {
     fun onTrackFileRewriteStarted(trackId: Long) {
         if (queueManager.current?.id != trackId) return
         if (!::player.isInitialized) return
+        // One rewrite guard at a time: a second concurrent rewrite is
+        // rejected (its finish is ignored by track id) instead of
+        // overwriting the first capture and restoring over it.
+        if (rewriteGuard != null) {
+            Log.w(TAG, "Rewrite already in flight; ignoring second start")
+            return
+        }
         rewriteGuard = RewriteGuard(
             trackId = trackId,
             capturedQueueIndex = queueManager.currentIndex,
             capturedPositionMs = player.currentPosition.coerceAtLeast(0L),
             wasPlaying = player.playWhenReady,
             startedAtElapsedMs = android.os.SystemClock.elapsedRealtime(),
+            queueGeneration = queueGeneration,
         )
     }
 
@@ -2213,7 +2333,7 @@ class PlaybackService : MediaLibraryService() {
      * Rewrite attempt ended. When bytes were rewritten (tag size may
      * have shifted every audio offset) or the player errored on the
      * truncated file, reopen the same item at the live/captured
-     * position with the captured play/pause intent — AIMP edits the
+     * position with the captured play/pause intent — the reference player edits the
      * playing file without stopping; this is the closest Android
      * equivalent (a brief rebuffer, no skip, no position loss). When
      * nothing was written and nothing errored, playback is untouched.
@@ -2221,9 +2341,17 @@ class PlaybackService : MediaLibraryService() {
     fun onTrackFileRewriteFinished(trackId: Long, fileRewritten: Boolean) {
         val guard = rewriteGuard ?: return
         if (guard.trackId != trackId) return
-        // NOTE: do not bail when queueManager.current no longer matches:
-        // if the index was transiently reset mid-rewrite, this handler
-        // is exactly what must restore it (captured index below).
+        // The user moved on during the edit (skip/seek/pick, a fresh
+        // queue, or the track ended naturally): restoring the captured
+        // track/position would yank playback back over their choice.
+        // NOTE: a transient player-index reset is neither of these —
+        // no explicit move and no queue reload happened — so that
+        // case still restores from the capture below.
+        if (guard.userMoved || guard.queueGeneration != queueGeneration) {
+            rewriteGuard = null
+            publishState()
+            return
+        }
         // The guard stays set through the restore so publishState
         // cannot sync the queue to a transient player index.
         if (!fileRewritten && !guard.errored) {
@@ -2305,7 +2433,7 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * Media-session rating (docs/RATING-fa.md): star/percentage ratings go
-     * to the database rating, heart toggles favorites exactly as AIMP's
+     * to the database rating, heart toggles favorites exactly as the reference player's
      * session handler does. [mediaId] null means the current track.
      */
     private fun handleSessionRating(
@@ -2350,6 +2478,7 @@ class PlaybackService : MediaLibraryService() {
      * command). Same repository call the gesture bookmark uses.
      */
     fun addBookmarkCurrent() {
+        if (deferUntilRestored { addBookmarkCurrent() }) return
         val track = queueManager.current ?: return
         val position = if (::player.isInitialized) {
             player.currentPosition.coerceAtLeast(0L)
@@ -2397,10 +2526,6 @@ class PlaybackService : MediaLibraryService() {
      * when the queue had to be restored first (widget FGS handover).
      */
     fun runCommand(command: ControlCommand, onSettled: (() -> Unit)? = null) {
-        val restoreFirst = queueManager.isEmpty && command in setOf(
-            ControlCommand.PLAY, ControlCommand.TOGGLE,
-            ControlCommand.NEXT, ControlCommand.PREVIOUS,
-        )
         runCatching {
             when (command) {
                 ControlCommand.PLAY -> play()
@@ -2421,15 +2546,16 @@ class PlaybackService : MediaLibraryService() {
             }
         }.onFailure { Log.e(TAG, "Control command $command failed", it) }
         if (onSettled != null) {
-            if (restoreFirst && restoreJob?.isActive == true) {
-                val previous = pendingRestoreAction
-                pendingRestoreAction = {
-                    previous?.invoke()
-                    onSettled()
-                }
-            } else {
-                onSettled()
-            }
+            // Commands deferred behind a restore (play/next, and now
+            // shuffle/repeat/favorite/seek too) settle when it lands,
+            // so the widget foreground handover sees the applied
+            // state. Pause/stop/clear apply immediately and settle
+            // now; the restore landing re-applies their suppression.
+            val settleNow = command == ControlCommand.PAUSE ||
+                command == ControlCommand.STOP ||
+                command == ControlCommand.STOP_AND_CLEAR ||
+                !restoreGate.deferSettled(onSettled)
+            if (settleNow) onSettled()
         }
     }
 
@@ -2533,7 +2659,16 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun loadQueueIntoPlayer(startIndex: Int, startPositionMs: Long, playWhenReady: Boolean) {
+    private fun loadQueueIntoPlayer(
+        startIndex: Int,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+        // Restore of the just-loaded persisted queue: the database
+        // already holds exactly this queue, so the full delete+insert
+        // rewrite is skipped (see restoreQueue for the heal flag).
+        skipPersist: Boolean = false,
+    ) {
+        queueGeneration++
         pausedAtMs = 0L
         // A freshly loaded queue gets its notification back even if a
         // previous STOP suppressed the idle one.
@@ -2596,13 +2731,13 @@ class PlaybackService : MediaLibraryService() {
         updateWakeMode()
         applyReplayGain()
         publishState()
-        persistQueue()
+        if (!skipPersist) persistQueue()
         ensureArtworkCached(
             queueManager.queue.getOrNull(startIndex) ?: queueManager.current,
         )
         // A loaded queue always has its notification, playing or
         // paused: opening the app restores paused and the shade
-        // shows the media notification (AIMP behaviour), it does
+        // shows the media notification (the reference player behaviour), it does
         // not wait for the first play press.
         runCatching { triggerNotificationUpdate() }
             .onFailure { Log.e(TAG, "Notification update failed", it) }
@@ -2635,48 +2770,71 @@ class PlaybackService : MediaLibraryService() {
      * first actually starts after a restore (not on every play press).
      */
     private fun maybeArmSleepTimerFromSettings() {
-        if (sleepTimerFromSettingsArmed || !restored) return
+        if (sleepTimerFromSettingsArmed) return
+        // Gate on settings-loaded + first playback, not on a persisted
+        // queue having been restored: with no persisted queue the old
+        // gate never opened and the setting silently never armed.
+        // Before the load lands ControlBus holds defaults (minutes 0),
+        // so wait; the loaded collector re-checks on arrival.
+        if (!PersistedSettings.loaded.value) return
+        // A plan the user set manually wins over the setting.
+        if (sleepState != null) return
         val minutes = ControlBus.settings.value.sanitized().sleepTimerMinutes
         if (minutes <= 0) return
+        if (queueManager.queue.isEmpty()) return
+        if (::player.isInitialized && !player.playWhenReady) return
         sleepTimerFromSettingsArmed = true
         setSleepTimer(minutes)
         sleepTimerFromSettings = true
     }
 
     /**
-     * Serialized restore: at most one restore job; [after] actions arriving
-     * during it are queued (latest chain wins) and run once it lands, with
-     * [pendingPlayIntent] honoured. With no [after] (service start) the
-     * resumeOnStart setting decides playWhenReady.
+     * Serialized restore: at most one restore job; commands arriving
+     * during it are arbitrated by [restoreGate] — [after] playback
+     * actions (next/previous) queue in arrival order and a pause/stop
+     * cancels them plus the start-action autoplay, state commands
+     * defer onto the restored queue, and clear/fresh-queue supersedes
+     * the whole restore. With no [after] (service start) the
+     * start-action setting decides playWhenReady.
      */
     private fun restoreQueue(after: (() -> Unit)? = null) {
         if (queueManager.queue.isNotEmpty()) {
             after?.invoke()
             return
         }
-        if (restoreJob?.isActive == true) {
-            if (after != null) {
-                val previous = pendingRestoreAction
-                pendingRestoreAction = {
-                    previous?.invoke()
-                    after()
-                }
+        if (restoreGate.isActive) {
+            if (after != null) restoreGate.defer(playback = true, after)
+            return
+        }
+        if (restoreGate.isRestoring) {
+            // Superseded job still running (clear/fresh queue won and
+            // the queue emptied again): retry once it finishes, with
+            // the play intent preserved across the handover.
+            val intent = restoreGate.playIntent
+            restoreGate.deferSettled {
+                if (intent) restoreGate.requestPlay()
+                restoreQueue(after)
             }
             return
         }
+        val generation = restoreGate.begin()
+        if (after != null) restoreGate.defer(playback = true, after)
         restoreJob = scope.launch {
             try {
                 // Cold decisions (start action, smart shuffle) wait
                 // for persisted settings, bounded: deciding from
                 // defaults is exactly the cold-start bug (item 1).
                 val loadedSettings = PersistedSettings.awaitLoaded(applicationContext)
+                // A clear issued before/during this restore lands
+                // before the read, never after it.
+                pendingClearJob?.join()
                 val persisted = runCatching { repository.loadQueue() }
                     .onFailure { Log.e(TAG, "Restoring persisted queue failed", it) }
                     .getOrNull()
                 if (persisted != null && persisted.tracks.isNotEmpty() &&
-                    queueManager.queue.isEmpty()
+                    queueManager.queue.isEmpty() &&
+                    restoreGate.isCurrent(generation)
                 ) {
-                    restored = true
                     queueManager.restore(
                         tracks = persisted.tracks,
                         originalTracks = persisted.originalTracks,
@@ -2686,6 +2844,7 @@ class PlaybackService : MediaLibraryService() {
                             .getOrDefault(RepeatMode.OFF),
                         suspended = persisted.suspended,
                     )
+                    val restoredOrder = queueManager.queue
                     // The setting is the preference; the persisted
                     // queue value is only the fallback when the load
                     // timed out.
@@ -2693,10 +2852,13 @@ class PlaybackService : MediaLibraryService() {
                         loadedSettings?.smartShuffle ?: persisted.smartShuffle,
                     )
                     val control = ControlBus.settings.value.sanitized()
-                    // An explicit command (pendingPlayIntent / after)
+                    // An explicit command (play intent / after / pause)
                     // always wins; the start action only decides a
                     // plain cold start with no command.
-                    val decision = if (after == null && !pendingPlayIntent) {
+                    val decision = if (after == null &&
+                        !restoreGate.playIntent &&
+                        !restoreGate.autoplaySuppressed
+                    ) {
                         StartActionLogic.decide(control.startAction)
                     } else {
                         null
@@ -2704,31 +2866,55 @@ class PlaybackService : MediaLibraryService() {
                     if (decision?.enableShuffle == true && !queueManager.shuffle) {
                         queueManager.setShuffle(true)
                     }
-                    val wantPlay = pendingPlayIntent ||
-                        (decision?.play == true)
+                    val wantPlay = !restoreGate.autoplaySuppressed &&
+                        (restoreGate.playIntent || decision?.play == true)
+                    val startPositionMs = if (decision?.restartTrack == true) {
+                        0L
+                    } else {
+                        persisted.positionMs
+                    }
+                    // The database already holds exactly this queue:
+                    // skip the full delete+insert rewrite every cold
+                    // start used to pay. Only when identity and meta
+                    // are unchanged — a shuffle/smart-spread, restart
+                    // position or smart-shuffle flip still persists
+                    // fully. The heal flag makes the first later meta
+                    // write a full save, so stale items from deleted
+                    // tracks cannot drift the meta index.
+                    val skipPersist = queueManager.queue === restoredOrder &&
+                        startPositionMs == persisted.positionMs &&
+                        queueManager.smartShuffle == persisted.smartShuffle
+                    if (skipPersist) queuePersistHealPending = true
                     loadQueueIntoPlayer(
                         startIndex = queueManager.currentIndex
                             .coerceAtLeast(0),
-                        startPositionMs = if (decision?.restartTrack == true) {
-                            0L
-                        } else {
-                            persisted.positionMs
-                        },
+                        startPositionMs = startPositionMs,
                         playWhenReady = wantPlay,
+                        skipPersist = skipPersist,
                     )
+                    if (restoreGate.stopRequested) {
+                        // Stop pressed during the restore: land stopped
+                        // with the idle notification dismissed, exactly
+                        // like stopPlayback on a live queue.
+                        player.stop()
+                        setIdleNotificationSuppressed(true)
+                        publishState()
+                    }
                 }
             } finally {
-                pendingPlayIntent = false
-                val pending = pendingRestoreAction
-                pendingRestoreAction = null
-                if (isActive) {
-                    // Arrival order: the action that started the restore,
-                    // then anything queued while it ran. Skipped when the
-                    // service is being destroyed (job cancelled).
-                    runCatching { after?.invoke() }
-                        .onFailure { Log.e(TAG, "Post-restore action failed", it) }
-                    runCatching { pending?.invoke() }
-                        .onFailure { Log.e(TAG, "Queued restore action failed", it) }
+                val finish = restoreGate.finish(generation)
+                if (isActive && finish != null) {
+                    // Arrival order; settled handover callbacks run
+                    // even when superseded. Skipped when the service
+                    // is being destroyed (job cancelled).
+                    finish.actions.forEach { action ->
+                        runCatching { action() }
+                            .onFailure { Log.e(TAG, "Post-restore action failed", it) }
+                    }
+                    finish.settled.forEach { callback ->
+                        runCatching { callback() }
+                            .onFailure { Log.e(TAG, "Restore settled callback failed", it) }
+                    }
                 }
             }
         }
@@ -2829,6 +3015,8 @@ class PlaybackService : MediaLibraryService() {
 
     private fun persistQueue(positionOverrideMs: Long? = null) {
         if (!::player.isInitialized) return
+        // A full save rewrites items+meta together: healed by construction.
+        queuePersistHealPending = false
         if (queueManager.isEmpty && player.mediaItemCount > 0) {
             Log.w(TAG, "Skipping persist: empty manager, player has items")
             return
@@ -2843,6 +3031,7 @@ class PlaybackService : MediaLibraryService() {
         val smartShuffle = queueManager.smartShuffle
         val suspended = queueManager.suspended
         launchPersist(isFull = true) {
+            pendingClearJob?.join()
             runCatching {
                 repository.saveQueue(
                     tracks, original, index, position, shuffle, repeat,
@@ -2858,6 +3047,14 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun persistQueueMeta() {
         if (!::player.isInitialized || queueManager.isEmpty) return
+        if (queuePersistHealPending) {
+            // First meta write after a restore that skipped its full
+            // rewrite: heal once with a full save, so the meta index
+            // can never drift against stale persisted items (deleted
+            // tracks) on the next restore.
+            persistQueue()
+            return
+        }
         val index = queueManager.currentIndex
         val position = player.currentPosition.coerceAtLeast(0L)
         val shuffle = queueManager.shuffle
@@ -2882,6 +3079,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun persistQueueBlocking() {
         if (!::player.isInitialized || queueManager.isEmpty) return
+        queuePersistHealPending = false
         persistJob?.cancel()
         val tracks = queueManager.queue
         val original = queueManager.originalQueue
@@ -3032,7 +3230,9 @@ class PlaybackService : MediaLibraryService() {
             durationMs = state.durationMs,
             queueIndex = state.currentIndex,
             queueCount = state.queue.size,
-            queueHash = state.queue.fold(0L) { acc, t -> acc * 31 + t.id },
+            // Cached by queue-list identity: publishState runs 2x/s
+            // while playing and the fold is O(queue size).
+            queueHash = queueHashCache.hash(state.queue),
             force = force,
         )
     }
@@ -3244,6 +3444,18 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // A seek/natural advance away from the rewrite-captured
+            // track (raw session seeks included) ends the guard's
+            // claim: finish must not yank playback back. Playlist
+            // changes are covered by the queue generation instead.
+            val guard = rewriteGuard
+            if (guard != null && !playerTrimmed &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) &&
+                player.currentMediaItemIndex != guard.capturedQueueIndex
+            ) {
+                guard.userMoved = true
+            }
             // A track change cancels a play/pause fade ramp. Exceptions:
             // a crossfade's own seek (the fade composes with it, both
             // songs keep fading) and playlist changes (loadQueueIntoPlayer
@@ -3402,7 +3614,10 @@ class PlaybackService : MediaLibraryService() {
             // hold this track (no auto-skip, no error surface); the
             // rewrite-finish handler reopens it at the same position.
             val guard = rewriteGuard
-            if (guard != null && queueManager.current?.id == guard.trackId) {
+            if (guard != null && !guard.userMoved &&
+                guard.queueGeneration == queueGeneration &&
+                queueManager.current?.id == guard.trackId
+            ) {
                 guard.errored = true
                 Log.w(TAG, "Player error during file rewrite; holding track", error)
                 publishState(error = null)
@@ -3713,6 +3928,8 @@ class PlaybackService : MediaLibraryService() {
     ): List<Track> {
         val tracks = resolveTracks(items)
         if (tracks.isEmpty()) return tracks
+        restoreGate.supersede()
+        queueGeneration++
         val repeat = queueManager.repeat
         queueManager.setQueue(
             tracks,
@@ -3992,6 +4209,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val added = resolveTracks(expandedItems)
             if (added.isNotEmpty()) {
+                restoreGate.supersede()
                 // Sync manager (appending to whatever the player already
                 // holds) before persisting, preserving shuffle/repeat.
                 val base = if (queueManager.queue.isNotEmpty()) {
@@ -4038,8 +4256,12 @@ class PlaybackService : MediaLibraryService() {
                 throw UnsupportedOperationException("No queue to resume")
             }
             // Sync the manager with what the session is about to play, so a
-            // later persist cannot clear/replace the resumed queue.
-            restored = true
+            // later persist cannot clear/replace the resumed queue. This
+            // supersedes any in-flight restore of the same queue; the
+            // heal flag covers stale items from deleted tracks.
+            restoreGate.supersede()
+            queueGeneration++
+            queuePersistHealPending = true
             queueManager.restore(
                 tracks = persisted.tracks,
                 originalTracks = persisted.originalTracks,
@@ -4074,6 +4296,8 @@ class PlaybackService : MediaLibraryService() {
                 )?.let { (queue, start) ->
                     // Keep our queue manager in sync with what Auto plays,
                     // and persist that queue (not the stale previous one).
+                    restoreGate.supersede()
+                    queueGeneration++
                     val repeat = queueManager.repeat
                     queueManager.setQueue(queue, start)
                     queueManager.repeat = repeat

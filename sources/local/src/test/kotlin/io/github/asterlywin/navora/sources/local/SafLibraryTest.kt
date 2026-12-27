@@ -149,6 +149,46 @@ class SafLibraryTest {
     }
 
     @Test
+    fun `unchanged file reuses known metadata without probing`() = runBlocking {
+        val songUri = library.children(rootUri).getOrThrow()
+            .single { it.name == "song.mp3" }.uri
+        // Fake bytes carry no tags, so these values can only come from
+        // the known map (size 2_048 + mtime match the fake node).
+        val known = mapOf(
+            songUri to io.github.asterlywin.navora.core.media.KnownTrackFile(
+                sizeBytes = 2_048L,
+                dateModifiedMs = 1_700_000_000_000L,
+                title = "Known Title",
+                artist = "Known Artist",
+                albumArtist = "Known Album Artist",
+                album = "Known Album",
+                genre = "Jazz",
+                year = 1999,
+                trackNumber = 4,
+                durationMs = 123_000L,
+            ),
+        )
+        val reused = library.scan(rootUri, known = known).getOrThrow()
+            .tracks.single { it.fileName == "song.mp3" }
+        assertEquals("Known Title", reused.title)
+        assertEquals("Known Artist", reused.artist)
+        assertEquals("Known Album", reused.album)
+        assertEquals(123_000L, reused.durationMs)
+        assertEquals(4, reused.trackNumber)
+
+        // Size changed since the stored row: probe again (fake bytes
+        // yield no tags, so the title falls back to the file name).
+        val changed = library.scan(
+            rootUri,
+            known = known.mapValues {
+                it.value.copy(sizeBytes = it.value.sizeBytes + 1)
+            },
+        ).getOrThrow().tracks.single { it.fileName == "song.mp3" }
+        assertEquals("song", changed.title)
+        assertEquals(0L, changed.durationMs)
+    }
+
+    @Test
     fun `scan without subfolders stays at the root`() = runBlocking {
         val result = library.scan(rootUri, includeSubfolders = false).getOrThrow()
         assertEquals(4, result.tracks.size)

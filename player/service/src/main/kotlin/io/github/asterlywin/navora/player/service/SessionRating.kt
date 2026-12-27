@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
 /**
  * What a media-session rating means for Navora (docs/RATING-fa.md).
  *
- * AIMP evidence (jadx `vn0`/`y8`): its session `onSetRating` only handles
+ * Reference-player evidence (jadx `vn0`/`y8`): its session `onSetRating` only handles
  * the heart style — heart on adds the track to favorites, heart off
  * removes it; star ratings never travel through its session. Navora keeps
  * that heart behaviour and additionally accepts star/percentage ratings
@@ -21,7 +21,7 @@ sealed interface SessionRatingAction {
     /** Set the 0..5 star rating; 0 clears it. */
     data class SetStars(val stars: Int) : SessionRatingAction
 
-    /** Heart on/off: add to / remove from favorites (AIMP behaviour). */
+    /** Heart on/off: add to / remove from favorites (the reference player behaviour). */
     data class SetFavorite(val favorite: Boolean) : SessionRatingAction
 
     data object Unsupported : SessionRatingAction

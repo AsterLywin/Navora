@@ -1,9 +1,11 @@
 package io.github.asterlywin.navora.sources.local
 
 import io.github.asterlywin.navora.core.database.LibraryRepository
+import io.github.asterlywin.navora.core.media.IncrementalScan
 import io.github.asterlywin.navora.core.media.MediaStoreScanner
 import io.github.asterlywin.navora.core.model.ScanRules
 import io.github.asterlywin.navora.core.model.Track
+import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.sources.api.MusicSource
 import io.github.asterlywin.navora.sources.api.SourceCapabilities
 import android.util.Log
@@ -48,9 +50,26 @@ class LocalMusicSource(
         refreshMutex.withLock {
             try {
                 val showHidden = showHiddenFolders()
+                // Incremental rescan: unchanged files (size+mtime match
+                // the stored row) are not re-opened for ReplayGain tags.
+                // One all-tracks DB read replaces one file open per track
+                // on every cold start; if it fails, probe everything as
+                // before rather than failing the scan.
+                val known = try {
+                    IncrementalScan.knownByUri(
+                        repository.allTracksOnce()
+                            .filter { it.source == TrackSource.MEDIASTORE },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Known-track lookup failed, full probe", e)
+                    emptyMap()
+                }
                 val scanned = scanner.scan(
                     forceArtworkReload = forceArtworkReload,
                     showHiddenFolders = showHidden,
+                    known = known,
                 )
                 // Unknown duration (0) is kept: only a known-short track
                 // is skipped. Hidden was already applied in the scanner;

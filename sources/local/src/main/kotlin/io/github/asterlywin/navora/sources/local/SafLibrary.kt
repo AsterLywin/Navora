@@ -9,6 +9,8 @@ import io.github.asterlywin.navora.core.media.ArtworkReloadSignal
 import io.github.asterlywin.navora.core.media.EmbeddedArtworkCache
 import io.github.asterlywin.navora.core.media.EmbeddedArtworkExtractor
 import io.github.asterlywin.navora.core.media.AudioTagCodec
+import io.github.asterlywin.navora.core.media.IncrementalScan
+import io.github.asterlywin.navora.core.media.KnownTrackFile
 import io.github.asterlywin.navora.core.model.ScanRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
@@ -62,7 +64,7 @@ data class SafScanResult(
  * never as a crash. Coroutine cancellation is always rethrown, never swallowed.
  *
  * Tags are read with [MediaMetadataRetriever]. Cover art is per-track like
- * AIMP ("Find in tags", then "Find in file folder"): the embedded picture
+ * Reference-player ("Find in tags", then "Find in file folder"): the embedded picture
  * is extracted once per file version into [EmbeddedArtworkCache] and stored
  * as [Track.artworkUri], with a cover image in the same folder
  * (cover.jpg / folder.jpg / …) as fallback; no MediaStore albumart exists
@@ -159,6 +161,15 @@ class SafLibrary(context: Context) {
         showHiddenFolders: Boolean = true,
         /** W5 skip-short: known-short tracks are dropped; 0 = keep all. */
         skipShortTracksSeconds: Int = 0,
+        /**
+         * Previous scan's tracks of this root by URI (see
+         * [IncrementalScan.knownByUri]). A file whose size+mtime still
+         * match is not probed: its stored tag metadata is reused instead
+         * of creating a MediaMetadataRetriever per file on every cold
+         * start. CUE-segment rows never stand in for file metadata.
+         * Empty = probe everything.
+         */
+        known: Map<String, KnownTrackFile> = emptyMap(),
     ): Result<SafScanResult> = withContext(Dispatchers.IO) {
         try {
             val tree = normalizeTreeUri(rootUri)
@@ -268,12 +279,40 @@ class SafLibrary(context: Context) {
             // Tags are read once per audio file, cue-split or not.
             // MediaMetadataRetriever probing is the scan's bottleneck and
             // was strictly sequential: prefetch with bounded parallelism.
+            // Unchanged files (size+mtime match the stored row) skip the
+            // retriever entirely and reuse the stored tag metadata.
             val metadataCache = mutableMapOf<String, FileMetadata>()
+            val toProbe = ArrayList<CollectedFile>(audio.size)
+            for (file in audio) {
+                val prior = known[file.entry.uri]
+                if (prior != null && !prior.isCueSegment &&
+                    IncrementalScan.isUnchanged(
+                        prior,
+                        file.entry.sizeBytes,
+                        file.entry.lastModifiedMs,
+                    )
+                ) {
+                    metadataCache[file.entry.uri] = FileMetadata(
+                        title = prior.title.takeIf { it.isNotBlank() },
+                        artist = prior.artist.takeIf { it.isNotBlank() },
+                        albumArtist =
+                            prior.albumArtist.takeIf { it.isNotBlank() },
+                        album = prior.album.takeIf { it.isNotBlank() },
+                        genre = prior.genre,
+                        year = prior.year,
+                        trackNumber = prior.trackNumber,
+                        discNumber = prior.discNumber,
+                        durationMs = prior.durationMs,
+                    )
+                } else {
+                    toProbe += file
+                }
+            }
             run {
                 // Chunked: one async per file materialised up to 20k
                 // deferreds before the semaphore let 4 run.
                 val gate = Semaphore(METADATA_WORKERS)
-                for (chunk in audio.chunked(256)) {
+                for (chunk in toProbe.chunked(256)) {
                     currentCoroutineContext().ensureActive()
                     val probed = coroutineScope {
                         chunk.map { file ->

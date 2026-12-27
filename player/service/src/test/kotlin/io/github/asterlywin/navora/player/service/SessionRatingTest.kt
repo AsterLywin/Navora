@@ -55,7 +55,7 @@ class SessionRatingTest {
     }
 
     @Test
-    fun `heart rating toggles favorite like AIMP`() {
+    fun `heart rating toggles favorite like the reference player`() {
         assertEquals(
             SessionRatingAction.SetFavorite(true),
             sessionRatingAction(HeartRating(true)),
