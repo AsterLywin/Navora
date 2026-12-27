@@ -204,6 +204,19 @@ class CloseDragCallbacks(
     val onRelease: (dyPx: Float, velocityYPxPerSec: Float) -> Unit,
 )
 
+/**
+ * Horizontal swipe-to-close (second close mode): a left/right drag
+ * starting on NON-COVER player areas drives the sheet sideways
+ * 1:1; release past ~110dp (or a fling) closes, below it springs
+ * back. On the cover, horizontal drags belong to the carousel, so
+ * this never attaches there.
+ */
+class HorizontalCloseDragCallbacks(
+    val onStart: () -> Unit,
+    val onDrag: (dxPx: Float) -> Unit,
+    val onRelease: (dxPx: Float, velocityXPxPerSec: Float) -> Unit,
+)
+
 @Composable
 fun Modifier.coverGestures(
     enabled: Boolean,
@@ -214,6 +227,17 @@ fun Modifier.coverGestures(
     onTap: (() -> Unit)? = null,
     carouselDrag: CarouselDragCallbacks? = null,
     closeDrag: CloseDragCallbacks? = null,
+    /**
+     * Now-playing cover rule (Aster): a vertical drag that STARTS on
+     * the cover is volume in BOTH directions (up louder, down
+     * quieter) and must never become the swipe-down-to-close sheet
+     * drag; closing by drag belongs to non-cover chrome only. When
+     * true and the scroll slot holds VOLUME/TEMPO, vertical drags
+     * are owned by the scroll action: no close drag, no swipe-down
+     * suppression of volume-down, no vertical swipe/fling dispatch.
+     * Horizontal carousel drags are unaffected (axis-locked).
+     */
+    verticalScrollOwnsDrag: Boolean = false,
 ): Modifier {
     // Same stale-closure trap as the seekbars: pointerInput(actions) only
     // restarts when the assignments change, so read callbacks live.
@@ -281,6 +305,8 @@ fun Modifier.coverGestures(
             var longPressFired = false
             var longPressDead = false
             var carouselDragging = false
+            var verticalLocked = false
+            var horizontalLocked = false
             var closeDragging = false
             var closeDragStartDy = 0f
             val scrollAction = assigned(GestureSlot.SCROLL_VERTICALLY)
@@ -361,10 +387,23 @@ fun Modifier.coverGestures(
                             swipeThreshold, flingMin, flingVelocity,
                         )
                         val flingAction = slot?.let { flingSlot ->
-                            val effectiveSlot = effectiveSwipeSlot(
-                                flingSlot, scrollAction,
-                            )
-                            assigned(effectiveSlot)
+                            if (verticalScrollOwnsDrag &&
+                                (scrollAction == GestureAction.VOLUME ||
+                                    scrollAction == GestureAction.TEMPO) &&
+                                (flingSlot ==
+                                    GestureSlot.SWIPE_TOP_TO_BOTTOM ||
+                                    flingSlot ==
+                                    GestureSlot.SWIPE_BOTTOM_TO_TOP)
+                            ) {
+                                // Cover vertical flick = volume step,
+                                // never a swipe action (close player).
+                                GestureAction.NONE
+                            } else {
+                                val effectiveSlot = effectiveSwipeSlot(
+                                    flingSlot, scrollAction,
+                                )
+                                assigned(effectiveSlot)
+                            }
                         } ?: GestureAction.NONE
                         val duration = change.uptimeMillis - downTime
                         val moved = maxOf(abs(totalDx), abs(totalDy))
@@ -465,6 +504,14 @@ fun Modifier.coverGestures(
                         verticalAssigned
                     }
                     if (claimed) {
+                        // Axis lock: the dominant axis at claim time
+                        // owns the whole gesture, so a volume drag
+                        // cannot turn into a carousel drag (or the
+                        // reverse) mid-finger.
+                        horizontalLocked = abs(totalDx) >= abs(totalDy)
+                        verticalLocked = !horizontalLocked
+                    }
+                    if (claimed) {
                         // A drag is not the second half of a double tap.
                         pendingTap?.cancel()
                         pendingTap = null
@@ -479,7 +526,7 @@ fun Modifier.coverGestures(
                 // and volume (upward scroll) cannot steal it; an
                 // upward drag never starts it, keeping volume-up.
                 val close = currentCloseDrag
-                if (close != null &&
+                if (!verticalScrollOwnsDrag && close != null &&
                     assigned(GestureSlot.SWIPE_TOP_TO_BOTTOM) ==
                     GestureAction.CLOSE_PLAYER &&
                     (closeDragging ||
@@ -501,7 +548,7 @@ fun Modifier.coverGestures(
                 // dragging, the axis is locked horizontal (vertical
                 // volume/close cannot steal it).
                 val carousel = currentCarouselDrag
-                if (carousel != null &&
+                if (!verticalLocked && carousel != null &&
                     (carouselDragging ||
                         (abs(totalDx) >= abs(totalDy) &&
                             carousel.canDrag(totalDx < 0f)))
@@ -512,15 +559,18 @@ fun Modifier.coverGestures(
                 }
                 // Vertical scroll = volume/tempo, stepped continuously
                 // as the finger moves, one haptic tick per step batch.
-                if (abs(totalDy) > abs(totalDx) &&
+                if (!horizontalLocked &&
+                    (verticalLocked || abs(totalDy) > abs(totalDx)) &&
                     (scrollAction == GestureAction.VOLUME ||
                         scrollAction == GestureAction.TEMPO) &&
                     // A downward drag with an assigned swipe-down slot
                     // (close player) must reach the swipe, not spend
-                    // itself on volume-down steps first.
-                    !(totalDy > 0f &&
-                        assigned(GestureSlot.SWIPE_TOP_TO_BOTTOM) !=
-                        GestureAction.NONE)
+                    // itself on volume-down steps first — unless the
+                    // cover rule gives vertical drags to volume.
+                    (verticalScrollOwnsDrag ||
+                        !(totalDy > 0f &&
+                            assigned(GestureSlot.SWIPE_TOP_TO_BOTTOM) !=
+                            GestureAction.NONE))
                 ) {
                     scrollAccumulated += delta.y
                     val steps = GestureClassifier.scrollSteps(
@@ -544,6 +594,15 @@ fun Modifier.coverGestures(
                     totalDx, totalDy, swipeThreshold,
                 ) ?: continue
                 val action = assigned(effectiveSwipeSlot(slot, scrollAction))
+                // Cover rule holds even if the scroll slot was
+                // reassigned away from VOLUME: swipe-down-to-close
+                // never fires from a drag that started on the cover.
+                if (verticalScrollOwnsDrag &&
+                    slot == GestureSlot.SWIPE_TOP_TO_BOTTOM &&
+                    action == GestureAction.CLOSE_PLAYER
+                ) {
+                    continue
+                }
                 if (action != GestureAction.NONE) {
                     dispatch(action, stepSignFor(slot))
                     fired = true
@@ -673,21 +732,36 @@ fun Modifier.transportHold(
 }
 
 /**
- * Sheet-style drag-down-to-close for player chrome (top bar / title
- * block): a downward drag past [thresholdDp] (or a downward fling)
- * closes the player, the reference player pager behaviour in sheet form. Only downward
- * travel counts, so buttons in the row keep their taps and upward /
- * horizontal gestures are untouched.
+ * Sheet close drags for NON-COVER player areas, both modes:
+ * downward (sheet animation) and, when [horizontalCloseDrag] is
+ * given, left/right (sideways sheet). Axis locks on the dominant
+ * direction past touch slop. Attached at the player root, it only
+ * sees drags no child claimed: the cover consumes its vertical
+ * (volume) and horizontal (carousel) drags first, seek/transport/
+ * lyrics consume theirs, so arbitration is by consumption and a
+ * drag starting on the cover can never close the player.
  */
 @Composable
 fun Modifier.dragDownToClose(
     enabled: Boolean = true,
     thresholdDp: Float = 72f,
     closeDrag: CloseDragCallbacks? = null,
+    horizontalCloseDrag: HorizontalCloseDragCallbacks? = null,
+    /**
+     * Down positions (local coords) that must never start a close
+     * drag — the cover bounds. Consumption alone proved racy for
+     * horizontal drags (root detector locked axis before the cover
+     * carousel claimed), so exclusion is by start position: a drag
+     * starting on the cover belongs to the cover, full stop.
+     */
+    excludeDown: ((Offset) -> Boolean)? = null,
     onClose: () -> Unit,
 ): Modifier {
     val currentOnClose by rememberUpdatedState(onClose)
     val currentCloseDrag by rememberUpdatedState(closeDrag)
+    val currentHorizontalCloseDrag by
+        rememberUpdatedState(horizontalCloseDrag)
+    val currentExcludeDown by rememberUpdatedState(excludeDown)
     if (!enabled) return this
     return pointerInput(Unit) {
         val threshold = thresholdDp.dp.toPx()
@@ -697,6 +771,9 @@ fun Modifier.dragDownToClose(
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (down.isConsumed) return@awaitEachGesture
+            if (currentExcludeDown?.invoke(down.position) == true) {
+                return@awaitEachGesture
+            }
             val tracker = VelocityTracker()
             tracker.addPosition(down.uptimeMillis, down.position)
             var totalDx = 0f
@@ -704,13 +781,21 @@ fun Modifier.dragDownToClose(
             var fired = false
             var sheetDragging = false
             var sheetDragStartDy = 0f
+            var horizontalDragging = false
+            var horizontalDragStartDx = 0f
+            var axisLocked = 0 // 0 none, 1 vertical, 2 horizontal
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
                 val change = event.changes.firstOrNull { it.id == down.id }
                     ?: break
                 tracker.addPosition(change.uptimeMillis, change.position)
                 if (!change.pressed) {
-                    if (sheetDragging) {
+                    if (horizontalDragging) {
+                        currentHorizontalCloseDrag?.onRelease(
+                            totalDx - horizontalDragStartDx,
+                            tracker.calculateVelocity().x,
+                        )
+                    } else if (sheetDragging) {
                         // Sheet followed the finger; release decides
                         // close vs spring-back in the host.
                         currentCloseDrag?.onRelease(
@@ -725,11 +810,35 @@ fun Modifier.dragDownToClose(
                     }
                     break
                 }
+                // A child claimed this drag (cover volume/carousel,
+                // seek, lyrics scroll): never steal it for closing.
+                if (change.isConsumed && !sheetDragging &&
+                    !horizontalDragging
+                ) {
+                    break
+                }
                 val delta = change.positionChange()
                 totalDx += delta.x
                 totalDy += delta.y
+                if (axisLocked == 0 &&
+                    maxOf(abs(totalDx), abs(totalDy)) >
+                    viewConfiguration.touchSlop
+                ) {
+                    axisLocked = if (abs(totalDy) > abs(totalDx)) 1 else 2
+                }
+                val horizontal = currentHorizontalCloseDrag
+                if (horizontal != null && axisLocked == 2) {
+                    if (!horizontalDragging) {
+                        horizontalDragging = true
+                        horizontalDragStartDx = totalDx
+                        horizontal.onStart()
+                    }
+                    change.consume()
+                    horizontal.onDrag(totalDx - horizontalDragStartDx)
+                    continue
+                }
                 val close = currentCloseDrag
-                if (close != null && totalDy > 0f &&
+                if (close != null && axisLocked == 1 && totalDy > 0f &&
                     abs(totalDy) > abs(totalDx) &&
                     totalDy > viewConfiguration.touchSlop
                 ) {

@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.ui.TrackRow
 import io.github.asterlywin.navora.core.ui.CloseDragCallbacks
+import io.github.asterlywin.navora.core.ui.HorizontalCloseDragCallbacks
 import io.github.asterlywin.navora.core.ui.playerSheet
 import io.github.asterlywin.navora.core.ui.playerSheetMini
 import io.github.asterlywin.navora.core.ui.rememberPlayerSheetState
@@ -459,6 +461,10 @@ class CarouselPreviewTest {
         compose.waitForIdle()
         compose.onNodeWithText("INFO").assertExists()
         compose.onNodeWithText("Beta Song").assertDoesNotExist()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("که در راه دوستش دارم؟")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("که در راه دوستش دارم؟").assertExists()
         capture("lyrics-inline-english-rtl.png")
         // Long-press: full lyrics section.
@@ -502,8 +508,9 @@ class CarouselPreviewTest {
     }
 
     @Test
-    fun `sheet drag close spring back and mid drag preview`() {
+    fun `cover vertical drag is volume chrome drag closes sheet`() {
         val controller = CarouselFakeController()
+        val volumeSteps = mutableListOf<Int>()
         var closed = false
         var sheetOffset = -1f
         compose.mainClock.autoAdvance = false
@@ -513,6 +520,26 @@ class CarouselPreviewTest {
                 val scope = rememberCoroutineScope()
                 val density = LocalDensity.current.density
                 var open by remember { mutableStateOf(true) }
+                val horizontalCloseDrag = remember {
+                    HorizontalCloseDragCallbacks(
+                        onStart = {},
+                        onDrag = { dx ->
+                            scope.launch { sheet.dragToX(dx) }
+                        },
+                        onRelease = { _, velocityX ->
+                            scope.launch {
+                                val didClose = sheet.settleHorizontal(
+                                    velocityX, density,
+                                    reducedMotion = false,
+                                )
+                                if (didClose) {
+                                    open = false
+                                    closed = true
+                                }
+                            }
+                        },
+                    )
+                }
                 val closeDrag = remember {
                     CloseDragCallbacks(
                         onStart = {},
@@ -577,7 +604,13 @@ class CarouselPreviewTest {
                                         onToggleFavorite = {},
                                         onOpenEqualizer = {},
                                         gesturesEnabled = true,
+                                        onVolumeSteps = {
+                                            volumeSteps += it
+                                        },
+                                        onClosePlayer = {},
                                         closeDrag = closeDrag,
+                                        horizontalCloseDrag =
+                                            horizontalCloseDrag,
                                         sheetState = sheet,
                                     )
                                 }
@@ -589,31 +622,161 @@ class CarouselPreviewTest {
         }
         compose.mainClock.advanceTimeBy(500)
         val cover = compose.onNodeWithContentDescription("Second Album")
-        // Small drag, release: springs back, player stays open.
-        cover.performTouchInput {
-            down(center)
-            // Stepwise: a real finger emits many events; one jump
-            // would be eaten as touch slop by the axis claim.
-            repeat(6) { moveBy(Offset(0f, center.y * 0.06f)) }
-        }
-        compose.mainClock.advanceTimeBy(100)
-        cover.performTouchInput { up() }
-        compose.mainClock.advanceTimeBy(900)
-        assertTrue("small drag must not close", !closed)
-        assertTrue(
-            "sheet springs back to rest, offset=$sheetOffset",
-            sheetOffset in 0f..2f,
-        )
-        // Big drag past threshold: mid-drag preview, then close.
+        // Aster's rule: a downward drag STARTING ON THE COVER is
+        // volume-down, never the close sheet — even a big one.
         cover.performTouchInput {
             down(center)
             repeat(26) { moveBy(Offset(0f, center.y * 0.1f)) }
         }
         compose.mainClock.advanceTimeBy(150)
-        capture("player-sheet-drag-mid.png")
         cover.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(900)
+        assertTrue(
+            "cover drag-down steps volume down: $volumeSteps",
+            volumeSteps.isNotEmpty() && volumeSteps.all { it < 0 },
+        )
+        assertTrue("cover drag-down must not close", !closed)
+        // Upward on the cover is volume-up (symmetric).
+        volumeSteps.clear()
+        cover.performTouchInput {
+            down(center)
+            repeat(10) { moveBy(Offset(0f, -center.y * 0.1f)) }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        cover.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(300)
+        assertTrue(
+            "cover drag-up steps volume up: $volumeSteps",
+            volumeSteps.isNotEmpty() && volumeSteps.all { it > 0 },
+        )
+        assertTrue("cover drag-up must not close", !closed)
+        // Horizontal cover swipe still drives the carousel (next).
+        cover.performTouchInput {
+            down(center)
+            repeat(20) { moveBy(Offset(-center.x * 0.12f, 0f)) }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        cover.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(900)
+        assertTrue(
+            "horizontal cover swipe commits next track, index=" +
+                controller.state.value.currentIndex +
+                " closed=" + closed,
+            controller.state.value.currentIndex == 2,
+        )
+        // Small sideways drag on chrome: sheet follows, springs
+        // back below the 110dp threshold, player stays open.
+        val titleSmall = compose.onAllNodesWithText("Gamma Song")[1]
+        titleSmall.performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(16f, 0f)) }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        titleSmall.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(900)
+        assertTrue("small sideways drag springs back", !closed)
+        // Drag-down starting BELOW the cover (title row chrome)
+        // is the sheet close: mid-drag preview, then close.
+        val title = compose.onAllNodesWithText("Gamma Song")[1]
+        title.performTouchInput {
+            down(center)
+            repeat(60) { moveBy(Offset(0f, 24f)) }
+        }
+        compose.mainClock.advanceTimeBy(150)
+        capture("player-sheet-drag-mid.png")
+        title.performTouchInput { up() }
         compose.mainClock.advanceTimeBy(1200)
-        assertTrue("past-threshold drag closes", closed)
+        assertTrue("chrome drag-down closes", closed)
         capture("player-sheet-closed-mini.png")
+    }
+
+    @Test
+    fun `sideways chrome drag closes cover horizontal is carousel`() {
+        val controller = CarouselFakeController()
+        var closed = false
+        var horizontalDrags = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                val sheet = rememberPlayerSheetState()
+                val scope = rememberCoroutineScope()
+                val density = LocalDensity.current.density
+                var open by remember { mutableStateOf(true) }
+                val horizontalCloseDrag = remember {
+                    HorizontalCloseDragCallbacks(
+                        onStart = {},
+                        onDrag = { dx ->
+                            horizontalDrags++
+                            scope.launch { sheet.dragToX(dx) }
+                        },
+                        onRelease = { _, velocityX ->
+                            scope.launch {
+                                val didClose = sheet.settleHorizontal(
+                                    velocityX, density,
+                                    reducedMotion = false,
+                                )
+                                if (didClose) {
+                                    open = false
+                                    closed = true
+                                }
+                            }
+                        },
+                    )
+                }
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    if (open) {
+                        Box(
+                            Modifier.fillMaxSize().playerSheet(sheet),
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme
+                                    .background,
+                            ) {
+                                NowPlayingScreen(
+                                    controller = controller,
+                                    onToggleFavorite = {},
+                                    onOpenEqualizer = {},
+                                    gesturesEnabled = true,
+                                    onClosePlayer = {},
+                                    horizontalCloseDrag =
+                                        horizontalCloseDrag,
+                                    sheetState = sheet,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        // Horizontal drag ON the cover: carousel, never sideways
+        // close (arbitration by consumption).
+        val cover = compose.onNodeWithContentDescription("Second Album")
+        cover.performTouchInput {
+            down(center)
+            repeat(20) { moveBy(Offset(-center.x * 0.12f, 0f)) }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        cover.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(900)
+        assertTrue(
+            "cover horizontal is carousel",
+            controller.state.value.currentIndex == 2,
+        )
+        assertTrue(
+            "cover horizontal never reaches sideways close",
+            horizontalDrags == 0 && !closed,
+        )
+        // Big sideways drag on chrome (title): closes sideways.
+        val title = compose.onNodeWithText("Gamma Song")
+        title.performTouchInput {
+            down(center)
+            repeat(30) { moveBy(Offset(24f, 0f)) }
+        }
+        compose.mainClock.advanceTimeBy(150)
+        capture("player-sheet-sideways-mid.png")
+        title.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1200)
+        assertTrue("sideways chrome drag closes", closed)
     }
 }

@@ -238,3 +238,16 @@ data class LyricsTranslationEntity(
     val shift: Int = 0,
     val updatedAtMs: Long = 0L,
 )
+
+/**
+ * User-supplied lyrics for one track (imported .lrc, pasted text or
+ * in-app sync editor), stored exactly as LRC/plain text. Takes
+ * precedence over embedded/sidecar lyrics; embedding into the file
+ * stays an explicit separate action.
+ */
+@Entity(tableName = "user_lyrics")
+data class UserLyricsEntity(
+    @PrimaryKey val trackId: Long,
+    val text: String,
+    val updatedAtMs: Long = 0L,
+)

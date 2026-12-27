@@ -46,6 +46,55 @@ object PlayerSheetMotion {
 
     const val SPRING_STIFFNESS = 380f
 
+    // Horizontal swipe-to-close (second close mode, Aster-approved
+    // mock): 1:1 finger follow from non-cover areas, slight rotate
+    // dx/28, scale to 0.94 and fade by the commit threshold.
+    const val H_CLOSE_THRESHOLD_DP = 110f
+    const val H_FLING_CLOSE_DP_PER_SEC = 700f
+    const val H_FLING_MIN_DP = 32f
+    const val H_SCALE_AT_THRESHOLD = 0.94f
+    const val H_ALPHA_AT_THRESHOLD = 0.65f
+    const val H_ROTATE_DIVISOR_DP = 28f
+
+    /** Horizontal release decision: past threshold, or a same-
+     *  direction fling; a flick back toward centre never closes. */
+    fun shouldCloseHorizontal(
+        offsetXPx: Float,
+        velocityXPxPerSec: Float,
+        density: Float,
+    ): Boolean {
+        val threshold = H_CLOSE_THRESHOLD_DP * density
+        if (kotlin.math.abs(offsetXPx) >= threshold) return true
+        val flingMin = H_FLING_MIN_DP * density
+        val flingVelocity = H_FLING_CLOSE_DP_PER_SEC * density
+        return kotlin.math.abs(offsetXPx) >= flingMin &&
+            kotlin.math.abs(velocityXPxPerSec) >= flingVelocity &&
+            (offsetXPx > 0f) == (velocityXPxPerSec > 0f)
+    }
+
+    /** 0 at rest, 1 at the horizontal commit threshold. */
+    fun horizontalFrac(offsetXPx: Float, density: Float): Float =
+        if (density <= 0f) {
+            0f
+        } else {
+            (kotlin.math.abs(offsetXPx) /
+                (H_CLOSE_THRESHOLD_DP * density)).coerceIn(0f, 1f)
+        }
+
+    fun horizontalScale(frac: Float): Float =
+        1f - (1f - H_SCALE_AT_THRESHOLD) * frac.coerceIn(0f, 1f)
+
+    fun horizontalAlpha(frac: Float): Float =
+        1f - (1f - H_ALPHA_AT_THRESHOLD) * frac.coerceIn(0f, 1f)
+
+    /** Mock rotation: dx(dp)/28 degrees, sign follows the drag. */
+    fun horizontalRotationDeg(offsetXPx: Float, density: Float): Float =
+        if (density <= 0f) {
+            0f
+        } else {
+            offsetXPx / density / H_ROTATE_DIVISOR_DP
+        }
+
     /**
      * Release decision: close when the projected resting point
      * (offset + velocity projection) passes the threshold, or on a
@@ -98,6 +147,15 @@ object PlayerSheetMotion {
  */
 class PlayerSheetState {
     val offsetPx = Animatable(0f)
+
+    /** Horizontal close-mode offset; same draw-phase-only rule. */
+    val offsetXPx = Animatable(0f)
+    var widthPx: Float = 0f
+        private set
+
+    fun onWidthChanged(widthPx: Int) {
+        if (widthPx > 0) this.widthPx = widthPx.toFloat()
+    }
 
     var heightPx: Float = 0f
         private set
@@ -160,8 +218,45 @@ class PlayerSheetState {
         }
     }
 
+    /** Horizontal finger-follow (either direction). */
+    suspend fun dragToX(offsetXPx: Float) {
+        this.offsetXPx.snapTo(offsetXPx)
+    }
+
+    /** Horizontal settle: close slides out sideways, else springs
+     *  back to centre. Returns true when the sheet closed. */
+    suspend fun settleHorizontal(
+        velocityXPxPerSec: Float,
+        density: Float,
+        reducedMotion: Boolean,
+    ): Boolean {
+        val close = PlayerSheetMotion.shouldCloseHorizontal(
+            offsetXPx.value, velocityXPxPerSec, density,
+        )
+        val target = if (close) {
+            val sign = if (offsetXPx.value < 0f) -1f else 1f
+            sign * maxOf(widthPx, 1f)
+        } else {
+            0f
+        }
+        if (reducedMotion) {
+            offsetXPx.snapTo(target)
+        } else {
+            offsetXPx.animateTo(
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = TransportMotion.DAMPING_RATIO,
+                    stiffness = PlayerSheetMotion.SPRING_STIFFNESS,
+                ),
+                initialVelocity = velocityXPxPerSec,
+            )
+        }
+        return close
+    }
+
     suspend fun reset() {
         offsetPx.snapTo(0f)
+        offsetXPx.snapTo(0f)
     }
 }
 
@@ -174,18 +269,34 @@ fun rememberPlayerSheetState(): PlayerSheetState =
  * corners, all read inside the graphicsLayer lambda.
  */
 fun Modifier.playerSheet(state: PlayerSheetState): Modifier = this
-    .onSizeChanged { state.onHeightChanged(it.height) }
+    .onSizeChanged {
+        state.onHeightChanged(it.height)
+        state.onWidthChanged(it.width)
+    }
     .graphicsLayer {
         val progress = state.progress
         translationY = state.offsetPx.value
-        val scale = PlayerSheetMotion.sheetScale(progress)
+        translationX = state.offsetXPx.value
+        val hFrac = PlayerSheetMotion.horizontalFrac(
+            state.offsetXPx.value, density,
+        )
+        val scale = minOf(
+            PlayerSheetMotion.sheetScale(progress),
+            PlayerSheetMotion.horizontalScale(hFrac),
+        )
         scaleX = scale
         scaleY = scale
-        alpha = PlayerSheetMotion.sheetAlpha(progress)
+        alpha = minOf(
+            PlayerSheetMotion.sheetAlpha(progress),
+            PlayerSheetMotion.horizontalAlpha(hFrac),
+        )
+        rotationZ = PlayerSheetMotion.horizontalRotationDeg(
+            state.offsetXPx.value, density,
+        )
         shape = RoundedCornerShape(
             PlayerSheetMotion.sheetCornerDp(progress).dp,
         )
-        clip = progress > 0f
+        clip = progress > 0f || hFrac > 0f
     }
 
 /** Cover depth scale, synced with the sheet progress. */
@@ -203,7 +314,10 @@ fun Modifier.playerSheetCover(state: PlayerSheetState?): Modifier =
 /** Mini-player entrance synced with the sheet exit. */
 fun Modifier.playerSheetMini(state: PlayerSheetState): Modifier =
     graphicsLayer {
-        val mini = PlayerSheetMotion.miniProgress(state.progress)
+        val mini = maxOf(
+            PlayerSheetMotion.miniProgress(state.progress),
+            PlayerSheetMotion.horizontalFrac(state.offsetXPx.value, density),
+        )
         alpha = mini
         translationY = (1f - mini) *
             PlayerSheetMotion.MINI_RISE_DP.dp.toPx()

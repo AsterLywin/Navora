@@ -117,6 +117,7 @@ import io.github.asterlywin.navora.core.ui.SelectionActionBar
 import io.github.asterlywin.navora.core.ui.SelectionHeader
 import io.github.asterlywin.navora.core.ui.SelectionToolbarState
 import io.github.asterlywin.navora.core.ui.CloseDragCallbacks
+import io.github.asterlywin.navora.core.ui.HorizontalCloseDragCallbacks
 import io.github.asterlywin.navora.core.ui.playerSheet
 import io.github.asterlywin.navora.core.ui.playerSheetMini
 import io.github.asterlywin.navora.core.ui.rememberPlayerSheetState
@@ -238,6 +239,33 @@ internal fun NavoraApp(
                 scope.launch {
                     val closed = playerSheet.settle(
                         velocityYPxPerSec = velocityY,
+                        density = sheetDensity,
+                        reducedMotion = sheetReducedMotion,
+                    )
+                    if (closed) nowPlayingOpen = false
+                    sheetActive = false
+                }
+            },
+        )
+    }
+    var sheetDragBaseXPx by remember { mutableStateOf(0f) }
+    val sheetHorizontalCloseDrag = remember(
+        playerSheet, sheetReducedMotion,
+    ) {
+        HorizontalCloseDragCallbacks(
+            onStart = {
+                sheetActive = true
+                sheetDragBaseXPx = playerSheet.offsetXPx.value
+            },
+            onDrag = { dxPx ->
+                scope.launch {
+                    playerSheet.dragToX(sheetDragBaseXPx + dxPx)
+                }
+            },
+            onRelease = { _, velocityX ->
+                scope.launch {
+                    val closed = playerSheet.settleHorizontal(
+                        velocityXPxPerSec = velocityX,
                         density = sheetDensity,
                         reducedMotion = sheetReducedMotion,
                     )
@@ -2436,6 +2464,7 @@ internal fun NavoraApp(
                     onGoToPlaylist = { openManager("QUEUE") },
                     onClosePlayer = { closePlayerAnimated() },
                     closeDrag = sheetCloseDrag,
+                    horizontalCloseDrag = sheetHorizontalCloseDrag,
                     sheetState = playerSheet,
                     )
                     }

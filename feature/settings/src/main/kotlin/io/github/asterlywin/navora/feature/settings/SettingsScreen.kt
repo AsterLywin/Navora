@@ -1418,6 +1418,26 @@ fun SettingsScreen(
                         R.string.settings_gestures_enabled_desc,
                         settings.gesturesEnabled,
                     ) { set(settings.copy(gesturesEnabled = it)) },
+                    info(
+                        "gesture_guide_close_down",
+                        R.string.settings_gesture_guide_close_down,
+                        summaryText = stringResource(R.string.settings_gesture_guide_close_down_desc),
+                    ),
+                    info(
+                        "gesture_guide_close_side",
+                        R.string.settings_gesture_guide_close_side,
+                        summaryText = stringResource(R.string.settings_gesture_guide_close_side_desc),
+                    ),
+                    info(
+                        "gesture_guide_cover_volume",
+                        R.string.settings_gesture_guide_cover_volume,
+                        summaryText = stringResource(R.string.settings_gesture_guide_cover_volume_desc),
+                    ),
+                    info(
+                        "gesture_guide_cover_carousel",
+                        R.string.settings_gesture_guide_cover_carousel,
+                        summaryText = stringResource(R.string.settings_gesture_guide_cover_carousel_desc),
+                    ),
                     choice(
                         "gesture_swipe_ltr", R.string.settings_gesture_swipe_ltr,
                         GestureAction.entries,

@@ -52,6 +52,24 @@ class LyricsSaveTest {
     }
 
     @Test
+    fun `translation embed text inherits original timestamps`() {
+        val doc = LrcParser.parse("[00:10.00]one\n[00:20.50]two")
+        assertEquals(
+            "[00:10.00]یک\n[00:20.50]دو",
+            translationTextForEmbed(doc, listOf("یک", "دو"), "یک\nدو"),
+        )
+        val plainDoc = LrcParser.parse("one\ntwo")
+        assertEquals(
+            "یک\nدو",
+            translationTextForEmbed(plainDoc, listOf("یک", "دو"), "یک\nدو"),
+        )
+        assertEquals(
+            "یک\nدو",
+            plainTranslationText("[00:10.00]یک\n[00:20.50]دو"),
+        )
+    }
+
+    @Test
     fun `local plain lyrics save as plain text`() {
         val doc = LrcParser.parse("خط یک\nخط دو")
         assertFalse(doc.isSynced)

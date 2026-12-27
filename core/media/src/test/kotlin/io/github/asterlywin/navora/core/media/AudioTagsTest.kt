@@ -459,6 +459,74 @@ class AudioTagsTest {
     }
 
     @Test
+    fun `translation embed round trip preserves original every format`() {
+        val synced = "[00:01.00]ترجمه خط یک\n[00:03.50]ترجمه خط دو"
+        val samples = listOf(
+            sampleMp3(), sampleMp3(3), sampleFlac(),
+            sampleOggVorbis(), sampleOggOpus(), sampleMp4(), sampleWav(),
+        )
+        for (sample in samples) {
+            val before = AudioTagCodec.read(sample)
+            val output = successBytes(
+                AudioTagCodec.write(
+                    sample,
+                    TagChanges(lyricsTranslation = synced),
+                ),
+            )
+            val after = AudioTagCodec.read(output)
+            assertEquals(
+                "format ${before.format} original preserved",
+                before.lyrics, after.lyrics,
+            )
+            assertTrue(
+                "format ${before.format} translation read back: " +
+                    after.lyricsTranslation,
+                after.lyricsTranslation.contains("ترجمه خط یک") &&
+                    after.lyricsTranslation.contains("ترجمه خط دو"),
+            )
+            // Editing original afterwards keeps the translation.
+            val edited = successBytes(
+                AudioTagCodec.write(
+                    output, TagChanges(lyrics = "متن تازه"),
+                ),
+            )
+            val reread = AudioTagCodec.read(edited)
+            assertEquals("متن تازه", reread.lyrics)
+            assertTrue(
+                "format ${before.format} translation kept",
+                reread.lyricsTranslation.contains("ترجمه خط یک"),
+            )
+            // Removing translation keeps original.
+            val removed = successBytes(
+                AudioTagCodec.write(
+                    edited, TagChanges(lyricsTranslation = ""),
+                ),
+            )
+            val final = AudioTagCodec.read(removed)
+            assertEquals("متن تازه", final.lyrics)
+            assertEquals("", final.lyricsTranslation)
+        }
+    }
+
+    @Test
+    fun `mp3 translation frames carry fas language and descriptor`() {
+        val output = successBytes(
+            AudioTagCodec.write(
+                sampleMp3(),
+                TagChanges(
+                    lyricsTranslation =
+                        "[00:01.00]ترجمه\n[00:02.00]خط دوم",
+                ),
+            ),
+        )
+        val text = String(output, Charsets.ISO_8859_1)
+        assertTrue(text.contains("USLT"))
+        assertTrue(text.contains("SYLT"))
+        assertTrue(text.contains("fas"))
+        assertTrue(text.contains("translation"))
+    }
+
+    @Test
     fun `mp3 write only title preserves artist unknown frame and audio`() {
         val original = sampleMp3()
         val output = successBytes(

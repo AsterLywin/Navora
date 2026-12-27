@@ -24,6 +24,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.sin
+import kotlin.math.log10
 import kotlin.math.sqrt
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -156,13 +157,32 @@ object WaveformPeaks {
     }
 
     /**
-     * Fixed perceptual scale: absolute peak -> bar height. A bucket's
-     * height depends only on its own peak, so progressive publishing
-     * never rescales bars already on screen (normalize-to-max did).
-     * sqrt lifts quiet passages the way the reference player's waveform reads.
+     * Fixed perceptual scale: bucket level -> bar height on a dB
+     * scale with a -45 dB floor. A bucket's height depends only on
+     * its own level, so progressive publishing never rescales bars
+     * already on screen (normalize-to-max did). The old sqrt scale
+     * saturated: mastered music peaks near 1.0 in almost every
+     * 180 ms window, so ~90% of bars read equally tall (Aster).
+     * Bucket levels are now an RMS+peak mix (see [PeakAccumulator])
+     * and dB mapping keeps quiet/loud passages visibly apart:
+     * level 0.09 -> ~0.54, 0.25 -> ~0.73, 0.5 -> ~0.87, 1 -> 1.
      */
-    fun displayAmp(peak: Float): Float =
-        (0.08f + 0.92f * sqrt(peak.coerceIn(0f, 1f))).coerceIn(0.08f, 1f)
+    fun displayAmp(level: Float): Float {
+        val v = level.coerceIn(0f, 1f)
+        if (v <= 0f) return 0.08f
+        val db = 20f * log10(v)
+        return (0.08f + 0.92f * ((db + 45f) / 45f))
+            .coerceIn(0.08f, 1f)
+    }
+
+    /**
+     * Bucket level from window statistics: mostly RMS (how loud the
+     * passage actually is) with a peak component (transients still
+     * show). Pure max saturated every bucket of mastered music.
+     */
+    fun bucketLevel(rms: Float, peak: Float): Float =
+        (0.75f * rms.coerceIn(0f, 1f) +
+            0.25f * peak.coerceIn(0f, 1f)).coerceIn(0f, 1f)
 
     /**
      * Bars for the first [filledBuckets] decoded buckets; bars whose
@@ -221,7 +241,8 @@ object WaveformPeaks {
         return lower.startsWith("http://") || lower.startsWith("https://")
     }
 
-    private const val CACHE_VERSION: Byte = 2
+    // v3: bucket values are RMS+peak levels, not raw peaks.
+    private const val CACHE_VERSION: Byte = 3
 
     /**
      * Stable cache key for one file version: same uri with a different
@@ -307,24 +328,41 @@ object WaveformPeaks {
     private fun frac(value: Float): Float = value - kotlin.math.floor(value)
 }
 
-/** Accumulates per-frame peaks into time buckets by track fraction. */
+/**
+ * Accumulates per-frame levels into time buckets by track fraction.
+ * Each bucket keeps peak + sum-of-squares + frame count; the
+ * published value is [WaveformPeaks.bucketLevel] (RMS+peak mix), so
+ * a quiet verse and a loud chorus differ even when both peak near
+ * full scale — pure per-window max made bars uniform (Aster).
+ */
 class PeakAccumulator(private val bucketCount: Int = WaveformPeaks.BUCKET_COUNT) {
-    private val buckets = FloatArray(bucketCount.coerceAtLeast(0))
+    private val peaks = FloatArray(bucketCount.coerceAtLeast(0))
+    private val sumSquares = DoubleArray(bucketCount.coerceAtLeast(0))
+    private val counts = LongArray(bucketCount.coerceAtLeast(0))
     var framesSeen: Long = 0
         private set
 
     fun add(peak: Float, fraction: Double) {
-        if (buckets.isEmpty() || !peak.isFinite()) return
-        val index = (fraction.coerceIn(0.0, 0.999999) * buckets.size).toInt()
+        if (peaks.isEmpty() || !peak.isFinite()) return
+        val index = (fraction.coerceIn(0.0, 0.999999) * peaks.size).toInt()
         val value = peak.coerceIn(0f, 1f)
-        if (value > buckets[index]) buckets[index] = value
+        if (value > peaks[index]) peaks[index] = value
+        sumSquares[index] += value.toDouble() * value
+        counts[index]++
         framesSeen++
     }
 
-    /** Absolute bucket peaks so far (copy; safe to publish). */
-    fun snapshot(): FloatArray = buckets.copyOf()
+    /** Bucket levels so far (copy; safe to publish). */
+    fun snapshot(): FloatArray = FloatArray(peaks.size) { i ->
+        if (counts[i] == 0L) {
+            0f
+        } else {
+            val rms = sqrt(sumSquares[i] / counts[i]).toFloat()
+            WaveformPeaks.bucketLevel(rms, peaks[i])
+        }
+    }
 
-    val hasSignal: Boolean get() = buckets.any { it > 0f }
+    val hasSignal: Boolean get() = peaks.any { it > 0f }
 }
 
 private val memoryCache = object : LinkedHashMap<String, FloatArray>(
@@ -789,11 +827,12 @@ private fun accumulateBuffer(
     // is far shorter than a bucket, so this never shifts a peak across
     // a bucket boundary in practice.
     val fraction = (info.presentationTimeUs - segmentStartUs) / spanUs
-    // One add per buffer: every frame shares the buffer's bucket.
-    var peak = 0f
+    // Per-frame adds: the accumulator needs the RMS of the window,
+    // not just its max (max-only saturated every bar).
     var frame = 0
     while (frame < frames) {
         val base = info.offset + frame * frameBytes
+        var peak = 0f
         for (ch in 0 until channels) {
             val offset = base + ch * bytesPerSample
             val value = when (pcmEncoding) {
@@ -805,9 +844,9 @@ private fun accumulateBuffer(
             }
             if (value.isFinite() && value > peak) peak = value
         }
+        accumulator.add(peak, fraction)
         frame++
     }
-    accumulator.add(peak, fraction)
 }
 
 private const val TIMEOUT_US = 2_000L

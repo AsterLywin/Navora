@@ -123,6 +123,7 @@ class LibraryRepository(
     private val queueDao get() = db.queueDao()
     private val bookmarkDao get() = db.bookmarkDao()
     private val lyricsTranslationDao get() = db.lyricsTranslationDao()
+    private val userLyricsDao get() = db.userLyricsDao()
 
     fun observeTracks(): Flow<List<Track>> =
         trackDao.observeAll().map { list -> list.map { it.toTrack() } }
@@ -820,6 +821,32 @@ class LibraryRepository(
 
     suspend fun deleteLyricsTranslation(trackId: Long) =
         lyricsTranslationDao.delete(trackId)
+
+    // User-supplied lyrics (import / paste / sync editor) -----------
+
+    fun observeUserLyrics(trackId: Long): Flow<UserLyricsEntity?> =
+        userLyricsDao.observe(trackId)
+
+    suspend fun userLyrics(trackId: Long): UserLyricsEntity? =
+        userLyricsDao.get(trackId)
+
+    /** Blank text deletes — never store an empty row. */
+    suspend fun saveUserLyrics(trackId: Long, text: String) {
+        if (text.isBlank()) {
+            userLyricsDao.delete(trackId)
+        } else {
+            userLyricsDao.upsert(
+                UserLyricsEntity(
+                    trackId = trackId,
+                    text = text.take(MAX_TRANSLATION_CHARS),
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    suspend fun deleteUserLyrics(trackId: Long) =
+        userLyricsDao.delete(trackId)
 
     /**
      * Bookmark toggle-off: remove every USER bookmark of [trackId]

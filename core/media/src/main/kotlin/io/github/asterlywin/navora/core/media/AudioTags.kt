@@ -53,6 +53,8 @@ data class AudioTags(
     val trackNumber: Int = 0,
     val discNumber: Int = 0,
     val lyrics: String = "",
+    /** Persian lyrics translation (USLT/SYLT fas, LYRICS:fa, freeform). */
+    val lyricsTranslation: String = "",
     /** Comment/description tag (COMM / ©cmt / COMMENT). YouTube rips
      *  carry the watch URL here — the cover editor's thumbnail fetch
      *  reads it. Read-only: edits never rewrite it. */
@@ -76,7 +78,7 @@ data class AudioTags(
             composer == other.composer && lyricist == other.lyricist &&
             year == other.year &&
             trackNumber == other.trackNumber && discNumber == other.discNumber &&
-            lyrics == other.lyrics && comment == other.comment &&
+            lyrics == other.lyrics && lyricsTranslation == other.lyricsTranslation && comment == other.comment &&
             (artwork?.contentEquals(other.artwork) ?: (other.artwork == null)) &&
             artworkMimeType == other.artworkMimeType && format == other.format &&
             editable == other.editable && durationMs == other.durationMs &&
@@ -97,6 +99,7 @@ data class AudioTags(
         result = 31 * result + trackNumber
         result = 31 * result + discNumber
         result = 31 * result + lyrics.hashCode()
+        result = 31 * result + lyricsTranslation.hashCode()
         result = 31 * result + comment.hashCode()
         result = 31 * result + (artwork?.contentHashCode() ?: 0)
         result = 31 * result + (artworkMimeType?.hashCode() ?: 0)
@@ -128,6 +131,7 @@ data class TagChanges(
     val trackNumber: Int? = null,
     val discNumber: Int? = null,
     val lyrics: String? = null,
+    val lyricsTranslation: String? = null,
     val artwork: ByteArray? = null,
     val artworkMimeType: String? = null,
     val removeArtwork: Boolean = false,
@@ -140,7 +144,7 @@ data class TagChanges(
             composer == other.composer && lyricist == other.lyricist &&
             year == other.year &&
             trackNumber == other.trackNumber && discNumber == other.discNumber &&
-            lyrics == other.lyrics &&
+            lyrics == other.lyrics && lyricsTranslation == other.lyricsTranslation &&
             (artwork?.contentEquals(other.artwork) ?: (other.artwork == null)) &&
             artworkMimeType == other.artworkMimeType &&
             removeArtwork == other.removeArtwork
@@ -158,6 +162,7 @@ data class TagChanges(
         result = 31 * result + (trackNumber ?: 0)
         result = 31 * result + (discNumber ?: 0)
         result = 31 * result + (lyrics?.hashCode() ?: 0)
+        result = 31 * result + (lyricsTranslation?.hashCode() ?: 0)
         result = 31 * result + (artwork?.contentHashCode() ?: 0)
         result = 31 * result + (artworkMimeType?.hashCode() ?: 0)
         result = 31 * result + removeArtwork.hashCode()
@@ -281,6 +286,7 @@ object AudioTagCodec {
         composer = changes.composer?.trim(),
         lyricist = changes.lyricist?.trim(),
         lyrics = changes.lyrics?.trim(),
+        lyricsTranslation = changes.lyricsTranslation?.trim(),
         artworkMimeType = changes.artworkMimeType?.trim()?.lowercase(),
     )
 
@@ -288,7 +294,7 @@ object AudioTagCodec {
         c.title == null && c.artist == null && c.album == null && c.albumArtist == null &&
             c.genre == null && c.composer == null && c.lyricist == null &&
             c.year == null &&
-            c.trackNumber == null && c.discNumber == null && c.lyrics == null &&
+            c.trackNumber == null && c.discNumber == null && c.lyrics == null && c.lyricsTranslation == null &&
             c.artwork == null && c.artworkMimeType == null && !c.removeArtwork
 
     private fun validateChanges(c: TagChanges): String? {
@@ -298,6 +304,7 @@ object AudioTagCodec {
         )
         if (texts.any { it != null && it.length > MAX_TEXT_CHARS }) return "text field too long"
         if (c.lyrics != null && c.lyrics.length > MAX_LYRICS_CHARS) return "lyrics too long"
+        if (c.lyricsTranslation != null && c.lyricsTranslation.length > MAX_LYRICS_CHARS) return "lyrics translation too long"
         if (c.year != null && c.year !in 0..9999) return "year out of range"
         if (c.trackNumber != null && c.trackNumber !in 0..9999) return "track number out of range"
         if (c.discNumber != null && c.discNumber !in 0..9999) return "disc number out of range"
@@ -323,6 +330,7 @@ object AudioTagCodec {
             !textEq(c.genre, current.genre) || !textEq(c.composer, current.composer) ||
             !textEq(c.lyricist, current.lyricist) ||
             !(c.lyrics == null || lyricsMatch(c.lyrics, current.lyrics, format)) ||
+            !(c.lyricsTranslation == null || lyricsMatch(c.lyricsTranslation, current.lyricsTranslation, format)) ||
             !intEq(c.year, current.year) || !intEq(c.trackNumber, current.trackNumber) ||
             !intEq(c.discNumber, current.discNumber)
         ) {
@@ -364,6 +372,11 @@ object AudioTagCodec {
                 after.lyrics == before.lyrics
             } else {
                 lyricsMatch(c.lyrics, after.lyrics, format)
+            }) ||
+            !(if (c.lyricsTranslation == null) {
+                after.lyricsTranslation == before.lyricsTranslation
+            } else {
+                lyricsMatch(c.lyricsTranslation, after.lyricsTranslation, format)
             }) ||
             !intOk(c.year, before.year, after.year) ||
             !intOk(c.trackNumber, before.trackNumber, after.trackNumber) ||
@@ -527,6 +540,7 @@ object AudioTagCodec {
         var trackNumber: Int = 0
         var discNumber: Int = 0
         var lyrics: String = ""
+        var lyricsTranslation: String = ""
         var comment: String = ""
         var artwork: ByteArray? = null
         var artworkMimeType: String? = null
@@ -540,7 +554,7 @@ object AudioTagCodec {
             title = title, artist = artist, album = album, albumArtist = albumArtist,
             genre = genre, composer = composer, lyricist = lyricist,
             year = year, trackNumber = trackNumber,
-            discNumber = discNumber, lyrics = lyrics, comment = comment,
+            discNumber = discNumber, lyrics = lyrics, lyricsTranslation = lyricsTranslation, comment = comment,
             artwork = artwork,
             artworkMimeType = artworkMimeType, format = format, editable = editable,
             // Hostile TLEN/mvhd/granule values overflowed into negative or
@@ -565,6 +579,7 @@ object AudioTagCodec {
             if (trackNumber == 0) trackNumber = other.trackNumber
             if (discNumber == 0) discNumber = other.discNumber
             if (lyrics.isEmpty()) lyrics = other.lyrics
+            if (lyricsTranslation.isEmpty()) lyricsTranslation = other.lyricsTranslation
             if (comment.isEmpty()) comment = other.comment
             if (artwork == null) {
                 artwork = other.artwork
@@ -859,6 +874,7 @@ object AudioTagCodec {
         var bestArtworkMime: String? = null
         var bestArtworkIsFront = false
         var syncedLyrics = ""
+        var syncedTranslation = ""
 
         for (frame in frames) {
             when (frame.id) {
@@ -903,14 +919,22 @@ object AudioTagCodec {
                         (decodeId3Text(frame.payload).firstOrNull() ?: "")
                             .trim().toLongOrNull()?.coerceAtLeast(0) ?: 0L
                 }
-                "USLT" -> if (fields.lyrics.isEmpty()) {
+                "USLT" -> if (isTranslationFrame(frame)) {
+                    if (fields.lyricsTranslation.isEmpty()) {
+                        fields.lyricsTranslation = parseUslt(frame.payload)
+                    }
+                } else if (fields.lyrics.isEmpty()) {
                     fields.lyrics = parseUslt(frame.payload)
                 }
                 // COMM shares USLT's encoding+language+descriptor shape.
                 "COMM" -> if (fields.comment.isEmpty()) {
                     fields.comment = parseUslt(frame.payload)
                 }
-                "SYLT" -> if (syncedLyrics.isEmpty()) {
+                "SYLT" -> if (isTranslationFrame(frame)) {
+                    if (syncedTranslation.isEmpty()) {
+                        syncedTranslation = parseSylt(frame.payload)
+                    }
+                } else if (syncedLyrics.isEmpty()) {
                     syncedLyrics = parseSylt(frame.payload)
                 }
                 "APIC" -> {
@@ -927,10 +951,38 @@ object AudioTagCodec {
         }
         // Synced lyrics win over plain USLT: only they can highlight.
         if (syncedLyrics.isNotEmpty()) fields.lyrics = syncedLyrics
+        if (syncedTranslation.isNotEmpty()) {
+            fields.lyricsTranslation = syncedTranslation
+        }
         fields.year = if (yearFromTdrc != 0) yearFromTdrc else yearFromTyer
         fields.artwork = bestArtwork
         fields.artworkMimeType = bestArtworkMime
         return fields
+    }
+
+    /** Language + descriptor of a USLT/SYLT payload (translation tag). */
+    private fun id3LangDescriptor(payload: ByteArray, descriptorStart: Int): Pair<String, String> {
+        if (payload.size < descriptorStart) return "" to ""
+        val encoding = payload.u8(0)
+        val language = payload.ascii(1, 3).lowercase()
+        val textStart = findTerminator(payload, descriptorStart, encoding)
+        val termBytes = if (encoding == 1 || encoding == 2) 2 else 1
+        val descriptor = if (textStart - termBytes > descriptorStart) {
+            decodeId3String(
+                payload.copyOfRange(descriptorStart, textStart - termBytes),
+                encoding,
+            ).replace("\u0000", "").trim().lowercase()
+        } else {
+            ""
+        }
+        return language to descriptor
+    }
+
+    private fun isTranslationFrame(frame: Id3Frame): Boolean {
+        if (frame.id != "USLT" && frame.id != "SYLT") return false
+        val start = if (frame.id == "SYLT") 6 else 4
+        val (language, descriptor) = id3LangDescriptor(frame.payload, start)
+        return language == "fas" || descriptor == "translation"
     }
 
     private fun parseUslt(payload: ByteArray): String {
@@ -1011,18 +1063,24 @@ object AudioTagCodec {
         return out.toByteArray()
     }
 
-    private fun encodeUsltPayload(version: Int, lyrics: String): ByteArray {
+    private fun encodeUsltPayload(version: Int, lyrics: String, language: String = "eng", descriptor: String = ""): ByteArray {
         val out = ByteArrayOutputStream()
         if (version == 4) {
             out.write(3)
-            out.write("eng".toByteArray(Charsets.US_ASCII))
-            out.write(0) // empty descriptor
+            out.write(language.toByteArray(Charsets.US_ASCII))
+            out.write(descriptor.toByteArray(Charsets.UTF_8))
+            out.write(0)
             out.write(lyrics.toByteArray(Charsets.UTF_8))
         } else {
             out.write(1)
-            out.write("eng".toByteArray(Charsets.US_ASCII))
+            out.write(language.toByteArray(Charsets.US_ASCII))
+            if (descriptor.isNotEmpty()) {
+                out.write(0xFF)
+                out.write(0xFE)
+                out.write(descriptor.toByteArray(Charset.forName("UTF-16LE")))
+            }
             out.write(0)
-            out.write(0) // empty UTF-16 descriptor
+            out.write(0) // UTF-16 descriptor terminator
             out.write(0xFF)
             out.write(0xFE)
             out.write(lyrics.toByteArray(Charset.forName("UTF-16LE")))
@@ -1040,14 +1098,17 @@ object AudioTagCodec {
     private fun encodeSyltPayload(
         version: Int,
         lines: List<Pair<Long, String>>,
+        language: String = "eng",
+        descriptor: String = "",
     ): ByteArray {
         val out = ByteArrayOutputStream()
         if (version == 4) {
             out.write(3) // UTF-8
-            out.write("eng".toByteArray(Charsets.US_ASCII))
+            out.write(language.toByteArray(Charsets.US_ASCII))
             out.write(2) // timestamps are milliseconds
             out.write(1) // content type: lyrics
-            out.write(0) // empty descriptor
+            out.write(descriptor.toByteArray(Charsets.UTF_8))
+            out.write(0)
             for ((timeMs, text) in lines) {
                 out.write(text.toByteArray(Charsets.UTF_8))
                 out.write(0)
@@ -1055,11 +1116,16 @@ object AudioTagCodec {
             }
         } else {
             out.write(1) // UTF-16 with BOM
-            out.write("eng".toByteArray(Charsets.US_ASCII))
+            out.write(language.toByteArray(Charsets.US_ASCII))
             out.write(2)
             out.write(1)
+            if (descriptor.isNotEmpty()) {
+                out.write(0xFF)
+                out.write(0xFE)
+                out.write(descriptor.toByteArray(Charset.forName("UTF-16LE")))
+            }
             out.write(0)
-            out.write(0) // empty UTF-16 descriptor
+            out.write(0) // UTF-16 descriptor terminator
             for ((timeMs, text) in lines) {
                 out.write(0xFF)
                 out.write(0xFE)
@@ -1147,18 +1213,19 @@ object AudioTagCodec {
                 )
             }
         }
+        // Original and translation frames are independent: editing
+        // one never removes the other (Aster: never overwrite the
+        // original lyrics frame when embedding the translation).
+        var removeOriginalLyrics = false
+        var removeTranslationLyrics = false
         if (changes.lyrics != null) {
-            // Both lyric frames go, whichever kind replaces them: a stale
-            // SYLT would keep winning over a new plain USLT on read.
-            removedIds.add("USLT")
-            removedIds.add("SYLT")
+            removeOriginalLyrics = true
             if (changes.lyrics.isNotEmpty()) {
                 val synced = if (syltLyrics) parseSyncedLyrics(changes.lyrics) else null
                 if (synced != null) {
                     newFrames.add(
                         Id3Frame("SYLT", 0, encodeSyltPayload(version, synced.lines)),
                     )
-                    // Plain text alongside, for players without SYLT.
                     if (synced.plainText.isNotEmpty()) {
                         newFrames.add(
                             Id3Frame(
@@ -1170,6 +1237,51 @@ object AudioTagCodec {
                 } else {
                     newFrames.add(
                         Id3Frame("USLT", 0, encodeUsltPayload(version, changes.lyrics)),
+                    )
+                }
+            }
+        }
+        if (changes.lyricsTranslation != null) {
+            removeTranslationLyrics = true
+            if (changes.lyricsTranslation.isNotEmpty()) {
+                val synced = if (syltLyrics) {
+                    parseSyncedLyrics(changes.lyricsTranslation)
+                } else {
+                    null
+                }
+                if (synced != null) {
+                    newFrames.add(
+                        Id3Frame(
+                            "SYLT", 0,
+                            encodeSyltPayload(
+                                version, synced.lines,
+                                language = "fas",
+                                descriptor = "translation",
+                            ),
+                        ),
+                    )
+                    if (synced.plainText.isNotEmpty()) {
+                        newFrames.add(
+                            Id3Frame(
+                                "USLT", 0,
+                                encodeUsltPayload(
+                                    version, synced.plainText,
+                                    language = "fas",
+                                    descriptor = "translation",
+                                ),
+                            ),
+                        )
+                    }
+                } else {
+                    newFrames.add(
+                        Id3Frame(
+                            "USLT", 0,
+                            encodeUsltPayload(
+                                version, changes.lyricsTranslation,
+                                language = "fas",
+                                descriptor = "translation",
+                            ),
+                        ),
                     )
                 }
             }
@@ -1188,7 +1300,13 @@ object AudioTagCodec {
         }
 
         val body = ByteArrayOutputStream()
-        val kept = existing?.frames.orEmpty().filter { it.id !in removedIds }
+        val kept = existing?.frames.orEmpty().filter { frame ->
+            frame.id !in removedIds &&
+                !(removeOriginalLyrics &&
+                    (frame.id == "USLT" || frame.id == "SYLT") &&
+                    !isTranslationFrame(frame)) &&
+                !(removeTranslationLyrics && isTranslationFrame(frame))
+        }
         for (frame in kept + newFrames) {
             body.write(frame.id.toByteArray(Charsets.US_ASCII))
             if (version == 4) body.writeSynchsafe(frame.payload.size)
@@ -1488,6 +1606,9 @@ object AudioTagCodec {
         }
         if (fields.lyrics.isEmpty()) {
             fields.lyrics = first("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
+        }
+        if (fields.lyricsTranslation.isEmpty()) {
+            fields.lyricsTranslation = first("LYRICS:FA", "LYRICS:FAS")
         }
         if (fields.comment.isEmpty()) {
             fields.comment = first("COMMENT", "DESCRIPTION")
@@ -1829,6 +1950,10 @@ object AudioTagCodec {
         entry(
             listOf("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS"),
             "LYRICS", changes.lyrics,
+        )
+        entry(
+            listOf("LYRICS:FA", "LYRICS:FAS"),
+            "LYRICS:fa", changes.lyricsTranslation,
         )
         val artworkChanged = changes.removeArtwork ||
             changes.artwork != null || changes.artworkMimeType != null
@@ -2446,6 +2571,11 @@ object AudioTagCodec {
         ) {
             fields.composer = value
         }
+        if (name.equals("LYRICS:fa", ignoreCase = true) &&
+            fields.lyricsTranslation.isEmpty()
+        ) {
+            fields.lyricsTranslation = cleanText(value, MAX_LYRICS_CHARS)
+        }
     }
 
     // ----------------------------------------------------------------- AIFF
@@ -2627,9 +2757,10 @@ object AudioTagCodec {
         )
     }
 
-    private fun isMp4ComposerFreeform(
+    private fun isMp4FreeformNamed(
         bytes: ByteArray,
         item: Mp4Box,
+        wanted: String,
     ): Boolean {
         if (item.type != "----") return false
         val children = parseMp4Boxes(bytes, item.contentStart, item.end)
@@ -2641,7 +2772,7 @@ object AudioTagCodec {
             nameBox.contentStart + 4,
             nameBox.end - nameBox.contentStart - 4,
         ).trim()
-        return name.equals("COMPOSER", ignoreCase = true)
+        return name.equals(wanted, ignoreCase = true)
     }
 
     /**
@@ -2758,6 +2889,19 @@ object AudioTagCodec {
                 mp4FreeformItem("COMPOSER", changes.composer)
             }
         }
+        var translationReplacement: ByteArray? = null
+        var translationChanged = false
+        if (changes.lyricsTranslation != null) {
+            translationChanged = true
+            translationReplacement =
+                if (changes.lyricsTranslation.isEmpty()) {
+                    null
+                } else {
+                    mp4FreeformItem(
+                        "LYRICS:fa", changes.lyricsTranslation,
+                    )
+                }
+        }
         val artworkChanged = changes.removeArtwork ||
             changes.artwork != null || changes.artworkMimeType != null
         if (artworkChanged) {
@@ -2788,7 +2932,10 @@ object AudioTagCodec {
         val ilstContent = ByteArrayOutputStream()
         for (item in existingItems) {
             val replaced = item.type in replacements ||
-                (composerChanged && isMp4ComposerFreeform(original, item))
+                (composerChanged &&
+                    isMp4FreeformNamed(original, item, "COMPOSER")) ||
+                (translationChanged &&
+                    isMp4FreeformNamed(original, item, "LYRICS:fa"))
             if (!replaced) {
                 ilstContent.write(original, item.start, item.size.toInt())
             }
@@ -2798,6 +2945,9 @@ object AudioTagCodec {
         }
         if (composerReplacement != null) {
             ilstContent.write(composerReplacement)
+        }
+        if (translationReplacement != null) {
+            ilstContent.write(translationReplacement)
         }
         val newIlst = buildMp4Box("ilst", ilstContent.toByteArray())
 
@@ -3126,7 +3276,8 @@ object AudioTagCodec {
         //    when a change needs fields INFO cannot represent.
         val id3Index = chunks.indexOfFirst { it.id == "id3 " || it.id == "ID3 " }
         val needsId3 = changes.albumArtist != null || changes.discNumber != null ||
-            changes.lyrics != null || changes.artwork != null ||
+            changes.lyrics != null || changes.lyricsTranslation != null ||
+            changes.artwork != null ||
             changes.artworkMimeType != null || changes.removeArtwork
         if (id3Index >= 0) {
             val existingData = chunks[id3Index].data
@@ -3151,6 +3302,8 @@ object AudioTagCodec {
                 trackNumber = changes.trackNumber ?: current.trackNumber,
                 discNumber = changes.discNumber ?: current.discNumber,
                 lyrics = changes.lyrics ?: current.lyrics,
+                lyricsTranslation = changes.lyricsTranslation
+                    ?: current.lyricsTranslation,
                 artwork = if (changes.removeArtwork) null
                     else changes.artwork ?: current.artwork,
                 artworkMimeType = changes.artworkMimeType ?: current.artworkMimeType,

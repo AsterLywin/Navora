@@ -458,3 +458,19 @@ interface LyricsTranslationDao {
     @Query("DELETE FROM lyrics_translations WHERE trackId = :trackId")
     suspend fun delete(trackId: Long)
 }
+
+@Dao
+interface UserLyricsDao {
+
+    @Query("SELECT * FROM user_lyrics WHERE trackId = :trackId")
+    fun observe(trackId: Long): Flow<UserLyricsEntity?>
+
+    @Query("SELECT * FROM user_lyrics WHERE trackId = :trackId")
+    suspend fun get(trackId: Long): UserLyricsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: UserLyricsEntity)
+
+    @Query("DELETE FROM user_lyrics WHERE trackId = :trackId")
+    suspend fun delete(trackId: Long)
+}

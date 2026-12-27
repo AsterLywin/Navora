@@ -122,4 +122,54 @@ class PlayerSheetTest {
         assertEquals(1f, PlayerSheetMotion.progress(height * 2, height), 0.001f)
         assertEquals(0f, PlayerSheetMotion.progress(100f, 0f), 0.001f)
     }
+
+    @Test
+    fun `horizontal close threshold fling and transform`() {
+        // density from fixture: threshold 110dp.
+        val threshold = PlayerSheetMotion.H_CLOSE_THRESHOLD_DP * density
+        assertTrue(
+            PlayerSheetMotion.shouldCloseHorizontal(
+                threshold, 0f, density,
+            ),
+        )
+        assertTrue(
+            PlayerSheetMotion.shouldCloseHorizontal(
+                -threshold, 0f, density,
+            ),
+        )
+        assertFalse(
+            PlayerSheetMotion.shouldCloseHorizontal(
+                threshold * 0.5f, 0f, density,
+            ),
+        )
+        // Same-direction fling closes short; flick back never does.
+        assertTrue(
+            PlayerSheetMotion.shouldCloseHorizontal(
+                40f * density, 800f * density, density,
+            ),
+        )
+        assertFalse(
+            PlayerSheetMotion.shouldCloseHorizontal(
+                40f * density, -800f * density, density,
+            ),
+        )
+        // Mock transform at threshold: scale 0.94, rotate dx/28.
+        assertEquals(
+            1f, PlayerSheetMotion.horizontalFrac(threshold, density),
+            0.001f,
+        )
+        assertEquals(
+            0.94f, PlayerSheetMotion.horizontalScale(1f), 0.001f,
+        )
+        assertEquals(
+            110f / 28f,
+            PlayerSheetMotion.horizontalRotationDeg(threshold, density),
+            0.001f,
+        )
+        assertEquals(
+            -110f / 28f,
+            PlayerSheetMotion.horizontalRotationDeg(-threshold, density),
+            0.001f,
+        )
+    }
 }

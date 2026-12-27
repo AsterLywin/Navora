@@ -52,6 +52,45 @@ class WaveformPeaksTest {
     }
 
     @Test
+    fun `quiet verse and loud chorus differ visibly`() {
+        // Aster: bars were uniform ~90% tall. Mastered music peaks
+        // near full scale in both passages; RMS separates them.
+        // Verse: sine bursts peaking 0.2 (RMS ~0.05 with gaps).
+        // Chorus: dense sine peaking 0.95 (RMS ~0.5).
+        val frames = 16_000
+        val samples = FloatArray(frames) { i ->
+            val t = i.toDouble() / 1000.0
+            if (i < frames / 2) {
+                if (i % 200 < 50) {
+                    (0.2 * kotlin.math.sin(t * 40)).toFloat()
+                } else {
+                    0f
+                }
+            } else {
+                (0.95 * kotlin.math.sin(t * 40)).toFloat()
+            }
+        }
+        val levels = WaveformPeaks.peaksFromPcm(samples, 1, bucketCount = 16)
+        val verse = levels.take(8).average()
+        val chorus = levels.drop(8).average()
+        assertTrue("verse level $verse", verse < 0.15)
+        assertTrue("chorus level $chorus", chorus > 0.4)
+        val verseAmp = WaveformPeaks.displayAmp(verse.toFloat())
+        val chorusAmp = WaveformPeaks.displayAmp(chorus.toFloat())
+        assertTrue(
+            "bar heights differ: verse=$verseAmp chorus=$chorusAmp",
+            chorusAmp - verseAmp > 0.25f,
+        )
+        // dB scale anchors: silence floor, full scale top, and the
+        // old sqrt saturation point (0.5 -> 0.73) now reads higher
+        // only for genuinely loud levels.
+        assertEquals(0.08f, WaveformPeaks.displayAmp(0f), 0.001f)
+        assertEquals(1f, WaveformPeaks.displayAmp(1f), 0.001f)
+        assertTrue(WaveformPeaks.displayAmp(0.09f) < 0.6f)
+        assertTrue(WaveformPeaks.displayAmp(0.5f) > 0.8f)
+    }
+
+    @Test
     fun `downsample max-pools to bar count`() {
         val peaks = floatArrayOf(0.1f, 0.9f, 0.2f, 0.3f, 0.4f, 0.05f, 0.6f, 0.7f)
         assertArrayEquals(

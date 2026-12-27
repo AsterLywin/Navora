@@ -374,6 +374,14 @@
     <string name="settings_gesture_dbl_bottom">Double tap at bottom side</string>
     <string name="settings_gesture_scroll">Scrolling vertically</string>
     <string name="settings_gesture_action_desc">Action for this gesture</string>
+    <string name="settings_gesture_guide_close_down">Close player: swipe down</string>
+    <string name="settings_gesture_guide_close_down_desc">Drag down anywhere except the cover; the player follows your finger and closes past the threshold</string>
+    <string name="settings_gesture_guide_close_side">Close player: swipe sideways</string>
+    <string name="settings_gesture_guide_close_side_desc">Drag left or right anywhere except the cover; release past the threshold to close, otherwise it springs back</string>
+    <string name="settings_gesture_guide_cover_volume">Cover: vertical drag is volume</string>
+    <string name="settings_gesture_guide_cover_volume_desc">Drag up on the cover for louder, down for quieter; it never closes the player</string>
+    <string name="settings_gesture_guide_cover_carousel">Cover: horizontal drag changes track</string>
+    <string name="settings_gesture_guide_cover_carousel_desc">Drag left or right on the cover to move between tracks</string>
     <string name="gesture_action_none">None</string>
     <string name="gesture_action_play_pause">Play / pause</string>
     <string name="gesture_action_next">Next track</string>

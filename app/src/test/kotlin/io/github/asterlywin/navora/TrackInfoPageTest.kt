@@ -97,7 +97,8 @@ class TrackInfoPageTest {
         compose.onNodeWithText("Track information").assertExists()
         compose.onNodeWithText("Daramet.mp3").assertExists()
         // Facts beside the cover.
-        compose.onNodeWithText("3:20.515").assertExists()
+        // No millis (Aster screenshot bug): 200515ms -> 3:20.
+        compose.onNodeWithText("3:20").assertExists()
         compose.onNodeWithText("MP3").assertExists()
         compose.onNodeWithText("0 plays").assertExists()
         compose.onNodeWithText("Never played").assertExists()

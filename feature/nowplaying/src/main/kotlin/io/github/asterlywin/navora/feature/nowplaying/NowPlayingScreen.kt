@@ -1,5 +1,7 @@
 package io.github.asterlywin.navora.feature.nowplaying
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -95,6 +97,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -148,6 +153,7 @@ import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
 import io.github.asterlywin.navora.core.ui.TransportSeek
 import io.github.asterlywin.navora.core.ui.CarouselDragCallbacks
 import io.github.asterlywin.navora.core.ui.CloseDragCallbacks
+import io.github.asterlywin.navora.core.ui.HorizontalCloseDragCallbacks
 import io.github.asterlywin.navora.core.ui.PlayerSheetState
 import io.github.asterlywin.navora.core.ui.playerSheetCover
 import io.github.asterlywin.navora.core.ui.coverGestures
@@ -170,6 +176,7 @@ import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
+import io.github.asterlywin.navora.core.lyrics.LrcParser
 import io.github.asterlywin.navora.core.lyrics.LyricsDisplayMode
 import io.github.asterlywin.navora.core.lyrics.LyricsDocument
 import io.github.asterlywin.navora.core.lyrics.LyricsTranslationAligner
@@ -259,11 +266,14 @@ fun NowPlayingScreen(
     onClosePlayer: (() -> Unit)? = null,
     /**
      * Interactive sheet close: drag callbacks driving the host's
-     * player sheet (cover swipe-down + chrome drag-down follow the
-     * finger; release decides close vs spring-back). Null keeps the
-     * old threshold-fire close.
+     * player sheet. Chrome drag-down only (top bar / title row):
+     * a drag starting on the cover is volume in both directions
+     * and never closes. Release decides close vs spring-back.
+     * Null keeps the old threshold-fire close.
      */
     closeDrag: CloseDragCallbacks? = null,
+    /** Horizontal swipe-to-close from non-cover areas (second mode). */
+    horizontalCloseDrag: HorizontalCloseDragCallbacks? = null,
     /** Sheet state for the cover depth scale; null = no scaling. */
     sheetState: PlayerSheetState? = null,
 ) {
@@ -324,6 +334,11 @@ fun NowPlayingScreen(
     // opens the full lyrics section (Aster: no double-tap). Persists
     // across track changes and process death (saveable), like tab.
     var inlineLyrics by rememberSaveable { mutableStateOf(false) }
+    // Cover/root bounds for close-drag arbitration: a drag starting
+    // on the cover belongs to the cover (volume/carousel), never to
+    // either close mode. Plain vars: read only in gesture callbacks.
+    val coverBoundsHolder = remember { arrayOfNulls<Rect>(1) }
+    val rootBoundsHolder = remember { arrayOfNulls<Rect>(1) }
     // Swallow the second tap of a double-tap for 300ms after an
     // accepted pill tap: double-tap does nothing special (one
     // toggle, no flicker) and single tap stays instant (no
@@ -489,7 +504,28 @@ fun NowPlayingScreen(
         // or lyrics live in the flexible middle, seek + transport are
         // always on screen. Only the lyrics list scrolls, internally.
         Column(
-            Modifier.fillMaxSize(),
+            Modifier.fillMaxSize()
+                .onGloballyPositioned {
+                    rootBoundsHolder[0] = it.boundsInRoot()
+                }
+                // Both close modes from non-cover areas. Root-level
+                // with cover-bounds exclusion by start position;
+                // children that claim a drag (seek, transport,
+                // lyrics) also consume it before closing can steal.
+                .dragDownToClose(
+                    onClosePlayer != null,
+                    closeDrag = closeDrag,
+                    horizontalCloseDrag = horizontalCloseDrag,
+                    excludeDown = { position ->
+                        val cover = coverBoundsHolder[0]
+                        val root = rootBoundsHolder[0]
+                        cover != null && root != null &&
+                            cover.translate(-root.left, -root.top)
+                                .contains(position)
+                    },
+                ) {
+                    onClosePlayer?.invoke()
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Top bar (the reference player layout, physical order in every language):
@@ -500,12 +536,6 @@ fun NowPlayingScreen(
             ) {
             Row(
                 Modifier.fillMaxWidth()
-                    .dragDownToClose(
-                        onClosePlayer != null,
-                        closeDrag = closeDrag,
-                    ) {
-                        onClosePlayer?.invoke()
-                    }
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -670,7 +700,11 @@ fun NowPlayingScreen(
                                 0f
                             }
                         Box(
-                            Modifier.playerSheetCover(sheetState),
+                            Modifier.playerSheetCover(sheetState)
+                                .onGloballyPositioned {
+                                    coverBoundsHolder[0] =
+                                        it.boundsInRoot()
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                         // Neighbor peek: suppressed under shuffle (the
@@ -842,7 +876,11 @@ fun NowPlayingScreen(
                                         } else {
                                             null
                                         },
-                                        closeDrag = closeDrag,
+                                        // No closeDrag here: cover
+                                        // vertical drags are volume
+                                        // up AND down; sheet close
+                                        // lives on non-cover chrome.
+                                        verticalScrollOwnsDrag = true,
                                     ),
                                 placeholder = ArtworkPlaceholder.MaskDisc,
                                 requestSizePx = 1024,
@@ -968,12 +1006,6 @@ fun NowPlayingScreen(
             ) {
             Row(
                 Modifier.fillMaxWidth()
-                    .dragDownToClose(
-                        onClosePlayer != null,
-                        closeDrag = closeDrag,
-                    ) {
-                        onClosePlayer?.invoke()
-                    }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1810,7 +1842,15 @@ private fun InlineLyrics(
     }
     var loaded by remember(track.id, track.uri) { mutableStateOf(false) }
     LaunchedEffect(track.id, track.uri) {
-        document = runCatching { loader(track) }.getOrNull()
+        val userText = repository?.let {
+            runCatching { it.userLyrics(track.id)?.text }.getOrNull()
+        }
+        document = if (!userText.isNullOrBlank()) {
+            LrcParser.parse(userText).takeIf { it.lines.isNotEmpty() }
+                ?: runCatching { loader(track) }.getOrNull()
+        } else {
+            runCatching { loader(track) }.getOrNull()
+        }
         loaded = true
     }
     val translationEntity by remember(repository, track.id) {
@@ -2199,6 +2239,50 @@ private fun LyricsContent(
         mutableStateOf(LyricsDisplayMode.BOTH)
     }
     var translationEditorOpen by remember(track.id) { mutableStateOf(false) }
+    // User-supplied lyrics (import/paste/sync editor): DB row wins
+    // over embedded/sidecar so a timed file never needs re-tagging.
+    val userLyricsEntity by remember(repository, track.id) {
+        repository?.observeUserLyrics(track.id)
+            ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    var pasteEditorOpen by remember(track.id) { mutableStateOf(false) }
+    var syncEditorOpen by remember(track.id) { mutableStateOf(false) }
+    var importFailed by remember(track.id) { mutableStateOf(false) }
+    val lyricsContext = androidx.compose.ui.platform.LocalContext.current
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null || repository == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = runCatching {
+                kotlinx.coroutines.withContext(
+                    kotlinx.coroutines.Dispatchers.IO,
+                ) {
+                    lyricsContext.contentResolver.openInputStream(uri)
+                        ?.use { input ->
+                            val bytes = input.readBytes()
+                                .take(2_000_000).toByteArray()
+                            decodeImportedLyrics(bytes)
+                        }
+                }
+            }.getOrNull()
+            val parsed = text?.let { LrcParser.parse(it) }
+            if (parsed == null || parsed.lines.isEmpty()) {
+                importFailed = true
+            } else {
+                importFailed = false
+                runCatching {
+                    repository.saveUserLyrics(track.id, text.trim())
+                }
+            }
+        }
+    }
+    fun saveUserLyrics(text: String) {
+        val repo = repository ?: return
+        scope.launch {
+            runCatching { repo.saveUserLyrics(track.id, text) }
+        }
+    }
     val alignedTranslation = remember(document, translationEntity) {
         val doc = document
         val entity = translationEntity
@@ -2209,15 +2293,57 @@ private fun LyricsContent(
         }
     }
 
+    LaunchedEffect(userLyricsEntity?.text, loaded) {
+        if (!loaded) return@LaunchedEffect
+        val text = userLyricsEntity?.text
+        if (!text.isNullOrBlank()) {
+            val parsed = LrcParser.parse(text)
+            if (parsed.lines.isNotEmpty()) {
+                document = parsed
+                onlineSource = null
+            }
+        }
+    }
+
+    // Read-back: a translation embedded in the file populates the
+    // DB when the DB has none (DB stays source of truth afterwards).
+    LaunchedEffect(track.id, document != null, translationEntity == null) {
+        val repo = repository ?: return@LaunchedEffect
+        val editor = tagEditor ?: return@LaunchedEffect
+        if (document == null || translationEntity != null) {
+            return@LaunchedEffect
+        }
+        val embedded = runCatching {
+            editor.readTags(Uri.parse(track.uri))?.lyricsTranslation
+        }.getOrNull()
+        if (!embedded.isNullOrBlank()) {
+            runCatching {
+                repo.saveLyricsTranslation(
+                    track.id, plainTranslationText(embedded), 0,
+                )
+            }
+        }
+    }
+
     fun requestSave(kind: LyricsSaveKind) {
         val doc = document ?: return
         if (saveBusy || doc.lines.isEmpty()) return
-        val text = lyricsTextForSave(doc, onlineSource)
+        val text = if (kind == LyricsSaveKind.EMBED_TRANSLATION) {
+            val entity = translationEntity ?: return
+            translationTextForEmbed(
+                doc,
+                alignedTranslation?.byOriginalIndex ?: emptyList(),
+                entity.text,
+            )
+        } else {
+            lyricsTextForSave(doc, onlineSource)
+        }
         if (text.isBlank()) return
         saveFeedback = null
         scope.launch {
             val targetName = when (kind) {
-                LyricsSaveKind.EMBED -> tagEditor
+                LyricsSaveKind.EMBED,
+                LyricsSaveKind.EMBED_TRANSLATION -> tagEditor
                     ?.let { runCatching { it.displayNameOf(Uri.parse(track.uri)) } }
                     ?.getOrNull()
                 LyricsSaveKind.SIDECAR -> lyricsSidecarWriter
@@ -2235,11 +2361,21 @@ private fun LyricsContent(
         scope.launch {
             try {
                 when (pending.kind) {
-                    LyricsSaveKind.EMBED -> {
+                    LyricsSaveKind.EMBED,
+                    LyricsSaveKind.EMBED_TRANSLATION -> {
                         val outcome = runCatching {
                             embedEditor.edit(
                                 Uri.parse(track.uri),
-                                TagChanges(lyrics = pending.lyricsText),
+                                if (pending.kind ==
+                                    LyricsSaveKind.EMBED_TRANSLATION
+                                ) {
+                                    TagChanges(
+                                        lyricsTranslation =
+                                            pending.lyricsText,
+                                    )
+                                } else {
+                                    TagChanges(lyrics = pending.lyricsText)
+                                },
                                 onRewriteStarted = onRewriteStarted,
                                 onRewriteFinished = onRewriteFinished,
                             )
@@ -2372,6 +2508,38 @@ private fun LyricsContent(
             LYRICS_NOTE_STEP_MS * 4
         }
     }
+    if (pasteEditorOpen && repository != null) {
+        PasteLyricsDialog(
+            initialText = userLyricsEntity?.text
+                ?: document?.let { lyricsTextForSave(it, onlineSource) }
+                ?: "",
+            hasSaved = userLyricsEntity != null,
+            onDismiss = { pasteEditorOpen = false },
+            onSave = { text ->
+                pasteEditorOpen = false
+                saveUserLyrics(text)
+            },
+            onDelete = {
+                pasteEditorOpen = false
+                scope.launch {
+                    runCatching { repository.deleteUserLyrics(track.id) }
+                    document = runCatching { loader(track) }.getOrNull()
+                }
+            },
+        )
+    }
+    if (syncEditorOpen && repository != null && document != null) {
+        SyncEditorDialog(
+            initial = document!!,
+            positionMs = { interpolatedState.value },
+            onSeek = onSeek,
+            onDismiss = { syncEditorOpen = false },
+            onSave = { text ->
+                syncEditorOpen = false
+                saveUserLyrics(text)
+            },
+        )
+    }
     Column(modifier) {
         val doc = document
         when {
@@ -2382,6 +2550,23 @@ private fun LyricsContent(
             doc == null || doc.lines.isEmpty() -> Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
             ) {
+                if (repository != null) {
+                    UserLyricsActions(
+                        canSync = false,
+                        importFailed = importFailed,
+                        onImport = {
+                            importLauncher.launch(
+                                arrayOf(
+                                    "text/*",
+                                    "application/octet-stream",
+                                    "*/*",
+                                ),
+                            )
+                        },
+                        onPaste = { pasteEditorOpen = true },
+                        onSync = {},
+                    )
+                }
                 Text(
                     text = stringResource(R.string.lyrics_empty),
                     style = MaterialTheme.typography.bodyMedium,
@@ -2484,17 +2669,29 @@ private fun LyricsContent(
                         title = {
                             Text(
                                 stringResource(
-                                    if (pending.kind == LyricsSaveKind.EMBED) {
-                                        R.string.lyrics_embed_title
-                                    } else {
-                                        R.string.lyrics_save_lrc_title
+                                    when (pending.kind) {
+                                        LyricsSaveKind.EMBED ->
+                                            R.string.lyrics_embed_title
+                                        LyricsSaveKind.EMBED_TRANSLATION ->
+                                            R.string
+                                                .lyrics_embed_translation_title
+                                        LyricsSaveKind.SIDECAR ->
+                                            R.string.lyrics_save_lrc_title
                                     },
                                 ),
                             )
                         },
                         text = {
                             Text(
-                                stringResource(
+                                if (pending.kind ==
+                                    LyricsSaveKind.EMBED_TRANSLATION
+                                ) {
+                                    stringResource(
+                                        R.string
+                                            .lyrics_embed_translation_body,
+                                        pending.targetName,
+                                    )
+                                } else stringResource(
                                     if (pending.kind == LyricsSaveKind.EMBED) {
                                         R.string.lyrics_embed_confirm_body
                                     } else {
@@ -2527,6 +2724,23 @@ private fun LyricsContent(
                                 Text(stringResource(R.string.lyrics_save_cancel))
                             }
                         },
+                    )
+                }
+                if (repository != null) {
+                    UserLyricsActions(
+                        canSync = true,
+                        importFailed = importFailed,
+                        onImport = {
+                            importLauncher.launch(
+                                arrayOf(
+                                    "text/*",
+                                    "application/octet-stream",
+                                    "*/*",
+                                ),
+                            )
+                        },
+                        onPaste = { pasteEditorOpen = true },
+                        onSync = { syncEditorOpen = true },
                     )
                 }
                 // Translation: mode toggle + add/edit. User-pasted
@@ -2568,6 +2782,25 @@ private fun LyricsContent(
                             }
                         }
                         Spacer(Modifier.weight(1f))
+                        if (tagEditor != null &&
+                            translationEntity != null
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    requestSave(
+                                        LyricsSaveKind.EMBED_TRANSLATION,
+                                    )
+                                },
+                                enabled = !saveBusy,
+                            ) {
+                                Text(
+                                    stringResource(
+                                        R.string.lyrics_embed_translation,
+                                    ),
+                                )
+                            }
+                            Spacer(Modifier.size(8.dp))
+                        }
                         OutlinedButton(
                             onClick = { translationEditorOpen = true },
                         ) {

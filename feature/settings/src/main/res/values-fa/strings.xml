@@ -374,6 +374,14 @@
     <string name="settings_gesture_dbl_bottom">دو ضرب در سمت پایین</string>
     <string name="settings_gesture_scroll">پیمایش عمودی</string>
     <string name="settings_gesture_action_desc">اکشن این حرکت</string>
+    <string name="settings_gesture_guide_close_down">بستن پلیر: کشیدن به پایین</string>
+    <string name="settings_gesture_guide_close_down_desc">هرجا جز روی کاور به پایین بکش؛ پلیر دنبال انگشتت می‌آید و بعد از آستانه بسته می‌شود</string>
+    <string name="settings_gesture_guide_close_side">بستن پلیر: کشیدن به کنار</string>
+    <string name="settings_gesture_guide_close_side_desc">هرجا جز روی کاور به چپ یا راست بکش؛ بعد از آستانه رها کن تا بسته شود، وگرنه برمی‌گردد</string>
+    <string name="settings_gesture_guide_cover_volume">کاور: کشیدن عمودی یعنی صدا</string>
+    <string name="settings_gesture_guide_cover_volume_desc">روی کاور بالا بکش صدا زیاد، پایین بکش صدا کم می‌شود؛ هیچ‌وقت پلیر را نمی‌بندد</string>
+    <string name="settings_gesture_guide_cover_carousel">کاور: کشیدن افقی یعنی تعویض آهنگ</string>
+    <string name="settings_gesture_guide_cover_carousel_desc">روی کاور به چپ یا راست بکش تا بین آهنگ‌ها جابه‌جا شوی</string>
     <string name="gesture_action_none">هیچ</string>
     <string name="gesture_action_play_pause">پخش / مکث</string>
     <string name="gesture_action_next">آهنگ بعدی</string>

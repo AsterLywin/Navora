@@ -1507,7 +1507,8 @@ fun FileInfoDialog(
         (tags?.bitDepth ?: 0).takeIf { it > 0 }?.let {
             stringResource(R.string.file_bit_depth_value, it)
         },
-    ).joinToString(", ")
+    )
+    val streamLineText = trackStreamLine(streamLine, locale.language)
     val lastPlayedText = if (track.lastPlayedAtMs > 0) {
         stringResource(
             R.string.info_last_played,
@@ -1657,16 +1658,19 @@ fun FileInfoDialog(
                         Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = formatPreciseDuration(
-                                    track.durationMs.takeIf { it > 0 }
-                                        ?: tags?.durationMs ?: 0L,
+                                text = localizeInfoDigits(
+                                    formatDuration(
+                                        track.durationMs.takeIf { it > 0 }
+                                            ?: tags?.durationMs ?: 0L,
+                                    ),
+                                    locale.language,
                                 ),
                                 fontSize = 24.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            if (streamLine.isNotBlank()) {
+                            if (streamLineText.isNotBlank()) {
                                 Text(
-                                    text = streamLine,
+                                    text = streamLineText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme
                                         .onSurfaceVariant,
@@ -2094,18 +2098,40 @@ fun FileInfoDialog(
     }
 }
 
-/** `3:20.515` — the reference's precise duration on the info page. */
-internal fun formatPreciseDuration(durationMs: Long): String {
-    val safe = durationMs.coerceAtLeast(0L)
-    val millis = safe % 1000L
-    val totalSeconds = safe / 1000L
-    val seconds = totalSeconds % 60L
-    val minutes = (totalSeconds / 60L) % 60L
-    val hours = totalSeconds / 3600L
-    return if (hours > 0L) {
-        "%d:%02d:%02d.%03d".format(hours, minutes, seconds, millis)
+/** Persian/Arabic digits + decimal separator for the info page. */
+internal fun localizeInfoDigits(text: String, language: String): String {
+    val zero = when (language) {
+        "fa" -> '\u06F0'
+        "ar" -> '\u0660'
+        else -> return text
+    }
+    return buildString(text.length) {
+        for (ch in text) {
+            append(
+                when {
+                    ch in '0'..'9' -> zero + (ch - '0')
+                    ch == '.' -> if (language == "fa") '\u066B' else '\u066B'
+                    else -> ch
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Technical line (sample rate, bitrate, channels, bit depth) with
+ * each part bidi-isolated so mixed Latin units and Persian words
+ * keep their order in RTL (Aster screenshot: parts scrambled and
+ * "16 بیت" split across lines).
+ */
+internal fun trackStreamLine(parts: List<String>, language: String): String {
+    val separator = if (language == "fa" || language == "ar") {
+        "\u060C "
     } else {
-        "%d:%02d.%03d".format(minutes, seconds, millis)
+        ", "
+    }
+    return parts.joinToString(separator) { part ->
+        "\u2066" + localizeInfoDigits(part, language) + "\u2069"
     }
 }
 

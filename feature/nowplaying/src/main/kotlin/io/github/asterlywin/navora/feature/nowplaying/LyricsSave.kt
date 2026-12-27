@@ -8,7 +8,7 @@ import io.github.asterlywin.navora.core.media.SidecarWriteOutcome
 import io.github.asterlywin.navora.core.media.TagEditOutcome
 
 /** Which save the user asked for: into the audio file, or a `.lrc` beside it. */
-internal enum class LyricsSaveKind { EMBED, SIDECAR }
+internal enum class LyricsSaveKind { EMBED, EMBED_TRANSLATION, SIDECAR }
 
 /** A save waiting for the user's confirmation; nothing writes before it. */
 internal data class PendingLyricsSave(
@@ -130,3 +130,33 @@ internal fun sidecarFeedback(outcome: SidecarWriteOutcome): LyricsSaveFeedback =
             R.string.lyrics_save_lrc_failed, isError = true,
         )
     }
+
+/**
+ * Translation text to embed: synced LRC rebuilt from the aligned
+ * translation lines on the original timestamps when the document is
+ * synced, else the plain translation text.
+ */
+internal fun translationTextForEmbed(
+    document: LyricsDocument,
+    alignedByIndex: List<String?>,
+    plainText: String,
+): String {
+    if (!document.isSynced) return plainText.trim()
+    val out = StringBuilder()
+    document.lines.forEachIndexed { index, line ->
+        val translated = alignedByIndex.getOrNull(index)?.trim()
+        val timeMs = line.timeMs
+        if (!translated.isNullOrEmpty() && timeMs != null) {
+            out.append('[').append(formatSaveTimestamp(timeMs))
+                .append(']').append(translated).append('\n')
+        }
+    }
+    return out.toString().trim().ifEmpty { plainText.trim() }
+}
+
+/** Plain lines of an embedded translation (LRC stamps stripped). */
+internal fun plainTranslationText(embedded: String): String =
+    embedded.lineSequence()
+        .map { it.replace(Regex("^\\[[0-9:.]+\\]"), "").trim() }
+        .joinToString("\n")
+        .trim()
