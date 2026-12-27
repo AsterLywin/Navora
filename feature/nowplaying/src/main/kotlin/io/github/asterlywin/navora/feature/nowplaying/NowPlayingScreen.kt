@@ -22,11 +22,13 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -1552,7 +1554,7 @@ fun NowPlayingScreen(
                 // second row to open; ruler drag sets speed live with
                 // preset detents, double-tap / value tap resets 1.00x.
                 if (tempoOpen) {
-                    SpeedRulerControl(
+                    SpeedMinimalControl(
                         speed = speed,
                         onSpeedChange = onSpeedChange,
                         onClose = { tempoOpen = false },
@@ -3522,9 +3524,12 @@ internal fun TransportToggle(
 }
 
 /**
- * Waveform zoom pill (Aster: the bare - 1x + read as playback speed).
- * Magnifier buttons in a bordered pill, >=40dp targets, red while
- * zoomed, disabled at the limits, tap the level to reset to 1x.
+ * Waveform zoom pill (Aster: the bare - 1x + read as playback speed;
+ * later: the pill itself was too big). Magnifier buttons in a bordered
+ * pill, red while zoomed, disabled at the limits, tap the level to
+ * reset to 1x. Visual pill is 28dp tall / 104dp wide (was 40x124)
+ * while touch targets stay 36dp: the bordered background is a 28dp
+ * layer centred inside the 36dp touch row.
  */
 @Composable
 private fun WaveformZoomPill(zoom: Float, onZoomChange: (Float) -> Unit) {
@@ -3534,89 +3539,99 @@ private fun WaveformZoomPill(zoom: Float, onZoomChange: (Float) -> Unit) {
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Row(
+    Box(
         Modifier
-            .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(
-                1.dp,
-                if (zoomed) {
-                    NavoraIdentity.LiveRed
-                } else {
-                    MaterialTheme.colorScheme.outline
-                },
-                RoundedCornerShape(50),
-            )
+            .height(36.dp)
             .semantics {
                 contentDescription = "waveform-zoom-pill"
             },
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(
-            onClick = { onZoomChange(WaveformZoom.zoomOut(zoom)) },
-            enabled = zoom > WaveformZoom.MIN_ZOOM,
-            modifier = Modifier.size(40.dp),
-        ) {
-            Icon(
-                Icons.Filled.ZoomOut,
-                contentDescription = stringResource(
-                    R.string.nowplaying_waveform_zoom_out,
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .width(104.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(
+                    1.dp,
+                    if (zoomed) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        MaterialTheme.colorScheme.outline
+                    },
+                    RoundedCornerShape(50),
                 ),
-                tint = accent,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Text(
-            text = if (zoom <= WaveformZoom.MIN_ZOOM) {
-                "1×"
-            } else if (zoom % 1f == 0f) {
-                "%.0f×".format(zoom)
-            } else {
-                "%.1f×".format(zoom)
-            },
-            fontSize = 13.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = if (zoomed) FontWeight.Bold else FontWeight.Normal,
-            color = accent,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .width(44.dp)
-                .clickable(
-                    onClickLabel = stringResource(
-                        R.string.nowplaying_waveform_zoom_reset,
-                    ),
-                ) { onZoomChange(WaveformZoom.MIN_ZOOM) }
-                .padding(vertical = 10.dp)
-                .semantics {
-                    contentDescription = "waveform-zoom-level"
-                },
         )
-        IconButton(
-            onClick = { onZoomChange(WaveformZoom.zoomIn(zoom)) },
-            enabled = zoom < WaveformZoom.MAX_ZOOM,
-            modifier = Modifier.size(40.dp),
-        ) {
-            Icon(
-                Icons.Filled.ZoomIn,
-                contentDescription = stringResource(
-                    R.string.nowplaying_waveform_zoom_in,
-                ),
-                tint = accent,
-                modifier = Modifier.size(20.dp),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = { onZoomChange(WaveformZoom.zoomOut(zoom)) },
+                enabled = zoom > WaveformZoom.MIN_ZOOM,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    Icons.Filled.ZoomOut,
+                    contentDescription = stringResource(
+                        R.string.nowplaying_waveform_zoom_out,
+                    ),
+                    tint = accent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Text(
+                text = if (zoom <= WaveformZoom.MIN_ZOOM) {
+                    "1×"
+                } else if (zoom % 1f == 0f) {
+                    "%.0f×".format(zoom)
+                } else {
+                    "%.1f×".format(zoom)
+                },
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = if (zoomed) FontWeight.Bold else FontWeight.Normal,
+                color = accent,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .width(32.dp)
+                    .height(36.dp)
+                    .clickable(
+                        onClickLabel = stringResource(
+                            R.string.nowplaying_waveform_zoom_reset,
+                        ),
+                    ) { onZoomChange(WaveformZoom.MIN_ZOOM) }
+                    .wrapContentHeight(Alignment.CenterVertically)
+                    .semantics {
+                        contentDescription = "waveform-zoom-level"
+                    },
             )
+            IconButton(
+                onClick = { onZoomChange(WaveformZoom.zoomIn(zoom)) },
+                enabled = zoom < WaveformZoom.MAX_ZOOM,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    Icons.Filled.ZoomIn,
+                    contentDescription = stringResource(
+                        R.string.nowplaying_waveform_zoom_in,
+                    ),
+                    tint = accent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
 
 /**
- * Player-grade playback-speed ruler — deliberately unlike the settings
- * sliders (dotted track + diamond): a tick ruler with preset detents
- * (0.5/0.75/1.0/1.25/1.5/2.0), red fill from the 1.00 detent to the
- * thumb, big current value, snap-to-preset with free drag between,
- * double-tap (or tap the value) resets to 1.00x.
+ * Minimal playback-speed slider (Aster chose design 1 «اسلایدر مینیمال»
+ * over the tick ruler): big centred value (tap resets to 1.00x), thin
+ * track, circular thumb, red fill from the 1.00 position to the thumb,
+ * end labels 0.5x / 1x / 2x. Preset detents (0.5/0.75/1.0/1.25/1.5/2.0)
+ * snap while dragging with a light haptic; free 0.05 values between.
+ * Range unchanged: 0.5x..2.0x. Double-tap on the track also resets.
  */
 @Composable
-private fun SpeedRulerControl(
+private fun SpeedMinimalControl(
     speed: Float,
     onSpeedChange: (Float) -> Unit,
     onClose: () -> Unit = {},
@@ -3626,26 +3641,37 @@ private fun SpeedRulerControl(
     val current = SpeedRuler.sanitize(speed)
     val active = current != 1f
     val trackColor = MaterialTheme.colorScheme.outline
-    val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val detentColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var lastSnapped by remember { mutableStateOf<Float?>(null) }
+    fun applyTouch(fraction: Float) {
+        val next = SpeedRuler.speedAt(fraction)
+        if (SpeedRuler.isPreset(next) && next != lastSnapped) {
+            lastSnapped = next
+            haptics.performHapticFeedback(
+                androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove,
+            )
+        } else if (!SpeedRuler.isPreset(next)) {
+            lastSnapped = null
+        }
+        onSpeedChange(next)
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Label tap closes the ruler (the second row that opened
+        Box(Modifier.fillMaxWidth()) {
+            // Label tap closes the control (the second row that opened
             // it is hidden while it is open).
             Text(
                 text = speedLabel,
                 fontSize = 12.7.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
+                    .align(Alignment.CenterStart)
                     .clickable { onClose() }
                     .padding(vertical = 4.dp),
             )
-            Spacer(Modifier.weight(1f))
             Text(
                 text = localizedDigits("×%.2f".format(current)),
-                fontSize = 20.sp,
+                fontSize = 28.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 color = if (active) {
@@ -3654,15 +3680,16 @@ private fun SpeedRulerControl(
                     MaterialTheme.colorScheme.onSurface
                 },
                 modifier = Modifier
+                    .align(Alignment.Center)
                     .clickable(onClickLabel = resetLabel) { onSpeedChange(1f) }
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
                     .semantics { contentDescription = "speed-value" },
             )
         }
         BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
-                .height(34.dp)
+                .height(46.dp)
                 .semantics {
                     contentDescription = speedLabel
                     progressBarRangeInfo =
@@ -3678,9 +3705,7 @@ private fun SpeedRulerControl(
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { offset ->
-                            onSpeedChange(
-                                SpeedRuler.speedAt(offset.x / size.width),
-                            )
+                            applyTouch(offset.x / size.width)
                         },
                         onDoubleTap = { onSpeedChange(1f) },
                     )
@@ -3688,79 +3713,73 @@ private fun SpeedRulerControl(
                 .pointerInput(Unit) {
                     detectDragGestures { change, _ ->
                         change.consume()
-                        onSpeedChange(
-                            SpeedRuler.speedAt(change.position.x / size.width),
-                        )
+                        applyTouch(change.position.x / size.width)
                     }
                 },
         ) {
             val widthPx = constraints.maxWidth.toFloat()
             Canvas(Modifier.fillMaxSize()) {
-                val midY = size.height * 0.45f
+                val midY = 16.dp.toPx()
                 val oneX = SpeedRuler.fraction(1f) * size.width
                 val thumbX = SpeedRuler.fraction(current) * size.width
-                // Base track.
+                // Thin base track.
                 drawLine(
-                    color = trackColor,
+                    color = trackColor.copy(alpha = 0.55f),
                     start = Offset(0f, midY),
                     end = Offset(size.width, midY),
-                    strokeWidth = 2f,
+                    strokeWidth = 2.dp.toPx(),
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
                 )
-                // Red fill from the 1.00 detent to the thumb.
+                // Red fill from the 1.00 position to the thumb.
                 if (active) {
                     drawLine(
                         color = NavoraIdentity.LiveRed,
                         start = Offset(minOf(oneX, thumbX), midY),
                         end = Offset(maxOf(oneX, thumbX), midY),
-                        strokeWidth = 3f,
+                        strokeWidth = 3.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
                     )
                 }
-                // Minor ticks every 0.05, preset ticks taller.
-                var step = 0
-                while (step <= 30) {
-                    val value = SpeedRuler.MIN_SPEED + step * 0.05f
-                    val x = SpeedRuler.fraction(value) * size.width
-                    val preset = SpeedRuler.isPreset(value)
-                    val tickH = if (preset) size.height * 0.42f else size.height * 0.22f
-                    drawLine(
-                        color = if (preset && value == 1f) {
+                // Preset detent dots on the track.
+                SpeedRuler.PRESETS.forEach { preset ->
+                    drawCircle(
+                        color = if (preset == 1f) {
                             NavoraIdentity.LiveRed
                         } else {
-                            tickColor.copy(alpha = if (preset) 0.9f else 0.45f)
+                            detentColor.copy(alpha = 0.7f)
                         },
-                        start = Offset(x, midY - tickH / 2),
-                        end = Offset(x, midY + tickH / 2),
-                        strokeWidth = if (preset) 2.5f else 1.5f,
+                        radius = 2.dp.toPx(),
+                        center = Offset(
+                            SpeedRuler.fraction(preset) * size.width,
+                            midY,
+                        ),
                     )
-                    step++
                 }
-                // Thumb: sharp diamond, red while off 1.00.
-                val r = 8f
-                val path = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(thumbX, midY - r)
-                    lineTo(thumbX + r * 0.72f, midY)
-                    lineTo(thumbX, midY + r)
-                    lineTo(thumbX - r * 0.72f, midY)
-                    close()
-                }
-                drawPath(
-                    path,
+                // Circular thumb with a dark core ring.
+                drawCircle(
                     color = if (active) {
                         NavoraIdentity.LiveRed
                     } else {
-                        tickColor
+                        detentColor
                     },
+                    radius = 10.dp.toPx(),
+                    center = Offset(thumbX, midY),
+                )
+                drawCircle(
+                    color = androidx.compose.ui.graphics.Color.White,
+                    radius = 4.dp.toPx(),
+                    center = Offset(thumbX, midY),
                 )
             }
-            // Preset labels at their true ruler positions.
-            SpeedRuler.PRESETS.forEach { preset ->
+            // End labels at their true positions: 0.5x / 1x / 2x.
+            listOf(0.5f, 1.0f, 2.0f).forEach { preset ->
                 val fraction = SpeedRuler.fraction(preset)
                 Text(
                     text = localizedDigits(
                         if (preset % 1f == 0f) {
-                            "%.0f".format(preset)
+                            "%.0f×".format(preset)
                         } else {
-                            "%.2f".format(preset).trimEnd('0')
+                            "%.1f×".format(preset)
                         },
                     ),
                     fontSize = 10.sp,
@@ -3772,16 +3791,17 @@ private fun SpeedRulerControl(
                     },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(
-                            start = with(
+                        .offset(
+                            x = with(
                                 androidx.compose.ui.platform.LocalDensity.current,
                             ) {
-                                ((fraction * widthPx) - 14f).coerceAtLeast(0f)
+                                ((fraction * widthPx) - 12f)
+                                    .coerceIn(0f, widthPx - 24f)
                                     .toDp()
                             },
                         )
                         .clickable { onSpeedChange(preset) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 2.dp, vertical = 1.dp),
                 )
             }
         }
