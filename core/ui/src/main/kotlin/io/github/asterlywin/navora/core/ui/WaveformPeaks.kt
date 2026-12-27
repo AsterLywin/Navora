@@ -812,3 +812,61 @@ private fun accumulateBuffer(
 
 private const val TIMEOUT_US = 2_000L
 private const val TAG = "WaveformPeaks"
+
+/**
+ * Detection animation mapping (Aster-approved mock: light sweep +
+ * wave rise). Pure logic: the sweep edge is tied to REAL detection
+ * progress (filled buckets), never a free-running timer; bars just
+ * behind the edge rise from flat to their true height over
+ * [RISE_BARS] bars with a smoothstep ease. Cached [Ready] peaks and
+ * seeded [Unavailable] shapes have no detection animation.
+ */
+object WaveformDetection {
+    /** Bars over which a freshly detected bar rises to full height. */
+    const val RISE_BARS = 14f
+
+    /** Bars either side of the edge that take the red edge tint. */
+    const val EDGE_TINT_BARS = 3f
+
+    /**
+     * Real detection progress 0..1, or null when no detection is
+     * happening (cached Ready, seeded/failed Unavailable): those
+     * states must never show a fake sweep.
+     */
+    fun progress(state: WaveformPeaksState): Float? = when (state) {
+        WaveformPeaksState.Loading -> 0f
+        is WaveformPeaksState.Partial ->
+            if (state.peaks.isEmpty()) {
+                0f
+            } else {
+                (state.filledBuckets.toFloat() / state.peaks.size)
+                    .coerceIn(0f, 1f)
+            }
+        is WaveformPeaksState.Ready -> null
+        is WaveformPeaksState.Unavailable -> null
+    }
+
+    /** True while progressive detection is publishing. */
+    fun isDetecting(state: WaveformPeaksState): Boolean =
+        progress(state) != null
+
+    /**
+     * Rise factor for [barIndex] when the detection edge sits at
+     * [edgeBar] (fractional bar coordinate): 0 at/ahead of the edge,
+     * easing to 1 [RISE_BARS] bars behind it. Monotonic in distance
+     * behind the edge, so the wave never dips.
+     */
+    fun riseFactor(barIndex: Int, edgeBar: Float): Float {
+        val t = ((edgeBar - barIndex) / RISE_BARS).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /** Bar height while rising: flat -> true height by [rise]. */
+    fun barAmp(trueAmp: Float, rise: Float): Float =
+        WaveformPeaks.FLAT_AMP +
+            (trueAmp - WaveformPeaks.FLAT_AMP) * rise.coerceIn(0f, 1f)
+
+    /** Red edge tint strength for [barIndex] near [edgeBar]: 1 at edge. */
+    fun edgeTint(barIndex: Int, edgeBar: Float): Float =
+        (1f - abs(edgeBar - barIndex) / EDGE_TINT_BARS).coerceIn(0f, 1f)
+}

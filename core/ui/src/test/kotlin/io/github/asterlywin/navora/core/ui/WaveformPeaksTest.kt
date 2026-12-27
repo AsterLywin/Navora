@@ -226,4 +226,47 @@ class WaveformPeaksTest {
             0f,
         )
     }
+
+    @Test
+    fun `detection progress is tied to filled buckets only`() {
+        assertEquals(0f, WaveformDetection.progress(WaveformPeaksState.Loading)!!, 0f)
+        val partial = WaveformPeaksState.Partial(FloatArray(160) { 0.5f }, 80)
+        assertEquals(0.5f, WaveformDetection.progress(partial)!!, 0.001f)
+        // Cached Ready and seeded Unavailable: no fake sweep.
+        assertNull(WaveformDetection.progress(
+            WaveformPeaksState.Ready(FloatArray(160) { 0.5f })))
+        assertNull(WaveformDetection.progress(
+            WaveformPeaksState.Unavailable(stableSeeded = true)))
+        assertNull(WaveformDetection.progress(
+            WaveformPeaksState.Unavailable(stableSeeded = false)))
+    }
+
+    @Test
+    fun `wave rise eases from flat at edge to true height behind it`() {
+        val edge = 50f
+        assertEquals(0f, WaveformDetection.riseFactor(50, edge), 0f)
+        assertEquals(0f, WaveformDetection.riseFactor(60, edge), 0f)
+        assertEquals(1f, WaveformDetection.riseFactor(36, edge), 0.001f)
+        assertEquals(1f, WaveformDetection.riseFactor(0, edge), 0f)
+        var prev = -1f
+        for (i in 50 downTo 30) {
+            val rise = WaveformDetection.riseFactor(i, edge)
+            assertTrue("rise monotonic behind edge", rise >= prev)
+            prev = rise
+        }
+        assertEquals(WaveformPeaks.FLAT_AMP,
+            WaveformDetection.barAmp(0.9f, 0f), 0f)
+        assertEquals(0.9f, WaveformDetection.barAmp(0.9f, 1f), 0.001f)
+        val mid = WaveformDetection.barAmp(0.9f, 0.5f)
+        assertTrue(mid > WaveformPeaks.FLAT_AMP && mid < 0.9f)
+    }
+
+    @Test
+    fun `edge tint peaks at edge and fades within three bars`() {
+        assertEquals(1f, WaveformDetection.edgeTint(50, 50f), 0f)
+        assertTrue(WaveformDetection.edgeTint(49, 50f) >
+            WaveformDetection.edgeTint(48, 50f))
+        assertEquals(0f, WaveformDetection.edgeTint(40, 50f), 0f)
+        assertEquals(0f, WaveformDetection.edgeTint(60, 50f), 0f)
+    }
 }
