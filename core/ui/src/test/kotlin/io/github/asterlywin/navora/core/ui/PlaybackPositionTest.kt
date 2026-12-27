@@ -42,6 +42,45 @@ class PlaybackPositionTest {
     }
 
     @Test
+    fun `poll correction jitter never un-lights a karaoke word`() {
+        // Aster: the word turned red, reverted, then red again.
+        // Word boundary at 10_200: interpolation crosses it, the
+        // next 500ms poll corrects backwards below it, then
+        // interpolation crosses again. The shown position (and so
+        // the lit-word count, a pure function of position) must be
+        // monotonic through the jitter.
+        val monotonic = MonotonicPosition()
+        val candidates = listOf(
+            10_000L, 10_100L, 10_220L, // interpolation crosses boundary
+            10_140L, 10_180L, // poll correction steps back, re-advance
+            10_260L, 10_500L,
+        )
+        val shown = candidates.map {
+            monotonic.next(it, isPlaying = true, resetKey = 7L)
+        }
+        assertEquals(
+            listOf(10_000L, 10_100L, 10_220L, 10_220L, 10_220L, 10_260L, 10_500L),
+            shown,
+        )
+        val lit = shown.map { if (it >= 10_200L) 2 else 1 }
+        assertEquals(lit.sorted(), lit)
+    }
+
+    @Test
+    fun `real seek back pause and track change still snap`() {
+        val monotonic = MonotonicPosition()
+        assertEquals(30_000L, monotonic.next(30_000L, true, 7L))
+        // 10s-back button: far beyond jitter, snaps immediately.
+        assertEquals(20_000L, monotonic.next(20_000L, true, 7L))
+        // Small backward seek while paused snaps (no interpolation).
+        assertEquals(19_800L, monotonic.next(19_800L, false, 7L))
+        // Track change snaps even to a smaller position.
+        assertEquals(0L, monotonic.next(0L, true, 8L))
+        // Forward seek while playing is immediate.
+        assertEquals(45_000L, monotonic.next(45_000L, true, 8L))
+    }
+
+    @Test
     fun `occurrence keys are stable under reorder and unique for duplicates`() {
         assertEquals(
             listOf("7#0", "9#0", "7#1"),

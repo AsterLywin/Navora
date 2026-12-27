@@ -115,6 +115,14 @@ data class NavoraSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accent: AccentColor = AccentColor.SILVER,
     val language: AppLanguage = AppLanguage.SYSTEM,
+    /**
+     * Downloaded language pack code (e.g. "ar"); empty = built-in
+     * [language] applies. A pack overrides English per key with
+     * English fallback; fa/en themselves are never packs.
+     */
+    val languagePackCode: String = "",
+    /** System-language pack prompts the user dismissed, by code. */
+    val dismissedLanguagePrompts: Set<String> = emptySet(),
     val equalizer: EqualizerSettings = EqualizerSettings(),
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
     val replayGainPreampDb: Float = 0f,
@@ -434,6 +442,8 @@ data class NavoraSettings(
         put(KEY_THEME_MODE, themeMode.name)
         put(KEY_ACCENT, accent.name)
         put(KEY_LANGUAGE, language.name)
+        put(KEY_LANGUAGE_PACK, languagePackCode)
+        put(KEY_DISMISSED_LANGUAGE_PROMPTS, dismissedLanguagePrompts.joinToString(","))
         put(KEY_EQ_ENABLED, equalizer.enabled.toString())
         put(KEY_EQ_PRESET, equalizer.preset.name)
         put(KEY_EQ_GAINS, equalizer.gainsDb.joinToString(","))
@@ -561,6 +571,8 @@ data class NavoraSettings(
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_ACCENT = "accent"
         const val KEY_LANGUAGE = "language"
+        const val KEY_LANGUAGE_PACK = "language_pack"
+        const val KEY_DISMISSED_LANGUAGE_PROMPTS = "dismissed_language_prompts"
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_PRESET = "eq_preset"
         const val KEY_EQ_GAINS = "eq_gains"
@@ -710,6 +722,15 @@ data class NavoraSettings(
                 themeMode = enumOrDefault(map[KEY_THEME_MODE], defaults.themeMode),
                 accent = enumOrDefault(map[KEY_ACCENT], defaults.accent),
                 language = enumOrDefault(map[KEY_LANGUAGE], defaults.language),
+                languagePackCode = map[KEY_LANGUAGE_PACK]
+                    ?.trim()?.take(12)
+                    ?.takeIf { it.matches(Regex("[a-z]{2,3}(-[A-Za-z]{2,4})?")) }
+                    .orEmpty(),
+                dismissedLanguagePrompts = map[KEY_DISMISSED_LANGUAGE_PROMPTS]
+                    ?.split(",")?.map { it.trim() }
+                    ?.filter { it.matches(Regex("[a-z]{2,3}(-[A-Za-z]{2,4})?")) }
+                    ?.take(50)?.toSet()
+                    ?: defaults.dismissedLanguagePrompts,
                 equalizer = equalizer,
                 replayGainMode = enumOrDefault(map[KEY_RG_MODE], defaults.replayGainMode),
                 // "NaN"/"Infinity" parse as floats and coerceIn keeps NaN;

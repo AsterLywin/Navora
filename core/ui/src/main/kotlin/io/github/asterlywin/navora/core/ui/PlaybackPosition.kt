@@ -72,6 +72,52 @@ data class PlaybackPositionSample(
 )
 
 /**
+ * Monotonic guard for the shown position. Root cause of the karaoke
+ * flicker Aster reported (word turns red, reverts, turns red again):
+ * between the service's 500ms ticks the UI interpolates ahead from
+ * the last sample; the next sample re-anchors to the player's real
+ * position, which can be BEHIND the interpolated value (sample
+ * latency, player clock drift), so the shown position stepped
+ * backwards across a word boundary and un-lit the word until
+ * interpolation crossed it again. While playing, a backward
+ * correction up to [MAX_BACKWARD_CORRECTION_MS] is held (the shown
+ * value freezes briefly, then the candidate catches up); a larger
+ * backward jump is a real seek and snaps, as do pause (seek while
+ * paused) and a track change ([resetKey]).
+ */
+class MonotonicPosition {
+    private var shownMs: Long? = null
+    private var resetKey: Any? = null
+    private var hasKey = false
+
+    fun next(candidateMs: Long, isPlaying: Boolean, resetKey: Any?): Long {
+        val previous = shownMs
+        val result = when {
+            previous == null -> candidateMs
+            hasKey && resetKey != this.resetKey -> candidateMs
+            !isPlaying -> candidateMs
+            candidateMs >= previous -> candidateMs
+            previous - candidateMs <= MAX_BACKWARD_CORRECTION_MS -> previous
+            else -> candidateMs
+        }
+        shownMs = result
+        this.resetKey = resetKey
+        hasKey = true
+        return result
+    }
+
+    companion object {
+        /**
+         * Poll period is 500ms; interpolation overshoot is bounded by
+         * sample latency + drift within one period, so 750ms covers
+         * jitter while any deliberate seek back (10s button, scrub)
+         * still snaps instantly.
+         */
+        const val MAX_BACKWARD_CORRECTION_MS: Long = 750L
+    }
+}
+
+/**
  * Live interpolated position as a [State]: read `.value` ONLY in a
  * Canvas draw block, a graphicsLayer lambda, or inside
  * derivedStateOf (seconds / lyrics gate) — never directly in a
@@ -90,15 +136,20 @@ fun rememberInterpolatedPositionState(
     stepMsState: State<Long>? = null,
 ): State<Long> {
     val shown = remember { mutableLongStateOf(sampleState.value.positionMs) }
+    val monotonic = remember { MonotonicPosition() }
     LaunchedEffect(sampleState, stepMs) {
         snapshotFlow { sampleState.value }.collectLatest { sample ->
             val now = SystemClock.uptimeMillis()
             val anchorUptime = positionAnchorUptimeMs(
                 sample.sampledAtUptimeMs, now,
             )
-            shown.longValue = interpolatedPositionMs(
-                sample.positionMs, anchorUptime, now,
-                sample.isPlaying, sample.durationMs, sample.speed,
+            shown.longValue = monotonic.next(
+                interpolatedPositionMs(
+                    sample.positionMs, anchorUptime, now,
+                    sample.isPlaying, sample.durationMs, sample.speed,
+                ),
+                sample.isPlaying,
+                sample.resetKey,
             )
             if (!sample.isPlaying) return@collectLatest
             while (true) {
@@ -108,11 +159,15 @@ fun rememberInterpolatedPositionState(
                 delay(
                     (stepMsState?.value ?: stepMs).coerceAtLeast(1L),
                 )
-                shown.longValue = interpolatedPositionMs(
-                    sample.positionMs, anchorUptime,
-                    SystemClock.uptimeMillis(),
-                    isPlaying = true, durationMs = sample.durationMs,
-                    speed = sample.speed,
+                shown.longValue = monotonic.next(
+                    interpolatedPositionMs(
+                        sample.positionMs, anchorUptime,
+                        SystemClock.uptimeMillis(),
+                        isPlaying = true, durationMs = sample.durationMs,
+                        speed = sample.speed,
+                    ),
+                    isPlaying = true,
+                    resetKey = sample.resetKey,
                 )
             }
         }

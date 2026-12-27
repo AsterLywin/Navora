@@ -190,6 +190,20 @@ class CarouselDragCallbacks(
     val onRelease: (dxPx: Float, velocityXPxPerSec: Float) -> Unit,
 )
 
+/**
+ * Interactive swipe-down-to-close (player sheet): while the
+ * swipe-down slot holds CLOSE_PLAYER, a downward vertical drag
+ * drives the sheet instead of firing the action at threshold.
+ * [onStart] captures the sheet offset so a grab mid-animation
+ * continues from where the sheet is; [onDrag] receives total
+ * downward travel; [onRelease] decides close vs spring-back.
+ */
+class CloseDragCallbacks(
+    val onStart: () -> Unit,
+    val onDrag: (dyPx: Float) -> Unit,
+    val onRelease: (dyPx: Float, velocityYPxPerSec: Float) -> Unit,
+)
+
 @Composable
 fun Modifier.coverGestures(
     enabled: Boolean,
@@ -199,6 +213,7 @@ fun Modifier.coverGestures(
     onTempoSteps: (Int) -> Unit = {},
     onTap: (() -> Unit)? = null,
     carouselDrag: CarouselDragCallbacks? = null,
+    closeDrag: CloseDragCallbacks? = null,
 ): Modifier {
     // Same stale-closure trap as the seekbars: pointerInput(actions) only
     // restarts when the assignments change, so read callbacks live.
@@ -207,6 +222,7 @@ fun Modifier.coverGestures(
     val currentOnTempoSteps by rememberUpdatedState(onTempoSteps)
     val currentOnTap by rememberUpdatedState(onTap)
     val currentCarouselDrag by rememberUpdatedState(carouselDrag)
+    val currentCloseDrag by rememberUpdatedState(closeDrag)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val effective = if (enabled) actions else emptyMap()
@@ -265,6 +281,8 @@ fun Modifier.coverGestures(
             var longPressFired = false
             var longPressDead = false
             var carouselDragging = false
+            var closeDragging = false
+            var closeDragStartDy = 0f
             val scrollAction = assigned(GestureSlot.SCROLL_VERTICALLY)
             val longPressAction = assigned(GestureSlot.LONG_PRESS)
             val verticalAssigned = scrollAction != GestureAction.NONE ||
@@ -322,7 +340,14 @@ fun Modifier.coverGestures(
                     change.uptimeMillis, change.position,
                 )
                 if (!change.pressed) {
-                    if (carouselDragging) {
+                    if (closeDragging) {
+                        val velocity = velocityTracker.calculateVelocity()
+                        currentCloseDrag?.onRelease(
+                            totalDy - closeDragStartDy, velocity.y,
+                        )
+                        closeDragging = false
+                        change.consume()
+                    } else if (carouselDragging) {
                         val velocity = velocityTracker.calculateVelocity()
                         currentCarouselDrag?.onRelease(totalDx, velocity.x)
                         carouselDragging = false
@@ -448,6 +473,29 @@ fun Modifier.coverGestures(
                 }
                 if (claimed) change.consume()
                 if (fired || longPressFired || !claimed) continue
+                // Close drag: vertical-dominant downward while the
+                // swipe-down slot holds CLOSE_PLAYER. Axis locks
+                // vertical once started, so carousel (horizontal)
+                // and volume (upward scroll) cannot steal it; an
+                // upward drag never starts it, keeping volume-up.
+                val close = currentCloseDrag
+                if (close != null &&
+                    assigned(GestureSlot.SWIPE_TOP_TO_BOTTOM) ==
+                    GestureAction.CLOSE_PLAYER &&
+                    (closeDragging ||
+                        (totalDy > 0f && abs(totalDy) > abs(totalDx)))
+                ) {
+                    if (!closeDragging) {
+                        closeDragging = true
+                        // Travel before the axis claimed is slop, not
+                        // sheet movement: report from here so the
+                        // sheet starts at the finger, no jump.
+                        closeDragStartDy = totalDy
+                        close.onStart()
+                    }
+                    close.onDrag(totalDy - closeDragStartDy)
+                    continue
+                }
                 // Carousel drag: horizontal-dominant and the slot for
                 // this direction still holds its track action. Once
                 // dragging, the axis is locked horizontal (vertical
@@ -635,9 +683,11 @@ fun Modifier.transportHold(
 fun Modifier.dragDownToClose(
     enabled: Boolean = true,
     thresholdDp: Float = 72f,
+    closeDrag: CloseDragCallbacks? = null,
     onClose: () -> Unit,
 ): Modifier {
     val currentOnClose by rememberUpdatedState(onClose)
+    val currentCloseDrag by rememberUpdatedState(closeDrag)
     if (!enabled) return this
     return pointerInput(Unit) {
         val threshold = thresholdDp.dp.toPx()
@@ -652,13 +702,22 @@ fun Modifier.dragDownToClose(
             var totalDx = 0f
             var totalDy = 0f
             var fired = false
+            var sheetDragging = false
+            var sheetDragStartDy = 0f
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
                 val change = event.changes.firstOrNull { it.id == down.id }
                     ?: break
                 tracker.addPosition(change.uptimeMillis, change.position)
                 if (!change.pressed) {
-                    if (!fired && totalDy > flingMin &&
+                    if (sheetDragging) {
+                        // Sheet followed the finger; release decides
+                        // close vs spring-back in the host.
+                        currentCloseDrag?.onRelease(
+                            totalDy - sheetDragStartDy,
+                            tracker.calculateVelocity().y,
+                        )
+                    } else if (!fired && totalDy > flingMin &&
                         totalDy > abs(totalDx) &&
                         tracker.calculateVelocity().y >= flingVelocity
                     ) {
@@ -669,7 +728,19 @@ fun Modifier.dragDownToClose(
                 val delta = change.positionChange()
                 totalDx += delta.x
                 totalDy += delta.y
-                if (!fired && totalDy >= threshold &&
+                val close = currentCloseDrag
+                if (close != null && totalDy > 0f &&
+                    abs(totalDy) > abs(totalDx) &&
+                    totalDy > viewConfiguration.touchSlop
+                ) {
+                    if (!sheetDragging) {
+                        sheetDragging = true
+                        sheetDragStartDy = totalDy
+                        close.onStart()
+                    }
+                    change.consume()
+                    close.onDrag(totalDy - sheetDragStartDy)
+                } else if (!fired && totalDy >= threshold &&
                     totalDy > abs(totalDx)
                 ) {
                     fired = true

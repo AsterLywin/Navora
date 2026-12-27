@@ -55,6 +55,20 @@ import io.github.asterlywin.navora.core.model.Track
  * artworkUris keep resolving until the rescan rewrites them — only the
  * reload signal is raised (ArtworkReloadSignal).
  */
+/**
+ * Warm Coil's cache for a cover that is about to be shown (carousel
+ * neighbors) at the exact request size the player will ask for, so
+ * the transition never waits on a decode or swaps placeholder ->
+ * bitmap mid-animation. Fire-and-forget; decode stays off-main.
+ */
+fun preloadArtwork(context: Context, artworkUri: String?, sizePx: Int) {
+    val uri = artworkUri?.takeIf { it.isNotBlank() } ?: return
+    SingletonImageLoader.get(context).enqueue(
+        ImageRequest.Builder(context).data(uri)
+            .size(sizePx.coerceAtLeast(1)).build(),
+    )
+}
+
 fun clearArtworkCache(context: Context) {
     val loader = SingletonImageLoader.get(context)
     loader.memoryCache?.clear()
