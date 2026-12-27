@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -3783,19 +3785,27 @@ fun AboutBlock(versionName: String) {
         Spacer(Modifier.height(20.dp))
         // Combo B: license + developer side-by-side centred cards,
         // credits as a wide card below.
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AboutInfoCard(
-                icon = Icons.Filled.Info,
+        // License and developer cards share one layout and equal
+        // dimensions: same circular 52dp badge, same title/body
+        // structure, same width (weight) and same height
+        // (IntrinsicSize.Min + fillMaxHeight).
+        Row(
+            Modifier.height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AboutLicenseCard(
                 title = stringResource(R.string.settings_about_license_title),
                 body = stringResource(R.string.settings_about_license),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight()
+                    .testTag("about_license_card"),
             )
             AboutDeveloperCard(
                 title = stringResource(
                     R.string.settings_about_developer_title,
                 ),
                 body = stringResource(R.string.settings_about_developer),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight()
+                    .testTag("about_developer_card"),
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -4071,15 +4081,16 @@ private fun AboutInfoCard(
 }
 
 /**
- * Developer card: Aster's GitHub profile picture (bundled asset,
- * fetched once at build-prep; no runtime network) as a circular
- * avatar beside the developer title and name.
+ * Shared license/developer card layout: circular 52dp badge,
+ * title + body column, identical padding/heights so the two
+ * side-by-side cards always match dimensions.
  */
 @Composable
-private fun AboutDeveloperCard(
+private fun AboutBadgeCard(
     title: String,
     body: String,
     modifier: Modifier = Modifier,
+    badge: @Composable () -> Unit,
 ) {
     Row(
         modifier
@@ -4093,6 +4104,66 @@ private fun AboutDeveloperCard(
             .padding(horizontal = 14.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        badge()
+        Spacer(Modifier.size(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** License card: same layout as the developer card, icon badge. */
+@Composable
+private fun AboutLicenseCard(
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+) {
+    AboutBadgeCard(title = title, body = body, modifier = modifier) {
+        Box(
+            Modifier
+                .size(52.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(NavoraIdentity.LiveRed.copy(alpha = 0.16f))
+                .border(
+                    1.5.dp,
+                    NavoraIdentity.LiveRed,
+                    androidx.compose.foundation.shape.CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.Info,
+                contentDescription = null,
+                tint = NavoraIdentity.LiveRed,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Developer card: Aster's GitHub profile picture (bundled asset,
+ * fetched once at build-prep; no runtime network) as a circular
+ * avatar beside the developer title and name.
+ */
+@Composable
+private fun AboutDeveloperCard(
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+) {
+    AboutBadgeCard(title = title, body = body, modifier = modifier) {
         Image(
             painter = painterResource(
                 R.drawable.github_avatar_asterlywin,
@@ -4108,20 +4179,6 @@ private fun AboutDeveloperCard(
                     androidx.compose.foundation.shape.CircleShape,
                 ),
         )
-        Spacer(Modifier.size(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 
