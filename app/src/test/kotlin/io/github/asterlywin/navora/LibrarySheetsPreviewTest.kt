@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -264,6 +265,22 @@ class LibrarySheetsPreviewTest {
         // the header circle is the app emblem, not the avatar.
         compose.onNodeWithText("توسعه‌دهنده").assertExists()
         compose.onNodeWithText("توسعه‌یافته توسط Aster.").assertExists()
+        // License and developer cards: identical dimensions.
+        val licenseBounds = compose.onNodeWithTag("about_license_card")
+            .fetchSemanticsNode().boundsInRoot
+        val developerBounds = compose
+            .onNodeWithTag("about_developer_card")
+            .fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertEquals(
+            licenseBounds.width,
+            developerBounds.width,
+            1f,
+        )
+        org.junit.Assert.assertEquals(
+            licenseBounds.height,
+            developerBounds.height,
+            1f,
+        )
         compose.onNodeWithText("اعتبارها").assertExists()
         compose.onNodeWithText("فرمت‌ها").assertExists()
         compose.onNodeWithText("MP3").assertExists()
