@@ -302,7 +302,7 @@ data class NavoraSettings(
     // W6: configurable cover gestures + shake (audit §4-6).
     /** Master switch for cover/mini-player gestures. */
     val gesturesEnabled: Boolean = true,
-    /** Slot -> action assignment; missing slots use AIMP defaults. */
+    /** Slot -> action assignment; missing slots use the reference player defaults. */
     val gestureActions: Map<GestureSlot, GestureAction> = DEFAULT_GESTURE_ACTIONS,
     /** Shake the phone for the next track (off by default). */
     val shakeEnabled: Boolean = false,
@@ -312,10 +312,10 @@ data class NavoraSettings(
     val playlistManagerSort: PlaylistManagerSort = PlaylistManagerSort.NAME,
     val fileBrowserSort: FileBrowserSort = FileBrowserSort.NAME,
     val fileBrowserSortAscending: Boolean = true,
-    /** Last AIMP sorting template + Reverse used on a playlist (audit §4-1). */
+    /** Last the reference player sorting template + Reverse used on a playlist (audit §4-1). */
     val playlistSortTemplate: SortTemplate = SortTemplate.DISPLAYED_TEXT,
     val playlistSortReverse: Boolean = false,
-    /** Play/pause fade duration ms, 0..3000; 0 = instant (AIMP fade). */
+    /** Play/pause fade duration ms, 0..3000; 0 = instant (the reference player fade). */
     val playPauseFadeMs: Int = 300,
     /** Volume-up double-press action inside the app; NONE = volume only. */
     val volumeUpDoublePress: ButtonAction = ButtonAction.NONE,
@@ -354,14 +354,14 @@ data class NavoraSettings(
     val eqAutoByGenre: Boolean = false,
     /** Analyze untagged local files for ReplayGain while they play. */
     val replayGainAnalyze: Boolean = false,
-    /** Seconds of listening that count as one play, 1..600 (AIMP-style). */
+    /** Seconds of listening that count as one play, 1..600 (classic-style). */
     val playCountThresholdSeconds: Int = 30,
     /** Broadcast scrobble intents for Last.fm scrobbler apps. */
     val scrobbleEnabled: Boolean = false,
     /**
      * Layout skin preset (arrangement, not colours — themes paint,
      * skins arrange; see LayoutSkin.kt). CLASSIC is the shipped
-     * AIMP-structure layout, so existing installs see no change.
+     * classic-structure layout, so existing installs see no change.
      */
     val layoutSkin: LayoutSkin = LayoutSkin.CLASSIC,
 ) {

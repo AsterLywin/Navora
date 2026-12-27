@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,9 +23,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Waveform seekbar at the audit-measured 53.3dp height (AIMP WaveformSlider,
+ * Waveform seekbar at the audit-measured 53.3dp height (the reference player WaveformSlider,
  * UI-UX-AUDIT §4.1). Bars are the file's real decoded peaks once they
  * land; while they decode the bar is a neutral flat line (never a fake
  * shape that would deform into the real one — Aster phone report), and
@@ -38,7 +40,15 @@ import kotlin.math.abs
  */
 @Composable
 fun WaveformSeekBar(
-    fraction: Float,
+    fraction: Float = 0f,
+    /**
+     * Draw-phase fraction source: when set, the live fraction is read
+     * only inside the Canvas draw (plus a percent-quantized derived
+     * state for semantics and, while zoomed, the follow window), so a
+     * 20x/s interpolated position never recomposes this bar or its
+     * parent. [fraction] is ignored while a provider is set.
+     */
+    fractionProvider: (() -> Float)? = null,
     seed: Long,
     contentDescription: String,
     onSeekFraction: (Float) -> Unit,
@@ -67,11 +77,29 @@ fun WaveformSeekBar(
     val currentOnScrub by rememberUpdatedState(onScrubFraction)
     val currentZoom by rememberUpdatedState(zoom)
     val currentOnZoom by rememberUpdatedState(onZoomChange)
+    val currentFraction by rememberUpdatedState(fraction)
+    val currentFractionProvider by rememberUpdatedState(fractionProvider)
+    // Live fraction, read in draw / derived calculations only.
+    fun liveFraction(): Float =
+        (currentFractionProvider?.invoke() ?: currentFraction)
+            .coerceIn(0f, 1f)
     var size by remember { mutableStateOf(IntSize.Zero) }
     val barCount = (size.width / 5).coerceAtLeast(1)
     // Zoom window follows the playhead (not the scrub preview, so the
-    // window cannot run away from the finger mid-drag).
-    val (windowStart, windowEnd) = WaveformZoom.window(fraction, zoom)
+    // window cannot run away from the finger mid-drag). Derived, so
+    // at 1x (window pinned to the whole track) the moving fraction
+    // never recomposes the bar; while zoomed the window genuinely
+    // slides and only this leaf recomposes.
+    val windowState = remember {
+        derivedStateOf {
+            if (currentZoom <= WaveformZoom.MIN_ZOOM) {
+                0f to 1f
+            } else {
+                WaveformZoom.window(liveFraction(), currentZoom)
+            }
+        }
+    }
+    val (windowStart, windowEnd) = windowState.value
     // Bar heights come straight from the peak state, with NO morph or
     // interpolation between shapes: Loading is flat, Ready is the real
     // shape, and the flat -> real change happens exactly once when the
@@ -89,13 +117,23 @@ fun WaveformSeekBar(
         0f
     }
     var dragFraction by remember { mutableStateOf<Float?>(null) }
-    val clamped = (dragFraction ?: fraction).coerceIn(0f, 1f)
+    // Semantics progress quantized to whole percent: accessibility
+    // does not need (and must not cause) a 20x/s recomposition.
+    val semanticsPercentState = remember {
+        derivedStateOf {
+            ((dragFraction ?: liveFraction()) * 100f).roundToInt()
+                .coerceIn(0, 100)
+        }
+    }
+    val semanticsPercent = semanticsPercentState.value
     Canvas(
         modifier
             .onSizeChanged { size = it }
             .semantics {
                 this.contentDescription = contentDescription
-                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    semanticsPercent / 100f, 0f..1f,
+                )
                 setProgress { target ->
                     currentOnSeek(target.coerceIn(0f, 1f))
                     true
@@ -161,6 +199,9 @@ fun WaveformSeekBar(
                 }
             },
     ) {
+        // Fraction read here, in the draw phase: position steps
+        // invalidate only this Canvas, never composition.
+        val clamped = (dragFraction ?: liveFraction()).coerceIn(0f, 1f)
         val barWidth = 3f
         val gap = 2f
         val count = barCount

@@ -25,8 +25,14 @@ import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.sqrt
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -153,7 +159,7 @@ object WaveformPeaks {
      * Fixed perceptual scale: absolute peak -> bar height. A bucket's
      * height depends only on its own peak, so progressive publishing
      * never rescales bars already on screen (normalize-to-max did).
-     * sqrt lifts quiet passages the way AIMP's waveform reads.
+     * sqrt lifts quiet passages the way the reference player's waveform reads.
      */
     fun displayAmp(peak: Float): Float =
         (0.08f + 0.92f * sqrt(peak.coerceIn(0f, 1f))).coerceIn(0.08f, 1f)
@@ -357,6 +363,33 @@ private fun rememberPeaks(track: Track, key: String, peaks: FloatArray) {
     }
 }
 
+/**
+ * One in-flight decode per cache key, process-wide: the now-playing
+ * collector and the next-track prefetch (or two collectors for the
+ * same track) join the same decode instead of running two
+ * MediaCodec pipelines over the same file. Progress fans out to
+ * every joiner, so a joining collector still paints progressively.
+ * The decode runs in [decodeScope], not a caller's scope: one
+ * caller leaving (track change) must not cancel it for the others,
+ * and the result lands in the caches either way. The wall-clock
+ * budget inside the decode bounds an abandoned decode.
+ */
+private class InFlightDecode {
+    // Created with the entry, before it is published in the map, so a
+    // joiner can await it immediately; the owner completes it.
+    val deferred = CompletableDeferred<FloatArray?>()
+    val progressListeners = CopyOnWriteArrayList<(FloatArray, Int) -> Unit>()
+
+    fun publishProgress(peaks: FloatArray, filled: Int) {
+        progressListeners.forEach { listener ->
+            runCatching { listener(peaks, filled) }
+        }
+    }
+}
+
+private val inFlightDecodes = ConcurrentHashMap<String, InFlightDecode>()
+private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 /** Already-decoded peaks for [track], synchronously; null = not cached. */
 fun cachedWaveformPeaks(track: Track): FloatArray? =
     synchronized(memoryCache) { memoryCacheByIdentity[peaksIdentity(track)] }
@@ -432,13 +465,41 @@ suspend fun loadWaveformPeaks(
                 rememberPeaks(track, key, cached)
                 return@withContext cached
             }
-            val decoded = decodePeaks(context, uri, track, remote, onProgress)
-                ?: return@withContext null
-            if (decoded.complete) {
-                rememberPeaks(track, key, decoded.peaks)
-                writeDiskCache(cacheFile, decoded.peaks)
+            // Join an in-flight decode of the same key, or own it.
+            // putIfAbsent decides the owner atomically; joiners only
+            // register for progress and await the shared result.
+            val mine = InFlightDecode()
+            val existing = inFlightDecodes.putIfAbsent(key, mine)
+            val entry = existing ?: mine
+            entry.progressListeners += onProgress
+            if (existing == null) {
+                decodeScope.launch {
+                    val peaks = try {
+                        val decoded = decodePeaks(
+                            context, uri, track, remote,
+                            onProgress = mine::publishProgress,
+                        )
+                        if (decoded != null && decoded.complete) {
+                            rememberPeaks(track, key, decoded.peaks)
+                            writeDiskCache(cacheFile, decoded.peaks)
+                        }
+                        decoded?.peaks
+                    } catch (error: Exception) {
+                        Log.w(
+                            TAG,
+                            "Waveform peaks unavailable for ${track.title}",
+                            error,
+                        )
+                        null
+                    }
+                    // Remove before completing: a caller arriving after
+                    // completion must hit the caches (or start fresh
+                    // after a failure), never join a finished entry.
+                    inFlightDecodes.remove(key, mine)
+                    mine.deferred.complete(peaks)
+                }
             }
-            decoded.peaks
+            entry.deferred.await()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -512,7 +573,7 @@ private class DecodedPeaks(val peaks: FloatArray, val complete: Boolean)
  * of track length — a 3-4 min song no longer decodes whole while
  * competing with playback. The honest accuracy trade: a bucket's peak
  * is the peak of its centre window, so a transient at a bucket edge
- * can read lower than a full decode (AIMP) would show; the shape,
+ * can read lower than a full decode (the reference player) would show; the shape,
  * dynamics and quiet/loud structure match.
  */
 private suspend fun decodePeaks(

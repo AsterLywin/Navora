@@ -11,12 +11,12 @@ enum class TrackSource {
     RADIO,
 }
 
-/** AIMP library layouts (audit appendix 2 §3-6): rows, cards, thumbnails grid. */
+/** Reference-player library layouts (audit appendix 2 §3-6): rows, cards, thumbnails grid. */
 enum class LibraryLayout { ROWS, CARDS, THUMBNAILS }
 
 /**
  * Every library sort order. The first eight are the phase 2 set; the rest
- * were added for AIMP parity (audit §4-1). Persisted by [name] everywhere
+ * were added for the reference player parity (audit §4-1). Persisted by [name] everywhere
  * (settings map, smart-playlist rules), so old stored names keep parsing;
  * new entries are only ever appended, never renamed or reordered.
  */
@@ -196,10 +196,10 @@ data class Playlist(
     /** Smart playlists refresh themselves when the library changes (unless turned off). */
     val autoUpdate: Boolean = true,
     val rules: SmartPlaylistRules? = null,
-    /** AIMP playlist group (folder) name; null/blank = ungrouped. */
+    /** Reference-player playlist group (folder) name; null/blank = ungrouped. */
     val groupName: String? = null,
     /**
-     * Per-playlist resume point (AIMP Resume/Restart): the track that was
+     * Per-playlist resume point (the reference player Resume/Restart): the track that was
      * playing from this playlist, its index in the playlist order and the
      * position inside it. [resumeTrackId] null or [resumeIndex] negative
      * means no resume point.

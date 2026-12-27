@@ -4,7 +4,7 @@ import java.text.Collator
 import java.util.Locale
 
 /**
- * AIMP playlist sorting templates (audit §4-1, 16 options). "(Default)" is
+ * Reference-player playlist sorting templates (audit §4-1, 16 options). "(Default)" is
  * the caller's stored template, so it needs no entry of its own; the other
  * fifteen are all real since Room v6 stored the file mtime/name and the
  * playlist membership timestamp. [DATE_ADDED] is the library date-added,
@@ -34,7 +34,7 @@ enum class SortTemplate {
 }
 
 /**
- * AIMP grouping modes (audit §4-1, 9 options; "(Default)" is the caller's
+ * Reference-player grouping modes (audit §4-1, 9 options; "(Default)" is the caller's
  * stored choice, so 8 real modes). Used for library section headers and
  * available to any list that wants group keys.
  */

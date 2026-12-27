@@ -11,7 +11,7 @@ import android.provider.MediaStore
  * API 29 throws RecoverableSecurityException carrying a consent
  * sender, API 30+ wants MediaStore.createWriteRequest. That consent
  * flow was never implemented, so every embed/tag edit on a MediaStore
- * track failed ReadOnly (Aster phone report) while AIMP — which does
+ * track failed ReadOnly (Aster phone report) while the reference player — which does
  * run createWriteRequest and retries — edits the same file fine.
  * SAF documents use their persisted grant instead (no system consent
  * dialog exists for them), and file:// uris are plain filesystem

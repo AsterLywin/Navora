@@ -11,7 +11,7 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * MediaStore write-consent routing + retry (Aster: embed lyrics while
- * playing failed ReadOnly; AIMP asks consent and edits fine).
+ * playing failed ReadOnly; the reference player asks consent and edits fine).
  */
 @RunWith(RobolectricTestRunner::class)
 class TagWriteConsentTest {

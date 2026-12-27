@@ -9,7 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 
 /**
- * Pull-to-refresh (AIMP lists: playlist / library / bookmarks) with the
+ * Pull-to-refresh (the reference player lists: playlist / library / bookmarks) with the
  * Navora identity indicator — black card, cold silver spinner, sharp
  * edge. [onRefresh] must run the surface's real refresh/rescan; the
  * caller owns [isRefreshing] so the indicator tracks the actual work.

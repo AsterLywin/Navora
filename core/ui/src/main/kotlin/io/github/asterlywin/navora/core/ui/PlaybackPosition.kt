@@ -3,11 +3,12 @@ package io.github.asterlywin.navora.core.ui
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 /**
  * Pure interpolation between the playback service's 500ms position ticks:
@@ -50,15 +51,85 @@ fun positionAnchorUptimeMs(sampledAtUptimeMs: Long, nowUptimeMs: Long): Long =
 
 private const val MAX_SAMPLE_AGE_MS = 2_000L
 
+/** Whole elapsed seconds: the granularity time labels actually show. */
+fun elapsedWholeSeconds(positionMs: Long): Long =
+    positionMs.coerceAtLeast(0L) / 1_000L
+
 /**
- * Live position for seekbars/time labels/lyrics, re-anchored on every
- * service tick and advanced locally while playing. The anchor is the
- * service's sample time ([sampledAtUptimeMs]), so the first shown
- * value already includes the publish latency instead of lagging it.
- * [stepMs] bounds recomposition: 50ms for bars, 25ms for the lyrics
- * highlight (word changes land within a frame or two; only the
- * lyrics composable recomposes, and only while it is visible).
- * [resetKey] (track id) snaps instead of interpolating across tracks.
+ * One service position tick, carried as a [State] so the 2x/s ticks
+ * never enter composition: a host writes ticks into a holder from a
+ * flow collector, and only draw-phase / derivedStateOf readers of the
+ * interpolated result ever observe them. [resetKey] (track id) marks
+ * a track change inside the sample itself.
+ */
+data class PlaybackPositionSample(
+    val positionMs: Long = 0L,
+    val sampledAtUptimeMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val durationMs: Long = 0L,
+    val speed: Float = 1f,
+    val resetKey: Any? = null,
+)
+
+/**
+ * Live interpolated position as a [State]: read `.value` ONLY in a
+ * Canvas draw block, a graphicsLayer lambda, or inside
+ * derivedStateOf (seconds / lyrics gate) — never directly in a
+ * parent composition, or that parent recomposes every [stepMs].
+ * [sampleState] is observed via snapshotFlow, so neither the 2x/s
+ * service ticks nor the local interpolation steps recompose the
+ * caller. [stepMsState], when given, is re-read each loop iteration
+ * (in the coroutine, not composition) so a caller can slow the loop
+ * while nothing position-sensitive is on screen (e.g. the inline
+ * lyrics note) without restarting it.
+ */
+@Composable
+fun rememberInterpolatedPositionState(
+    sampleState: State<PlaybackPositionSample>,
+    stepMs: Long = INTERPOLATION_STEP_MS,
+    stepMsState: State<Long>? = null,
+): State<Long> {
+    val shown = remember { mutableLongStateOf(sampleState.value.positionMs) }
+    LaunchedEffect(sampleState, stepMs) {
+        snapshotFlow { sampleState.value }.collectLatest { sample ->
+            val now = SystemClock.uptimeMillis()
+            val anchorUptime = positionAnchorUptimeMs(
+                sample.sampledAtUptimeMs, now,
+            )
+            shown.longValue = interpolatedPositionMs(
+                sample.positionMs, anchorUptime, now,
+                sample.isPlaying, sample.durationMs, sample.speed,
+            )
+            if (!sample.isPlaying) return@collectLatest
+            while (true) {
+                // delay, not withFrameMillis: a perpetual frame callback
+                // keeps the UI perpetually busy (never idle) for the
+                // whole track.
+                delay(
+                    (stepMsState?.value ?: stepMs).coerceAtLeast(1L),
+                )
+                shown.longValue = interpolatedPositionMs(
+                    sample.positionMs, anchorUptime,
+                    SystemClock.uptimeMillis(),
+                    isPlaying = true, durationMs = sample.durationMs,
+                    speed = sample.speed,
+                )
+            }
+        }
+    }
+    return shown
+}
+
+/**
+ * Value-taking variant of [rememberInterpolatedPositionState] for
+ * callers whose inputs already change only at tick rate. The sample
+ * is carried through rememberUpdatedState-style state so the
+ * interpolation loop still never recomposes this caller; the
+ * RETURNED Long, however, is read by the caller in composition, so
+ * prefer the State variant wherever the position feeds a draw phase
+ * or a derived gate. [stepMs] bounds the step: 50ms for bars, 25ms
+ * for the lyrics highlight. [resetKey] (track id) snaps instead of
+ * interpolating across tracks.
  */
 @Composable
 fun rememberInterpolatedPositionMs(
@@ -70,27 +141,17 @@ fun rememberInterpolatedPositionMs(
     sampledAtUptimeMs: Long = 0L,
     stepMs: Long = INTERPOLATION_STEP_MS,
 ): Long {
-    var shown by remember(resetKey) { mutableLongStateOf(positionMs) }
-    LaunchedEffect(
-        positionMs, sampledAtUptimeMs, isPlaying, durationMs, speed, resetKey, stepMs,
-    ) {
-        val now = SystemClock.uptimeMillis()
-        val anchorUptime = positionAnchorUptimeMs(sampledAtUptimeMs, now)
-        shown = interpolatedPositionMs(
-            positionMs, anchorUptime, now, isPlaying, durationMs, speed,
-        )
-        if (!isPlaying) return@LaunchedEffect
-        while (true) {
-            // delay, not withFrameMillis: a perpetual frame callback keeps
-            // the UI perpetually busy (never idle) for the whole track.
-            delay(stepMs.coerceAtLeast(1L))
-            shown = interpolatedPositionMs(
-                positionMs, anchorUptime, SystemClock.uptimeMillis(),
-                isPlaying = true, durationMs = durationMs, speed = speed,
-            )
-        }
-    }
-    return shown
+    val sampleState = androidx.compose.runtime.rememberUpdatedState(
+        PlaybackPositionSample(
+            positionMs = positionMs,
+            sampledAtUptimeMs = sampledAtUptimeMs,
+            isPlaying = isPlaying,
+            durationMs = durationMs,
+            speed = speed,
+            resetKey = resetKey,
+        ),
+    )
+    return rememberInterpolatedPositionState(sampleState, stepMs).value
 }
 
 private const val INTERPOLATION_STEP_MS = 50L

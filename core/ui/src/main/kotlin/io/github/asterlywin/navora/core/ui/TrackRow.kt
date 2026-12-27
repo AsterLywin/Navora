@@ -146,7 +146,7 @@ fun Artwork(
 }
 
 /**
- * One track in a list — dense fixed row at the layout skin's density (CLASSIC = AIMP's
+ * One track in a list — dense fixed row at the layout skin's density (CLASSIC = the reference player's
  * measured common.playlist.card 160px @density3 = 53.3dp, cover
  * 128px = 42.7dp) in Navora's mask identity. The now-playing
  * track is marked in mask-eye red with a red edge bar. [selected] non-null
@@ -175,7 +175,7 @@ fun TrackRow(
                 .background(
                     when {
                         // Full-bleed identity tint for the playing track
-                        // (AIMP highlight, Navora red instead of orange);
+                        // (the reference player highlight, Navora red instead of orange);
                         // text stays onSurface so it remains readable.
                         // Current wins over selected: the checkbox already
                         // carries the selection state.
@@ -198,7 +198,7 @@ fun TrackRow(
                 Spacer(Modifier.width(6.dp))
             }
             if (selected != null) {
-                // AIMP multi-select: a leading sharp square per row
+                // Reference-player multi-select: a leading sharp square per row
                 // (Navora identity: silver outline, red fill + check
                 // when selected), before the cover — not a badge on it.
                 Box(
@@ -353,15 +353,31 @@ fun TrackRow(
     }
 }
 
-/** m:ss, or h:mm:ss past an hour. Digits stay Latin, as in classic players. */
+/**
+ * m:ss, or h:mm:ss past an hour. Digits stay Latin, as in classic
+ * players (callers never wrap this in localizedDigits, in fa or en).
+ * Hand-rolled: String.format allocated a Formatter per call, and
+ * this runs per track row / per elapsed-second tick.
+ */
 fun formatDuration(durationMs: Long): String {
     val totalSec = (durationMs / 1000).coerceAtLeast(0)
     val hours = totalSec / 3600
     val minutes = (totalSec % 3600) / 60
     val seconds = totalSec % 60
-    return if (hours > 0) {
-        "%d:%02d:%02d".format(hours, minutes, seconds)
-    } else {
-        "%d:%02d".format(minutes, seconds)
+    return buildString(if (hours > 0) 8 else 5) {
+        if (hours > 0) {
+            append(hours)
+            append(':')
+            appendTwoDigits(minutes)
+        } else {
+            append(minutes)
+        }
+        append(':')
+        appendTwoDigits(seconds)
     }
+}
+
+private fun StringBuilder.appendTwoDigits(value: Long) {
+    append(('0'.code + (value / 10).toInt()).toChar())
+    append(('0'.code + (value % 10).toInt()).toChar())
 }

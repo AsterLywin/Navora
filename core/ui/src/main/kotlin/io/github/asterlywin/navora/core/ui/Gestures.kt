@@ -31,10 +31,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Gesture classification (pure, unit-tested). Directions are PHYSICAL:
  * "swipe left-to-right" means the finger moves right, and "double tap
  * left" is the physical left third — in RTL layouts they do NOT mirror,
- * matching AIMP's naming (audit §4-6) so assignments mean the same thing
+ * matching the reference player's naming (audit §4-6) so assignments mean the same thing
  * in Persian and English.
  *
- * Batch-3 tuning vs AIMP's GestureDetector: a swipe fires at ~48dp of
+ * Batch-3 tuning vs the reference player's GestureDetector: a swipe fires at ~48dp of
  * travel, or earlier as a fling — a fast short flick (>=24dp at
  * >=400dp/s in the travel direction) counts even if it never reaches
  * 48dp. Double-tap window is 400ms. Vertical scroll steps every 18dp so
@@ -531,7 +531,7 @@ private fun stepSignFor(slot: GestureSlot): Int = when (slot) {
 }
 
 /**
- * Transport hold-to-seek (AIMP audit: long-press next/previous repeats
+ * Transport hold-to-seek (the reference player audit: long-press next/previous repeats
  * the seek step every 333ms while held). The step accelerates the longer
  * the button is held — x1, then +1x every three ticks, capped at x8 —
  * so a short hold nudges and a long hold crosses the track.
@@ -627,7 +627,7 @@ fun Modifier.transportHold(
 /**
  * Sheet-style drag-down-to-close for player chrome (top bar / title
  * block): a downward drag past [thresholdDp] (or a downward fling)
- * closes the player, AIMP pager behaviour in sheet form. Only downward
+ * closes the player, the reference player pager behaviour in sheet form. Only downward
  * travel counts, so buttons in the row keep their taps and upward /
  * horizontal gestures are untouched.
  */

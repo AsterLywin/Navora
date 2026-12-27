@@ -150,7 +150,7 @@ data class BackupWidgetConfig(
     val backgroundColorArgb: Int = 0,
     val textColorArgb: Int = 0,
     val accentColorArgb: Int = 0,
-    /** AIMP widget checkboxes; absent in older backups = off. */
+    /** Reference-player widget checkboxes; absent in older backups = off. */
     val emptyCover: Boolean = false,
     val autoColor: Boolean = false,
 )

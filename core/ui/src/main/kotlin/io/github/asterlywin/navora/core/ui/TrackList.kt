@@ -83,7 +83,7 @@ import io.github.asterlywin.navora.core.model.Track
 
 /**
  * Host-level track actions shared by every list (library, playlists, queue,
- * search): the AIMP menu items that need Android intents/SAF/MediaStore live
+ * search): the reference player menu items that need Android intents/SAF/MediaStore live
  * here once, screens only wire them into [io.github.asterlywin.navora.core.ui.TrackMenuActions].
  */
 class TrackActionCallbacks(
@@ -100,7 +100,7 @@ class TrackActionCallbacks(
     val onSetRating: (Track, Int) -> Unit,
 )
 
-/** AIMP list modes (audit appendix 2 §1-3): normal, manual sort, selection, search. */
+/** Reference-player list modes (audit appendix 2 §1-3): normal, manual sort, selection, search. */
 enum class TrackListMode { NORMAL, SORTING, SELECTION, SEARCH }
 
 /**
@@ -174,10 +174,10 @@ class TrackSelection {
 }
 
 /**
- * Full AIMP track menu (audit §3-2: 11 items + Queue/Send-to submenus, plus
+ * Full the reference player track menu (audit §3-2: 11 items + Queue/Send-to submenus, plus
  * favorite/rate from the second menu §3-3). A null action hides the item —
  * never a dead item. In multi-selection Play/File-info are disabled by the
- * caller passing null, exactly as AIMP disables them.
+ * caller passing null, exactly as the reference player disables them.
  */
 class TrackMenuActions(
     val play: (() -> Unit)? = null,
@@ -204,7 +204,7 @@ class TrackMenuActions(
     val rating: Int = 0,
     /** Opens the rating page inside this menu; null hides the item. */
     val onSetRating: ((Int) -> Unit)? = null,
-    /** AIMP "Go to album/artist" (§3-5); null hides when tag is blank. */
+    /** Reference-player "Go to album/artist" (§3-5); null hides when tag is blank. */
     val goToAlbum: (() -> Unit)? = null,
     val goToArtist: (() -> Unit)? = null,
 )
@@ -379,7 +379,7 @@ private fun MenuItem(labelRes: Int, action: (() -> Unit)?, onDismiss: () -> Unit
 
 /**
  * Live multi-select summary for the header: "count / duration / size"
- * (AIMP header line, e.g. "0 / 0:00 / 0 B"). Persian digits when
+ * (the reference player header line, e.g. "0 / 0:00 / 0 B"). Persian digits when
  * [persianDigits] (fa locale); size units stay Latin, as in the
  * reference. Pure logic, unit-testable.
  */
@@ -414,7 +414,7 @@ private fun String.toPersianDigits(): String = buildString(length) {
 }
 
 /**
- * Multi-select header (AIMP screenshot): up arrow exits selection,
+ * Multi-select header (the reference player screenshot): up arrow exits selection,
  * title «حالت چند انتخابی» / Multi-select over the live
  * count / duration / size summary, home at the opposite (physical
  * right) side exits selection and returns to the library root.
@@ -484,7 +484,7 @@ fun SelectionHeader(
  * Shell bridge for library multi-select: the visible track list
  * publishes its selection here so the host shell can swap its top bar
  * for [SelectionHeader] and its bottom toolbar for [SelectionActionBar]
- * (AIMP structure) instead of overlaying a second bar above the
+ * (the reference player structure) instead of overlaying a second bar above the
  * mini-player. Counts/sums are snapshot state (they drive the shell
  * recomposition); callbacks are plain vars refreshed on every publish
  * so publishing never loops recomposition. [batchActionsProvider] is
@@ -562,7 +562,7 @@ class SelectionToolbarState {
 }
 
 /**
- * Multi-select bottom toolbar (AIMP screenshot, Navora identity):
+ * Multi-select bottom toolbar (the reference player screenshot, Navora identity):
  * select-all/invert, the multi-select toggle highlighted active (tap
  * exits selection), then add-to-queue, add-to-playlist and overflow
  * at the physical right. Physical LTR order in every language.
@@ -863,7 +863,7 @@ internal fun occurrenceKeys(ids: List<Long>): List<String> {
 /**
  * Dense professional track list shared by library, playlists, queue and
  * search results: fixed 53.3dp rows, long-press opens the full track menu
- * (AIMP), selection mode toggles on tap, manual-sort mode drags by the grip.
+ * (the reference player), selection mode toggles on tap, manual-sort mode drags by the grip.
  * Back exits selection/sorting before leaving the screen.
  *
  * [onReorder] receives the full new order on every drag step (live) and

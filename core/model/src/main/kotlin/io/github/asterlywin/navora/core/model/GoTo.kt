@@ -1,7 +1,7 @@
 package io.github.asterlywin.navora.core.model
 
 /**
- * "Go to album / artist" from a track menu (AIMP audit §3-5): the
+ * "Go to album / artist" from a track menu (the reference player audit §3-5): the
  * navigation target a track resolves to. Album identity is the library
  * grouping key (album title + album artist); artist identity is
  * [Track.artistDisplay], exactly how the Artists tab groups.

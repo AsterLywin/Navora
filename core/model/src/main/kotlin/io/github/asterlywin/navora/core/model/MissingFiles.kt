@@ -1,7 +1,7 @@
 package io.github.asterlywin.navora.core.model
 
 /**
- * Find-missing-files matching (AIMP audit §3-4), pure so it is unit
+ * Find-missing-files matching (the reference player audit §3-4), pure so it is unit
  * tested without Android: a library track whose file moved is relinked
  * to a candidate found by scanning MediaStore / SAF roots again.
  *

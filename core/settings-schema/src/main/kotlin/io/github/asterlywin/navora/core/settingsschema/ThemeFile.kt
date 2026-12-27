@@ -7,7 +7,7 @@ import io.github.asterlywin.navora.core.json.jsonLong
 import io.github.asterlywin.navora.core.json.jsonString
 
 /**
- * Navora's own open theme-file format (phase 7) — not AIMP's `.acsm`.
+ * Navora's own open theme-file format (phase 7) — not the reference player's `.acsm`.
  * One JSON document, data only: colors, corner radius, font choice and text
  * scale. No code, no assets, no paths, so a hostile file can at worst be
  * refused. Validation is strict and bounded; anything corrupt, oversized or

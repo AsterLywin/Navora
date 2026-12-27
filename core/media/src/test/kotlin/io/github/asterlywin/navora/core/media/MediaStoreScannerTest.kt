@@ -117,6 +117,35 @@ class MediaStoreScannerTest {
         }
 
     @Test
+    fun `unchanged file reuses known replaygain without opening it`() =
+        runBlocking {
+            provider.rows = listOf(row(1L, "Good Song"), row(2L, "Changed"))
+            // Fake provider cannot serve file bytes, so any probe yields
+            // no tags: values on track 1 can only come from `known`.
+            val known = mapOf(
+                "content://media/external/audio/media/1" to KnownTrackFile(
+                    sizeBytes = 5_000_000L,
+                    dateModifiedMs = 1_700_100_000_000L,
+                    replayGainTrackDb = -7.5f,
+                    replayGainAlbumDb = -8.0f,
+                    replayGainTrackPeak = 0.98f,
+                ),
+                // Same size, older mtime: file changed, must re-probe.
+                "content://media/external/audio/media/2" to KnownTrackFile(
+                    sizeBytes = 5_000_000L,
+                    dateModifiedMs = 1_600_000_000_000L,
+                    replayGainTrackDb = -3.0f,
+                ),
+            )
+            val tracks = MediaStoreScanner(context.contentResolver)
+                .scan(known = known)
+            assertEquals(-7.5f, tracks[0].replayGainTrackDb)
+            assertEquals(-8.0f, tracks[0].replayGainAlbumDb)
+            assertEquals(0.98f, tracks[0].replayGainTrackPeak)
+            assertEquals(null, tracks[1].replayGainTrackDb)
+        }
+
+    @Test
     fun `empty library scans to empty list`() = runBlocking {
         provider.rows = emptyList()
         val tracks = MediaStoreScanner(context.contentResolver).scan(readReplayGain = false)

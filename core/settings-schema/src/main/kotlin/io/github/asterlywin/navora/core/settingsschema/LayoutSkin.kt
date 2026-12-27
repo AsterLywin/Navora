@@ -1,17 +1,17 @@
 package io.github.asterlywin.navora.core.settingsschema
 
 /**
- * Layout skins: named arrangement presets, the Navora answer to AIMP's
- * skin packages. AIMP ships four built-in skins (Bliss, Charm — the
+ * Layout skins: named arrangement presets, the Navora answer to the reference player's
+ * skin packages. the reference player ships four built-in skins (Bliss, Charm — the
  * default — Enhance, Panini) and each one redefines every view (player,
  * playlist, library, mini-player, list rows) while its colour themes
  * live inside the skin as a separate choice. Navora keeps that split:
  * ready/file themes paint colours, a layout skin arranges surfaces.
- * This is structure only — no AIMP assets, code or `.acsm` compatibility;
+ * This is structure only — no the reference player assets, code or `.acsm` compatibility;
  * every preset is Navora identity (black/silver/red, sharp corners
  * unless the preset itself softens them).
  *
- * [CLASSIC] is the layout Navora already shipped (AIMP-structure shell):
+ * [CLASSIC] is the layout Navora already shipped (classic-structure shell):
  * its spec values are the exact dimensions the surfaces used before
  * skins existed, so choosing it changes nothing. Every other preset
  * visibly rearranges the player, library rows/cards, mini-player and
@@ -77,7 +77,7 @@ data class LayoutSkinSpec(
     val topBarHeightDp: Float,
     val bottomToolbarHeightDp: Float,
     val bottomToolbarButtonDp: Float,
-    /** Drawer width as a fraction of the window (AIMP: 0.8). */
+    /** Drawer width as a fraction of the window (the reference player: 0.8). */
     val drawerWidthFraction: Float,
     /** Corner radius for cards/surfaces the skin shapes. */
     val cornerDp: Float,

@@ -14,7 +14,7 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Per-track cover detection, AIMP-style ("Find in tags" + "Find in file
+ * Per-track cover detection, classic-style ("Find in tags" + "Find in file
  * folder", audit UI-UX-AUDIT-fa.md Album Arts section):
  *
  *  1. the picture embedded in the track file itself (front cover,
@@ -44,7 +44,7 @@ object ArtworkChoice {
     ): String? = embeddedUri ?: mediaStoreUri ?: folderCoverUri
 
     /**
-     * Folder-cover file names in preference order. AIMP's "Find in file
+     * Folder-cover file names in preference order. the reference player's "Find in file
      * folder" has no published name list in the audit; these are the
      * names taggers/rippers actually leave next to albums.
      */

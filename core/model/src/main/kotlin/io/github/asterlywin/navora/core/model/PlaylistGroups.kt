@@ -1,7 +1,7 @@
 package io.github.asterlywin.navora.core.model
 
 /**
- * Playlist grouping (AIMP playlist folders, audit §3-7) and the
+ * Playlist grouping (the reference player playlist folders, audit §3-7) and the
  * per-playlist resume point, as pure logic over [Playlist] so the manager
  * UI, the repository and tests all agree on the rules.
  */

@@ -3,12 +3,12 @@ package io.github.asterlywin.navora.core.settingsschema
 import kotlin.math.roundToInt
 
 /**
- * W6 configurable gestures (AIMP audit §4-6) + batch-3 touch behaviours:
+ * W6 configurable gestures (the reference player audit §4-6) + batch-3 touch behaviours:
  * 11 slots on the cover / now-playing surface, each assignable to one of
- * these actions. Every action maps to a real Navora capability; AIMP's
+ * these actions. Every action maps to a real Navora capability; the reference player's
  * next/previous playlist/group collapse to next/previous album in the
  * queue (Navora has no playlist-tab model), VOLUME is the vertical-scroll
- * default and TEMPO is AIMP's vertical-scroll tempo (real playback speed).
+ * default and TEMPO is the reference player's vertical-scroll tempo (real playback speed).
  */
 enum class GestureAction {
     NONE,
@@ -51,7 +51,7 @@ enum class GestureSlot {
     LONG_PRESS,
 }
 
-/** AIMP defaults (audit §4-6): swipe = prev/next, double-tap sides = seek,
+/** Reference-player defaults (audit §4-6): swipe = prev/next, double-tap sides = seek,
  *  vertical scroll = volume; tap/long-press and the rest start unassigned
  *  (an unassigned tap keeps its surface default, e.g. the mini-player
  *  still opens now-playing). */
@@ -90,7 +90,7 @@ fun decodeGestureActions(raw: String?): Map<GestureSlot, GestureAction> {
     return result
 }
 
-/** One tempo scroll step, in speed multiplier (AIMP tempo scroll). */
+/** One tempo scroll step, in speed multiplier (the reference player tempo scroll). */
 const val TEMPO_STEP = 0.05f
 
 /**

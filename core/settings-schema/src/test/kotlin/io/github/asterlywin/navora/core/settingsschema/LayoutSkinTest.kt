@@ -9,7 +9,7 @@ class LayoutSkinTest {
     @Test
     fun `classic spec matches the approved mock proportions`() {
         val spec = LayoutSkin.CLASSIC.spec
-        // Player (AIMP-structure shell as shipped).
+        // Player (classic-structure shell as shipped).
         assertEquals(22f, spec.playerCoverHorizontalPaddingDp, 0f)
         assertEquals(47.3f, spec.playerTopButtonDp, 0f)
         assertEquals(53.3f, spec.playerWaveformHeightDp, 0f)
@@ -19,7 +19,7 @@ class LayoutSkinTest {
         assertTrue(spec.playerShowAlbumLine)
         assertTrue(spec.playerShowStatsLine)
         assertTrue(spec.playerShowSmartShuffleChip)
-        // Library rows (AIMP common.playlist.card density).
+        // Library rows (the reference player common.playlist.card density).
         assertEquals(53.3f, spec.libraryRowHeightDp, 0f)
         assertEquals(42.7f, spec.libraryCoverDp, 0f)
         assertTrue(spec.libraryShowCover)

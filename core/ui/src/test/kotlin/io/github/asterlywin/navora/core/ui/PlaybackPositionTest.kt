@@ -72,6 +72,15 @@ class PlaybackPositionTest {
     }
 
     @Test
+    fun `elapsed whole seconds gates the time label`() {
+        assertEquals(0L, elapsedWholeSeconds(-1L))
+        assertEquals(0L, elapsedWholeSeconds(999L))
+        assertEquals(1L, elapsedWholeSeconds(1_000L))
+        assertEquals(1L, elapsedWholeSeconds(1_999L))
+        assertEquals(3_661L, elapsedWholeSeconds(3_661_500L))
+    }
+
+    @Test
     fun `missing future or stale sample anchors at receipt`() {
         assertEquals(5_000L, positionAnchorUptimeMs(0L, 5_000L))
         assertEquals(5_000L, positionAnchorUptimeMs(6_000L, 5_000L))

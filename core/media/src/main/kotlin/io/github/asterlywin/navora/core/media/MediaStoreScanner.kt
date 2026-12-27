@@ -33,7 +33,7 @@ import java.io.File
  * indexes as music, with folder paths for include/exclude, album art URIs, and
  * ReplayGain tags read from the files themselves (MediaStore does not expose them).
  *
- * Cover art is per-track like AIMP ("Find in tags", then album art, then
+ * Cover art is per-track like the reference player ("Find in tags", then album art, then
  * "Find in file folder"): when [cacheDir] is given, each track's embedded
  * picture is extracted once per file version into [EmbeddedArtworkCache]
  * and stored as the track's artworkUri; the MediaStore albumart thumbnail
@@ -60,6 +60,13 @@ class MediaStoreScanner(
         forceArtworkReload: Boolean = false,
         /** W5 hidden folders: false drops dot-folder/dot-file tracks. */
         showHiddenFolders: Boolean = true,
+        /**
+         * Previous scan's tracks by URI (see [IncrementalScan.knownByUri]).
+         * A file whose size+mtime still match is not opened at all: its
+         * stored ReplayGain values are reused instead of re-reading tags
+         * from every file on every cold start. Empty = probe everything.
+         */
+        known: Map<String, KnownTrackFile> = emptyMap(),
     ): List<Track> = withContext(Dispatchers.IO) {
         val scanned = try {
             queryTracks(FULL_PROJECTION, showHiddenFolders)
@@ -95,14 +102,38 @@ class MediaStoreScanner(
                             gate.withPermit {
                                 var track = entry.track
                                 if (readReplayGain) {
-                                    val tags = readReplayGainTags(Uri.parse(track.uri))
-                                    if (!tags.isEmpty) {
-                                        track = track.copy(
-                                            replayGainTrackDb = tags.trackGainDb,
-                                            replayGainAlbumDb = tags.albumGainDb,
-                                            replayGainTrackPeak = tags.trackPeak,
-                                            replayGainAlbumPeak = tags.albumPeak,
+                                    val prior = known[track.uri]
+                                    if (IncrementalScan.isUnchanged(
+                                            prior,
+                                            track.sizeBytes,
+                                            entry.modifiedMs,
                                         )
+                                    ) {
+                                        // Unchanged file: reuse the stored
+                                        // values (all-null means the last
+                                        // probe found no tag) and never
+                                        // open the stream.
+                                        track = track.copy(
+                                            replayGainTrackDb =
+                                                prior!!.replayGainTrackDb,
+                                            replayGainAlbumDb =
+                                                prior.replayGainAlbumDb,
+                                            replayGainTrackPeak =
+                                                prior.replayGainTrackPeak,
+                                            replayGainAlbumPeak =
+                                                prior.replayGainAlbumPeak,
+                                        )
+                                    } else {
+                                        val tags =
+                                            readReplayGainTags(Uri.parse(track.uri))
+                                        if (!tags.isEmpty) {
+                                            track = track.copy(
+                                                replayGainTrackDb = tags.trackGainDb,
+                                                replayGainAlbumDb = tags.albumGainDb,
+                                                replayGainTrackPeak = tags.trackPeak,
+                                                replayGainAlbumPeak = tags.albumPeak,
+                                            )
+                                        }
                                     }
                                 }
                                 if (enrichArtwork) {
