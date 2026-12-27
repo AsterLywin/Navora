@@ -197,4 +197,5 @@
   <string name="language_prompt_english">Continue in English</string>
   <string name="language_prompt_not_available">%1$s is not available yet. You can request it or help translate Navora from Settings, Language.</string>
   <string name="language_prompt_failed">The download did not finish. Continuing in English; you can retry from Settings, Language.</string>
+  <string name="language_pack_recovered">The downloaded language pack was damaged, so it was removed and Navora switched back to the built-in language. You can download it again from Settings, Language.</string>
 </resources>
