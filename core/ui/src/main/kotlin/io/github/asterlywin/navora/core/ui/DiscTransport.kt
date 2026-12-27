@@ -257,10 +257,14 @@ private fun Color.luminance(): Float =
     0.2126f * red + 0.7152f * green + 0.0722f * blue
 
 /**
- * Skip glyph in the design-D family (sharp bar + triangle) with the
- * tap slide: slides toward its direction, fades, re-enters from the
- * opposite side and springs to center. Returns a click wrapper via
- * [SkipSlideState.trigger].
+ * Skip glyph, design B «دو مثلث» (Aster's pick, 2026-12-27): two
+ * overlapping sharp triangles — the trailing one at 0.55 opacity —
+ * plus an end bar, in a 24x24 viewBox (next points right, previous
+ * mirrors). Proportions/opacities are the approved preview's; the
+ * glyph bbox (x 3.5..22) is recentered on 12.75 so mirroring never
+ * shifts the visual weight. Tap slide: slides toward its direction,
+ * fades, re-enters from the opposite side and springs to center.
+ * Returns a click wrapper via [SkipSlideState.trigger].
  */
 class SkipSlideState internal constructor(
     internal val offset: Animatable<Float, *>,
@@ -304,28 +308,31 @@ fun SkipGlyph(
                 alpha = slide.alpha.value
             },
     ) {
-        val w = size.width
-        val h = size.height
         val dir = if (next) 1f else -1f
-        val cx = w / 2f
-        val cy = h / 2f
-        val triHalfH = h * 0.30f
-        val triW = w * 0.34f
-        val barW = w * 0.09f
-        val path = Path().apply {
-            moveTo(cx - dir * triW * 0.75f, cy - triHalfH)
-            lineTo(cx - dir * triW * 0.75f, cy + triHalfH)
-            lineTo(cx + dir * triW * 0.55f, cy)
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        // 24x24 viewBox -> canvas, bbox center (12.75, 12) on center.
+        val s = size.minDimension / 24f
+        fun x(v: Float) = cx + dir * (v - 12.75f) * s
+        fun y(v: Float) = cy + (v - 12f) * s
+        fun triangle(x0: Float, x1: Float): Path = Path().apply {
+            moveTo(x(x0), y(5f))
+            lineTo(x(x1), y(12f))
+            lineTo(x(x0), y(19f))
             close()
         }
-        drawPath(path, tint)
+        drawPath(triangle(3.5f, 11f), tint)
+        drawPath(
+            triangle(11.5f, 19f),
+            tint.copy(alpha = tint.alpha * 0.55f),
+        )
         drawRect(
             color = tint,
             topLeft = Offset(
-                if (next) cx + triW * 0.72f else cx - triW * 0.72f - barW,
-                cy - triHalfH,
+                minOf(x(19.5f), x(22f)),
+                y(5f),
             ),
-            size = Size(barW, triHalfH * 2f),
+            size = Size(2.5f * s, 14f * s),
         )
     }
 }

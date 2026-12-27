@@ -92,12 +92,29 @@ fun GestureFeedbackOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = shown.action.feedbackIcon(shown.direction),
-                contentDescription = null,
-                tint = NavoraIdentity.Silver,
-                modifier = Modifier.size(34.dp),
-            )
+            when (shown.action) {
+                GestureAction.NEXT_TRACK, GestureAction.NEXT_ALBUM ->
+                    SkipGlyph(
+                        next = true,
+                        slide = rememberSkipSlideState(),
+                        sizeDp = 34.dp,
+                        tint = NavoraIdentity.Silver,
+                    )
+                GestureAction.PREVIOUS_TRACK,
+                GestureAction.PREVIOUS_ALBUM ->
+                    SkipGlyph(
+                        next = false,
+                        slide = rememberSkipSlideState(),
+                        sizeDp = 34.dp,
+                        tint = NavoraIdentity.Silver,
+                    )
+                else -> Icon(
+                    imageVector = shown.action.feedbackIcon(shown.direction),
+                    contentDescription = null,
+                    tint = NavoraIdentity.Silver,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
             Text(
                 text = stringResource(shown.action.feedbackLabelRes()),
                 color = NavoraIdentity.TextPrimary,

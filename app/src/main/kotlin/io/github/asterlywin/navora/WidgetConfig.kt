@@ -39,8 +39,6 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -79,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import io.github.asterlywin.navora.core.settingsschema.AccentColor
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
+import io.github.asterlywin.navora.core.ui.SkipGlyph
+import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -560,6 +560,9 @@ internal fun WidgetPreviewCard(
 
     @Composable
     fun TransportRow() {
+        val previewSlide = rememberSkipSlideState()
+        val previousDesc = stringResource(R.string.widget_previous)
+        val nextDesc = stringResource(R.string.widget_next)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = if (spec.transportBelow) {
@@ -589,13 +592,14 @@ internal fun WidgetPreviewCard(
                     modifier = Modifier.size(spec.sideButtonDp.dp),
                 )
             }
-            Icon(
-                Icons.Filled.SkipPrevious,
-                contentDescription = stringResource(
-                    R.string.widget_previous,
-                ),
+            SkipGlyph(
+                next = false,
+                slide = previewSlide,
+                sizeDp = spec.sideButtonDp.dp,
                 tint = main,
-                modifier = Modifier.size(spec.sideButtonDp.dp),
+                modifier = Modifier.semantics {
+                    contentDescription = previousDesc
+                },
             )
             Icon(
                 if (playing) Icons.Filled.Pause
@@ -607,11 +611,14 @@ internal fun WidgetPreviewCard(
                 tint = if (playing) secondary else main,
                 modifier = Modifier.size(spec.playButtonDp.dp),
             )
-            Icon(
-                Icons.Filled.SkipNext,
-                contentDescription = stringResource(R.string.widget_next),
+            SkipGlyph(
+                next = true,
+                slide = previewSlide,
+                sizeDp = spec.sideButtonDp.dp,
                 tint = main,
-                modifier = Modifier.size(spec.sideButtonDp.dp),
+                modifier = Modifier.semantics {
+                    contentDescription = nextDesc
+                },
             )
             if (spec.seekButtons) {
                 Icon(
