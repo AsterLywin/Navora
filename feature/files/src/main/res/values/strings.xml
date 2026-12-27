@@ -166,4 +166,17 @@
   <string name="tag_fetch_youtube_cover">Fetch YouTube thumbnail as cover</string>
   <string name="tag_fetch_youtube_cover_done">YouTube thumbnail ready — save to embed it</string>
   <string name="tag_fetch_youtube_cover_failed">Could not fetch the YouTube thumbnail</string>
+  <string name="info_online_search">Search online</string>
+  <string name="info_online_searching">Searching MusicBrainz…</string>
+  <string name="info_online_no_match">No match found online.</string>
+  <string name="info_online_offline">No connection — check the network and try again.</string>
+  <string name="info_online_rate_limited">MusicBrainz is busy; wait a moment and try again.</string>
+  <string name="info_online_failed">Online search failed; try again later.</string>
+  <string name="info_online_suggestions">Suggestions for empty fields (MusicBrainz)</string>
+  <string name="info_online_source">from %1$s%2$s · match %3$d%%</string>
+  <string name="info_online_accept">Use</string>
+  <string name="info_online_accept_all">Use all</string>
+  <string name="info_online_dismiss">Dismiss</string>
+  <string name="info_online_applied">Filled in — review and save to write the tags.</string>
+  <string name="info_online_alternatives">Other possible albums</string>
 </resources>

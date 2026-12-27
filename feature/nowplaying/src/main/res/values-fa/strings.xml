@@ -202,4 +202,8 @@
   <string name="nowplaying_lyrics_pill_desc">متن آهنگ: ضربه برای نمایش درجا، دو ضربه و نگه‌داشتن برای بخش کامل متن</string>
   <string name="nowplaying_info_pill_desc">مشخصات: ضربه برای نمایش مشخصات آهنگ، دو ضربه و نگه‌داشتن برای بخش کامل متن</string>
   <string name="lyrics_inline_note_desc">بخش بی‌کلام یا بدون متن هماهنگ</string>
+  <string name="nowplaying_ab_active">A-B فعال</string>
+  <string name="nowplaying_ab_guide_off">تکرار A-B خاموش است. بزن تا شروع حلقه (A) در موقعیت فعلی ثبت شود.</string>
+  <string name="nowplaying_ab_guide_a_set">شروع A ثبت شده. بزن تا پایان حلقه (B) ثبت شود — بخش بین A و B تکرار می‌شود.</string>
+  <string name="nowplaying_ab_guide_active">تکرار A-B فعال است: بخش بین A و B حلقه می‌شود. بزن تا خاموش شود.</string>
 </resources>

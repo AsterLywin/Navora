@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -126,6 +127,11 @@ import io.github.asterlywin.navora.core.media.AudioTags
 import io.github.asterlywin.navora.core.media.TagChanges
 import io.github.asterlywin.navora.core.media.TagEditOutcome
 import io.github.asterlywin.navora.core.media.TagEditor
+import io.github.asterlywin.navora.core.media.MusicBrainz
+import io.github.asterlywin.navora.core.media.MusicBrainzClient
+import io.github.asterlywin.navora.core.media.MusicBrainzResult
+import io.github.asterlywin.navora.core.media.TagField
+import io.github.asterlywin.navora.core.media.TagSuggestion
 import io.github.asterlywin.navora.core.media.YoutubeThumbnail
 import io.github.asterlywin.navora.core.model.FileBrowserSort
 import io.github.asterlywin.navora.core.model.NaturalText
@@ -205,6 +211,10 @@ fun FilesScreen(
     fileSort: FileBrowserSort = FileBrowserSort.NAME,
     fileSortAscending: Boolean = true,
     onFileSortChange: (FileBrowserSort, Boolean) -> Unit = { _, _ -> },
+    /** Deep link: sources tab to show (0 files, 1 radio, 2 network). */
+    requestedSourcesTab: Int = 0,
+    /** Bump to re-apply [requestedSourcesTab] (drawer Radio entry). */
+    sourcesTabRequestNonce: Int = 0,
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -232,6 +242,13 @@ fun FilesScreen(
     var scanningRoot by remember { mutableStateOf<String?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     var sourcesTab by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(sourcesTabRequestNonce) {
+        if (sourcesTabRequestNonce > 0) {
+            sourcesTab = requestedSourcesTab.coerceIn(0, 2)
+            // Radio/network tabs only exist at the roots level.
+            stack = emptyList()
+        }
+    }
     val libraryTracks by repository.observeTracks()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -1199,24 +1216,27 @@ fun FilesScreen(
                         }
                         else -> null
                     }
+                    val updatedTrack = track.copy(
+                        title = tags.title.ifBlank { track.title },
+                        artist = tags.artist,
+                        album = tags.album,
+                        albumArtist = tags.albumArtist.ifBlank { tags.artist },
+                        genre = tags.genre.takeIf { it.isNotBlank() },
+                        year = tags.year,
+                        trackNumber = tags.trackNumber,
+                        discNumber = tags.discNumber,
+                        artworkUri = artworkUri,
+                    )
                     runCatching {
-                        repository.updateTrackMetadata(
-                            track.copy(
-                                title = tags.title.ifBlank { track.title },
-                                artist = tags.artist,
-                                album = tags.album,
-                                albumArtist = tags.albumArtist.ifBlank { tags.artist },
-                                genre = tags.genre.takeIf { it.isNotBlank() },
-                                year = tags.year,
-                                trackNumber = tags.trackNumber,
-                                discNumber = tags.discNumber,
-                                artworkUri = artworkUri,
-                            ),
-                        )
+                        repository.updateTrackMetadata(updatedTrack)
                     }.onFailure {
                         Log.e(TAG, "Tag edit library update failed", it)
                         snackbar.showSnackbar(tagUpdateFailedText)
                     }
+                    // Refresh queue snapshot + live media metadata so
+                    // now-playing/mini/notification/widget/queue rows
+                    // show the edit now, not the pre-edit snapshot.
+                    controller.onTrackMetadataChanged(updatedTrack)
                     if (artworkChanged) {
                         withContext(Dispatchers.IO) {
                             runCatching { clearArtworkCache(context) }
@@ -1273,6 +1293,15 @@ fun FileInfoDialog(
     var editing by rememberSaveable(track.uri) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    // Online lookup for empty fields: explicit tap only, suggestions
+    // fill the editor fields; nothing is written until save().
+    var onlineSearching by remember(track.uri) { mutableStateOf(false) }
+    var onlineSuggestions by remember(track.uri) {
+        mutableStateOf<List<TagSuggestion>>(emptyList())
+    }
+    var onlineAlternatives by remember(track.uri) {
+        mutableStateOf<List<TagSuggestion>>(emptyList())
+    }
 
     var title by remember(track.uri) { mutableStateOf(track.title) }
     var artist by remember(track.uri) { mutableStateOf(track.artist) }
@@ -1805,6 +1834,200 @@ fun FileInfoDialog(
                         }
                     }
                     }
+                    // Online lookup sits by the (empty) rows: offered
+                    // only when a target field is empty and title +
+                    // artist are known. Tap-only network.
+                    val emptyTagFields = buildSet {
+                        if (album.isBlank()) add(TagField.ALBUM)
+                        if (albumArtist.isBlank()) add(TagField.ALBUM_ARTIST)
+                        if (genre.isBlank()) add(TagField.GENRE)
+                        if (year.isBlank()) add(TagField.YEAR)
+                        if (trackNumber.isBlank()) add(TagField.TRACK_NUMBER)
+                        if (discNumber.isBlank()) add(TagField.DISC_NUMBER)
+                    }
+                    if (tags?.editable == true &&
+                        emptyTagFields.isNotEmpty() &&
+                        title.isNotBlank() && artist.isNotBlank()
+                    ) {
+                        val noMatchText = stringResource(
+                            R.string.info_online_no_match,
+                        )
+                        val offlineText = stringResource(
+                            R.string.info_online_offline,
+                        )
+                        val rateText = stringResource(
+                            R.string.info_online_rate_limited,
+                        )
+                        val failedOnlineText = stringResource(
+                            R.string.info_online_failed,
+                        )
+                        val appliedText = stringResource(
+                            R.string.info_online_applied,
+                        )
+                        fun applySuggestions(
+                            accepted: List<TagSuggestion>,
+                        ) {
+                            val updated = MusicBrainz.applyAccepted(
+                                mapOf(
+                                    TagField.ALBUM to album,
+                                    TagField.ALBUM_ARTIST to albumArtist,
+                                    TagField.GENRE to genre,
+                                    TagField.YEAR to year,
+                                    TagField.TRACK_NUMBER to trackNumber,
+                                    TagField.DISC_NUMBER to discNumber,
+                                ),
+                                accepted,
+                            )
+                            album = updated[TagField.ALBUM].orEmpty()
+                            albumArtist =
+                                updated[TagField.ALBUM_ARTIST].orEmpty()
+                            genre = updated[TagField.GENRE].orEmpty()
+                            year = updated[TagField.YEAR].orEmpty()
+                            trackNumber =
+                                updated[TagField.TRACK_NUMBER].orEmpty()
+                            discNumber =
+                                updated[TagField.DISC_NUMBER].orEmpty()
+                            onlineSuggestions = onlineSuggestions.filter {
+                                it !in accepted
+                            }
+                            if (accepted.any {
+                                    it.field == TagField.ALBUM
+                                }
+                            ) {
+                                onlineAlternatives = emptyList()
+                            }
+                            editing = true
+                            message = appliedText
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        if (onlineSearching) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    stringResource(
+                                        R.string.info_online_searching,
+                                    ),
+                                )
+                            }
+                        } else if (onlineSuggestions.isEmpty() &&
+                            onlineAlternatives.isEmpty()
+                        ) {
+                            OutlinedButton(onClick = {
+                                onlineSearching = true
+                                message = null
+                                val version = runCatching {
+                                    context.packageManager
+                                        .getPackageInfo(
+                                            context.packageName, 0,
+                                        ).versionName
+                                }.getOrNull() ?: "0"
+                                scope.launch {
+                                    val result = MusicBrainzClient(version)
+                                        .search(title, artist)
+                                    onlineSearching = false
+                                    when (result) {
+                                        is MusicBrainzResult.Found -> {
+                                            onlineSuggestions =
+                                                MusicBrainz.suggestions(
+                                                    emptyTagFields,
+                                                    result.recordings,
+                                                )
+                                            onlineAlternatives =
+                                                if (TagField.ALBUM in
+                                                    emptyTagFields
+                                                ) {
+                                                    MusicBrainz
+                                                        .alternativeAlbums(
+                                                            result.recordings,
+                                                        )
+                                                } else {
+                                                    emptyList()
+                                                }
+                                            if (onlineSuggestions.isEmpty()) {
+                                                message = noMatchText
+                                            }
+                                        }
+                                        MusicBrainzResult.NoMatch ->
+                                            message = noMatchText
+                                        MusicBrainzResult.Offline ->
+                                            message = offlineText
+                                        MusicBrainzResult.RateLimited ->
+                                            message = rateText
+                                        else -> message = failedOnlineText
+                                    }
+                                }
+                            }) {
+                                Text(
+                                    stringResource(
+                                        R.string.info_online_search,
+                                    ),
+                                )
+                            }
+                        }
+                        if (onlineSuggestions.isNotEmpty() ||
+                            onlineAlternatives.isNotEmpty()
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.info_online_suggestions,
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            onlineSuggestions.forEach { suggestion ->
+                                OnlineSuggestionRow(
+                                    suggestion = suggestion,
+                                    onAccept = {
+                                        applySuggestions(listOf(suggestion))
+                                    },
+                                )
+                            }
+                            if (onlineAlternatives.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.info_online_alternatives,
+                                    ),
+                                    style =
+                                        MaterialTheme.typography.titleSmall,
+                                )
+                                onlineAlternatives.forEach { suggestion ->
+                                    OnlineSuggestionRow(
+                                        suggestion = suggestion,
+                                        onAccept = {
+                                            applySuggestions(
+                                                listOf(suggestion),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            Row {
+                                if (onlineSuggestions.size > 1) {
+                                    TextButton(onClick = {
+                                        applySuggestions(onlineSuggestions)
+                                    }) {
+                                        Text(
+                                            stringResource(
+                                                R.string.info_online_accept_all,
+                                            ),
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = {
+                                    onlineSuggestions = emptyList()
+                                    onlineAlternatives = emptyList()
+                                }) {
+                                    Text(
+                                        stringResource(
+                                            R.string.info_online_dismiss,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (editing) {
                         Spacer(Modifier.height(16.dp))
                         CoverEditor(
@@ -1883,6 +2106,46 @@ internal fun formatPreciseDuration(durationMs: Long): String {
         "%d:%02d:%02d.%03d".format(hours, minutes, seconds, millis)
     } else {
         "%d:%02d.%03d".format(minutes, seconds, millis)
+    }
+}
+
+/** One MusicBrainz suggestion: field, value, source, accept. */
+@Composable
+private fun OnlineSuggestionRow(
+    suggestion: TagSuggestion,
+    onAccept: () -> Unit,
+) {
+    val labelRes = when (suggestion.field) {
+        TagField.ALBUM -> R.string.tag_album
+        TagField.ALBUM_ARTIST -> R.string.tag_album_artist
+        TagField.GENRE -> R.string.tag_genre
+        TagField.YEAR -> R.string.tag_year
+        TagField.TRACK_NUMBER -> R.string.tag_track
+        TagField.DISC_NUMBER -> R.string.tag_disc
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = stringResource(labelRes) + ": " + suggestion.value,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(
+                    R.string.info_online_source,
+                    suggestion.sourceRelease,
+                    suggestion.sourceYear?.let { " · $it" }.orEmpty(),
+                    suggestion.score,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        TextButton(onClick = onAccept) {
+            Text(stringResource(R.string.info_online_accept))
+        }
     }
 }
 

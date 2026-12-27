@@ -137,6 +137,8 @@ import io.github.asterlywin.navora.core.ui.WaveformZoom
 import io.github.asterlywin.navora.core.ui.SpeedRuler
 import io.github.asterlywin.navora.core.ui.WaveformPeaksState
 import io.github.asterlywin.navora.core.ui.prefetchWaveformPeaks
+import io.github.asterlywin.navora.core.ui.LongPressGuide
+import io.github.asterlywin.navora.core.ui.preloadArtwork
 import io.github.asterlywin.navora.core.ui.rememberTagEditWithConsent
 import io.github.asterlywin.navora.core.ui.rememberWaveformPeaks
 import io.github.asterlywin.navora.core.ui.GestureFeedback
@@ -144,6 +146,9 @@ import io.github.asterlywin.navora.core.ui.GestureFeedbackOverlay
 import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
 import io.github.asterlywin.navora.core.ui.TransportSeek
 import io.github.asterlywin.navora.core.ui.CarouselDragCallbacks
+import io.github.asterlywin.navora.core.ui.CloseDragCallbacks
+import io.github.asterlywin.navora.core.ui.PlayerSheetState
+import io.github.asterlywin.navora.core.ui.playerSheetCover
 import io.github.asterlywin.navora.core.ui.coverGestures
 import io.github.asterlywin.navora.core.ui.dragDownToClose
 import io.github.asterlywin.navora.core.ui.transportHold
@@ -251,6 +256,15 @@ fun NowPlayingScreen(
     onGoToPlaylist: (() -> Unit)? = null,
     /** Drag-down on player chrome / swipe-down closes to content. */
     onClosePlayer: (() -> Unit)? = null,
+    /**
+     * Interactive sheet close: drag callbacks driving the host's
+     * player sheet (cover swipe-down + chrome drag-down follow the
+     * finger; release decides close vs spring-back). Null keeps the
+     * old threshold-fire close.
+     */
+    closeDrag: CloseDragCallbacks? = null,
+    /** Sheet state for the cover depth scale; null = no scaling. */
+    sheetState: PlayerSheetState? = null,
 ) {
     // Chrome state with the position zeroed + distinct: the service
     // ticks position 2x/s, and collecting the raw state recomposed
@@ -409,12 +423,42 @@ fun NowPlayingScreen(
     // continues from the drag offset to full exit, then the track
     // changes with the AnimatedContent transition suppressed (the
     // peeked neighbor is already centered — no snap, no double anim).
+    // Drag offset is read ONLY behind derived gates / in layer
+    // lambdas: reading dragOffset.value in composition recomposed
+    // this whole screen on every drag frame (carousel hitch).
+    val dragActiveState = remember {
+        derivedStateOf { dragOffset.value != 0f }
+    }
+    val dragNextState = remember {
+        derivedStateOf { dragOffset.value < 0f }
+    }
     val neighborTrack = carouselNeighbor(
         queue = state.queue,
         currentIndex = state.currentIndex,
-        next = dragOffset.value < 0f,
+        next = dragNextState.value,
         repeatAll = state.repeat == RepeatMode.ALL,
     )
+    // Preload neighbor covers at player size after the transition
+    // settles, so next/previous never decodes or swaps a
+    // placeholder mid-animation. Embedded full art too: the
+    // thumbnail -> full swap was a second hitch after landing.
+    val preloadContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(track?.id, state.currentIndex, state.queue) {
+        delay(CAROUSEL_DURATION_MS + 50L)
+        listOf(true, false).forEach { next ->
+            val neighbor = carouselNeighbor(
+                queue = state.queue,
+                currentIndex = state.currentIndex,
+                next = next,
+                repeatAll = state.repeat == RepeatMode.ALL,
+            ) ?: return@forEach
+            preloadArtwork(preloadContext, neighbor.artworkUri, 1024)
+            val full = fullArtworkLoader?.let {
+                runCatching { it(neighbor) }.getOrNull()
+            }
+            preloadArtwork(preloadContext, full, 1024)
+        }
+    }
 
     if (track == null) {
         Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -450,7 +494,10 @@ fun NowPlayingScreen(
             ) {
             Row(
                 Modifier.fillMaxWidth()
-                    .dragDownToClose(onClosePlayer != null) {
+                    .dragDownToClose(
+                        onClosePlayer != null,
+                        closeDrag = closeDrag,
+                    ) {
                         onClosePlayer?.invoke()
                     }
                     .padding(horizontal = 8.dp),
@@ -608,30 +655,40 @@ fun NowPlayingScreen(
                         val carouselGapPx = with(density) {
                             CAROUSEL_GAP_DP.dp.toPx()
                         }
-                        val rawDragPx = dragOffset.value
-                        val effectiveDragPx = carouselEffectiveOffsetPx(
-                            rawDragPx = rawDragPx,
-                            hasNeighbor = neighborTrack != null,
-                        )
-                        val dragFrac = if (coverWidthPx > 0f) {
-                            (kotlin.math.abs(effectiveDragPx) /
-                                coverWidthPx).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        Box(contentAlignment = Alignment.Center) {
+                        val hasNeighbor = neighborTrack != null
+                        fun dragFracOf(effectiveDragPx: Float): Float =
+                            if (coverWidthPx > 0f) {
+                                (kotlin.math.abs(effectiveDragPx) /
+                                    coverWidthPx).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                        Box(
+                            Modifier.playerSheetCover(sheetState),
+                            contentAlignment = Alignment.Center,
+                        ) {
                         // Neighbor peek: suppressed under shuffle (the
                         // real next may differ from queue-next; never
                         // peek a wrong cover).
-                        if (rawDragPx != 0f && neighborTrack != null &&
-                            !state.shuffle
+                        if (dragActiveState.value &&
+                            neighborTrack != null && !state.shuffle
                         ) {
-                            val sign = if (rawDragPx < 0f) 1f else -1f
                             Artwork(
                                 artworkUri = neighborTrack.artworkUri,
                                 contentDescription = neighborTrack.album,
                                 modifier = Modifier.size(coverSize)
                                     .graphicsLayer {
+                                        // Layer-phase reads only: the
+                                        // drag never recomposes.
+                                        val rawDragPx = dragOffset.value
+                                        val sign =
+                                            if (rawDragPx < 0f) 1f else -1f
+                                        val effectiveDragPx =
+                                            carouselEffectiveOffsetPx(
+                                                rawDragPx, hasNeighbor,
+                                            )
+                                        val dragFrac =
+                                            dragFracOf(effectiveDragPx)
                                         translationX = effectiveDragPx +
                                             sign * (coverWidthPx +
                                                 carouselGapPx)
@@ -644,7 +701,10 @@ fun NowPlayingScreen(
                                             12f * density.density
                                     },
                                 placeholder = ArtworkPlaceholder.MaskDisc,
-                                requestSizePx = 512,
+                                // Same size as the main cover: the
+                                // peek decode is the transition
+                                // decode (one cache entry).
+                                requestSizePx = 1024,
                                 cornerDp = skin.playerCoverCornerDp,
                             )
                         }
@@ -653,6 +713,13 @@ fun NowPlayingScreen(
                             contentKey = { it.id },
                             modifier = Modifier
                                 .graphicsLayer {
+                                    val rawDragPx = dragOffset.value
+                                    val effectiveDragPx =
+                                        carouselEffectiveOffsetPx(
+                                            rawDragPx, hasNeighbor,
+                                        )
+                                    val dragFrac =
+                                        dragFracOf(effectiveDragPx)
                                     translationX = effectiveDragPx
                                     scaleX = 1f - 0.18f * dragFrac
                                     scaleY = 1f - 0.18f * dragFrac
@@ -769,6 +836,7 @@ fun NowPlayingScreen(
                                         } else {
                                             null
                                         },
+                                        closeDrag = closeDrag,
                                     ),
                                 placeholder = ArtworkPlaceholder.MaskDisc,
                                 requestSizePx = 1024,
@@ -932,7 +1000,10 @@ fun NowPlayingScreen(
             ) {
             Row(
                 Modifier.fillMaxWidth()
-                    .dragDownToClose(onClosePlayer != null) {
+                    .dragDownToClose(
+                        onClosePlayer != null,
+                        closeDrag = closeDrag,
+                    ) {
                         onClosePlayer?.invoke()
                     }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1375,33 +1446,73 @@ fun NowPlayingScreen(
                             }
                             .padding(vertical = 8.dp),
                     )
-                    Text(
-                        text = when {
-                            state.abRepeatEndMs != null -> "A-B"
-                            state.abRepeatStartMs != null ->
-                                stringResource(R.string.nowplaying_ab_set_a)
-                            else -> "A-B"
-                        },
-                        fontSize = 12.7.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = if (state.abRepeatStartMs != null) {
-                            FontWeight.Bold
-                        } else {
-                            FontWeight.Normal
-                        },
-                        color = if (state.abRepeatStartMs != null) {
-                            NavoraIdentity.LiveRed
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier
-                            .clickable(
-                                onClickLabel = stringResource(
-                                    R.string.nowplaying_ab_repeat,
+                    // A-B: tap cycles off -> A set -> A-B on -> off;
+                    // long-press shows a guide for the current state
+                    // without triggering the tap.
+                    var showAbGuide by remember { mutableStateOf(false) }
+                    Box {
+                        LongPressGuide(
+                            text = stringResource(
+                                when {
+                                    state.abRepeatEndMs != null ->
+                                        R.string.nowplaying_ab_guide_active
+                                    state.abRepeatStartMs != null ->
+                                        R.string.nowplaying_ab_guide_a_set
+                                    else ->
+                                        R.string.nowplaying_ab_guide_off
+                                },
+                            ),
+                            visible = showAbGuide,
+                            onDismiss = { showAbGuide = false },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(bottom = 40.dp),
+                        )
+                        Text(
+                            text = when {
+                                state.abRepeatEndMs != null ->
+                                    stringResource(
+                                        R.string.nowplaying_ab_active,
+                                    )
+                                state.abRepeatStartMs != null ->
+                                    stringResource(
+                                        R.string.nowplaying_ab_set_a,
+                                    )
+                                else -> "A-B"
+                            },
+                            fontSize = 12.7.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = if (
+                                state.abRepeatStartMs != null
+                            ) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            color = if (state.abRepeatStartMs != null) {
+                                NavoraIdentity.LiveRed
+                            } else {
+                                MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            },
+                            modifier = Modifier
+                                .combinedClickable(
+                                    onClickLabel = stringResource(
+                                        R.string.nowplaying_ab_repeat,
+                                    ),
+                                    onClick = {
+                                        showAbGuide = false
+                                        controller.cycleAbRepeat()
+                                    },
+                                    onLongClick = {
+                                        showAbGuide = true
+                                    },
+                                )
+                                .padding(
+                                    horizontal = 12.dp, vertical = 8.dp,
                                 ),
-                            ) { controller.cycleAbRepeat() }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                        )
+                    }
                 }
                 }
                 // Speed ruler on the player: tap the speed value in the
@@ -1422,8 +1533,13 @@ fun NowPlayingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
+                    // Red only when effective: smart preference on
+                    // AND shuffle actually running. Tapping enables
+                    // both; tapping again drops to plain shuffle.
+                    val smartEffective =
+                        state.smartShuffle && state.shuffle
                     val smartShuffleDesc = stringResource(
-                        if (state.smartShuffle) {
+                        if (smartEffective) {
                             R.string.smart_shuffle_on
                         } else {
                             R.string.smart_shuffle_off
@@ -1432,14 +1548,14 @@ fun NowPlayingScreen(
                     Text(
                         text = stringResource(R.string.smart_shuffle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (state.smartShuffle) {
+                        color = if (smartEffective) {
                             NavoraIdentity.LiveRed
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier
                             .background(
-                                if (state.smartShuffle) {
+                                if (smartEffective) {
                                     NavoraIdentity.LiveRed
                                         .copy(alpha = 0.14f)
                                 } else {
@@ -1448,7 +1564,7 @@ fun NowPlayingScreen(
                             )
                             .border(
                                 1.dp,
-                                if (state.smartShuffle) {
+                                if (smartEffective) {
                                     NavoraIdentity.LiveRed
                                 } else {
                                     MaterialTheme.colorScheme.outline
@@ -1458,7 +1574,7 @@ fun NowPlayingScreen(
                                 contentDescription = smartShuffleDesc
                             }
                             .clickable {
-                                val enabled = !state.smartShuffle
+                                val enabled = !smartEffective
                                 controller.setSmartShuffle(enabled)
                                 onSmartShuffleChanged(enabled)
                             }

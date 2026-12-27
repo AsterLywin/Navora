@@ -202,4 +202,8 @@
   <string name="nowplaying_lyrics_pill_desc">Lyrics: tap for inline lyrics, double-tap and hold for full lyrics</string>
   <string name="nowplaying_info_pill_desc">Info: tap to show track info, double-tap and hold for full lyrics</string>
   <string name="lyrics_inline_note_desc">Instrumental part or no synced lyrics</string>
+  <string name="nowplaying_ab_active">A-B on</string>
+  <string name="nowplaying_ab_guide_off">A-B repeat is off. Tap to set the loop start (A) at the current position.</string>
+  <string name="nowplaying_ab_guide_a_set">Start A is set. Tap to set the loop end (B) — the part between A and B will repeat.</string>
+  <string name="nowplaying_ab_guide_active">A-B repeat is on: the part between A and B loops. Tap to turn it off.</string>
 </resources>

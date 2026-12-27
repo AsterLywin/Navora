@@ -166,4 +166,17 @@
   <string name="tag_fetch_youtube_cover">گرفتن بندانگشتی یوتیوب به‌عنوان کاور</string>
   <string name="tag_fetch_youtube_cover_done">بندانگشتی یوتیوب آماده است — برای جاسازی ذخیره کنید</string>
   <string name="tag_fetch_youtube_cover_failed">بندانگشتی یوتیوب گرفته نشد</string>
+  <string name="info_online_search">جستجوی آنلاین</string>
+  <string name="info_online_searching">در حال جستجو در MusicBrainz…</string>
+  <string name="info_online_no_match">چیزی آنلاین پیدا نشد.</string>
+  <string name="info_online_offline">اتصال نیست — شبکه را بررسی کن و دوباره تلاش کن.</string>
+  <string name="info_online_rate_limited">MusicBrainz شلوغ است؛ کمی صبر کن و دوباره تلاش کن.</string>
+  <string name="info_online_failed">جستجوی آنلاین ناموفق بود؛ بعداً دوباره تلاش کن.</string>
+  <string name="info_online_suggestions">پیشنهاد برای فیلدهای خالی (MusicBrainz)</string>
+  <string name="info_online_source">از %1$s%2$s · تطابق ٪%3$d</string>
+  <string name="info_online_accept">استفاده</string>
+  <string name="info_online_accept_all">استفاده از همه</string>
+  <string name="info_online_dismiss">بستن</string>
+  <string name="info_online_applied">پر شد — بررسی کن و برای نوشتن تگ‌ها ذخیره کن.</string>
+  <string name="info_online_alternatives">آلبوم‌های احتمالی دیگر</string>
 </resources>
