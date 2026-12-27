@@ -260,6 +260,10 @@ class LibrarySheetsPreviewTest {
             "پخش‌کنندهٔ موسیقی آزاد و اوپن‌سورس، با یک نقاب.",
         ).assertExists()
         compose.onNodeWithText("لایسنس").assertExists()
+        // Developer card carries the GitHub avatar beside the name;
+        // the header circle is the app emblem, not the avatar.
+        compose.onNodeWithText("توسعه‌دهنده").assertExists()
+        compose.onNodeWithText("توسعه‌یافته توسط Aster.").assertExists()
         compose.onNodeWithText("اعتبارها").assertExists()
         compose.onNodeWithText("فرمت‌ها").assertExists()
         compose.onNodeWithText("MP3").assertExists()

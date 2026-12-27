@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -3732,23 +3731,26 @@ fun AboutBlock(versionName: String) {
                 .padding(vertical = 28.dp, horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Aster's GitHub profile picture, bundled as an asset
-            // (fetched once at build-prep; no runtime network).
-            Image(
-                painter = painterResource(
-                    R.drawable.github_avatar_asterlywin,
-                ),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
+            // App emblem in the identity header circle. Aster's
+            // GitHub avatar belongs to the developer card below,
+            // not to the app header.
+            Box(
+                Modifier
                     .size(104.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(NavoraIdentity.Card)
                     .border(
                         2.dp,
                         NavoraIdentity.LiveRed,
                         androidx.compose.foundation.shape.CircleShape,
                     ),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                MaskEmblem(
+                    Modifier.size(68.dp),
+                    color = NavoraIdentity.Silver,
+                )
+            }
             Spacer(Modifier.height(16.dp))
             Text(
                 text = "Navora",
@@ -3788,8 +3790,7 @@ fun AboutBlock(versionName: String) {
                 body = stringResource(R.string.settings_about_license),
                 modifier = Modifier.weight(1f),
             )
-            AboutInfoCard(
-                icon = Icons.Filled.Person,
+            AboutDeveloperCard(
                 title = stringResource(
                     R.string.settings_about_developer_title,
                 ),
@@ -4066,6 +4067,61 @@ private fun AboutInfoCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+    }
+}
+
+/**
+ * Developer card: Aster's GitHub profile picture (bundled asset,
+ * fetched once at build-prep; no runtime network) as a circular
+ * avatar beside the developer title and name.
+ */
+@Composable
+private fun AboutDeveloperCard(
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = painterResource(
+                R.drawable.github_avatar_asterlywin,
+            ),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .border(
+                    1.5.dp,
+                    NavoraIdentity.LiveRed,
+                    androidx.compose.foundation.shape.CircleShape,
+                ),
+        )
+        Spacer(Modifier.size(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
