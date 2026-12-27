@@ -18,6 +18,12 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # Cache Gradle + dependencies: a cold runner resolving every plugin
+      # from the portal is the flaky part (run 52042706497 died resolving
+      # org.jetbrains.kotlin.plugin.compose before any test ran).
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       # NOTE: do not use android-actions/setup-android — v3 unconditionally
       # runs `sdkmanager tools`, and the obsolete `tools` package no longer
       # exists, so the step fails before any test runs. The runner image
@@ -30,7 +36,10 @@ jobs:
       - name: Unit tests and lint
         run: |
           chmod +x gradlew
-          ./gradlew :core:domain:test :core:dsp-math:test :core:playlist-format:test :core:settings-schema:test :player:api:test testDebugUnitTest lintDebug --stacktrace
+          # One retry: plugin/dependency resolution on a cold runner can
+          # fail transiently before any test runs; a real test failure
+          # fails twice and still goes red.
+          ./gradlew :core:domain:test :core:dsp-math:test :core:playlist-format:test :core:settings-schema:test :player:api:test testDebugUnitTest lintDebug --stacktrace || ./gradlew :core:domain:test :core:dsp-math:test :core:playlist-format:test :core:settings-schema:test :player:api:test testDebugUnitTest lintDebug --stacktrace
 
   desktop:
     runs-on: ubuntu-latest
@@ -41,6 +50,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      # Cache Gradle + dependencies: a cold runner resolving every plugin
+      # from the portal is the flaky part (run 52042706497 died resolving
+      # org.jetbrains.kotlin.plugin.compose before any test ran).
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Desktop tests
         run: |
           chmod +x gradlew
