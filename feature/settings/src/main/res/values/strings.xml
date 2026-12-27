@@ -121,7 +121,7 @@
   <string name="settings_update_on_start_desc">Ask GitHub once when the app starts. Nothing downloads or installs without your tap.</string>
   <string name="update_check">Check for updates</string>
   <string name="update_checking">Checking GitHub…</string>
-  <string name="update_up_to_date">Navora is up to date.</string>
+  <string name="update_up_to_date">Navora is up to date — version %1$s is the latest.</string>
   <string name="update_available">Version %1$s is available.</string>
   <string name="update_download">Download update</string>
   <string name="update_verify_hint">The download is verified against GitHub and the app signature before installing.</string>
@@ -130,7 +130,9 @@
   <string name="update_install">Install</string>
   <string name="update_failed_offline">No connection. Check the internet and try again.</string>
   <string name="update_failed_server">GitHub is unavailable right now.</string>
-  <string name="update_failed_bad">GitHub sent an unreadable answer.</string>
+  <string name="update_failed_bad">GitHub answer could not be read. Try again.</string>
+  <string name="update_failed_no_release">No release has been published yet — this build is the latest there is.</string>
+  <string name="update_failed_rate_limited">GitHub is temporarily limiting requests. Try again in a little while.</string>
   <string name="update_failed_download">The download failed. Try again.</string>
   <string name="update_failed_digest">The downloaded file does not match GitHub. It was not installed.</string>
   <string name="update_failed_signature">The downloaded file is not signed like Navora. It was not installed.</string>
@@ -425,7 +427,8 @@
   <string name="settings_about_license_title">License</string>
   <string name="settings_about_credits_title">Credits</string>
   <string name="settings_about_formats_title">Formats</string>
-  <string name="settings_about_formats_playable">Plays here</string>
+  <string name="settings_about_formats_playable">Playable</string>
+  <string name="settings_about_formats_declared_title">Declared, not playable yet</string>
   <string name="settings_about_formats_declared">Declared, not played yet — these need a native decoder; Navora says so instead of faking playback.</string>
   <string name="settings_about_formats_alac">ALAC has no bundled decoder; it may play only if this device itself has an ALAC codec.</string>
   <string name="settings_about_developer_title">Developer</string>
@@ -436,6 +439,10 @@
   <string name="settings_about_link_bug">Report a bug</string>
   <string name="settings_about_link_idea">Suggest an idea</string>
   <string name="settings_about_link_issues">All issues</string>
+  <string name="settings_about_link_repo_sub">Source code and releases</string>
+  <string name="settings_about_link_bug_sub">Something broken? Tell us</string>
+  <string name="settings_about_link_idea_sub">Share a feature idea</string>
+  <string name="settings_about_link_issues_sub">Browse open reports</string>
   <string name="settings_language_packs">Download languages</string>
   <string name="settings_language_packs_desc">Persian and English are built in. Other languages download as small packs from the official GitHub repository — only when you tap.</string>
   <string name="settings_language_fetch">Show available languages</string>
@@ -455,4 +462,6 @@
   <string name="settings_language_request_body">Ask the developer to add it, or help translate Navora yourself — every contribution is welcome, even a partial one.</string>
   <string name="settings_language_request_link">Request a language</string>
   <string name="settings_language_contribute_link">Help translate (guide)</string>
+  <string name="settings_language_request_link_sub">Ask the developer on GitHub</string>
+  <string name="settings_language_contribute_link_sub">Translation guide for contributors</string>
 </resources>

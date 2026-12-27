@@ -2,6 +2,9 @@ package io.github.asterlywin.navora.feature.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +31,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
@@ -79,6 +87,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -298,8 +307,10 @@ fun SettingsScreen(
     var highlightLeafId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(deepLinkNonce) {
-        if (deepLinkNonce > 0 && deepLinkPageId != null) {
-            path = listOf(deepLinkPageId)
+        if (deepLinkNonce > 0) {
+            // Null page = Settings root (plain Settings drawer entry):
+            // clear any previous deep-linked subsection.
+            path = deepLinkPageId?.let { listOf(it) } ?: emptyList()
             highlightLeafId = deepLinkLeafId
             searchQuery = ""
         }
@@ -3362,9 +3373,11 @@ private fun UpdateBlock(
             Spacer(Modifier.size(8.dp))
             Text(stringResource(R.string.update_checking))
         }
-        UpdateUiState.UpToDate -> Column {
+        is UpdateUiState.UpToDate -> Column {
             Text(
-                text = stringResource(R.string.update_up_to_date),
+                text = stringResource(
+                    R.string.update_up_to_date, state.currentVersion,
+                ),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.size(8.dp))
@@ -3431,7 +3444,7 @@ private fun UpdateBlock(
 sealed interface UpdateUiState {
     data object Idle : UpdateUiState
     data object Checking : UpdateUiState
-    data object UpToDate : UpdateUiState
+    data class UpToDate(val currentVersion: String) : UpdateUiState
     data class Available(val release: UpdateRelease) : UpdateUiState
     data object Downloading : UpdateUiState
     data class Ready(val release: UpdateRelease) : UpdateUiState
@@ -3673,18 +3686,30 @@ private fun LanguagePacksBlock(
                 R.string.settings_language_request_body,
             ),
         )
-        AboutLinkRow(
-            label = stringResource(
-                R.string.settings_language_request_link,
-            ),
-            url = LanguageLinks.REQUEST_LANGUAGE,
-        )
-        AboutLinkRow(
-            label = stringResource(
-                R.string.settings_language_contribute_link,
-            ),
-            url = LanguageLinks.TRANSLATE_GUIDE,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AboutLinkChip(
+                icon = Icons.Filled.Language,
+                label = stringResource(
+                    R.string.settings_language_request_link,
+                ),
+                subtitle = stringResource(
+                    R.string.settings_language_request_link_sub,
+                ),
+                url = LanguageLinks.REQUEST_LANGUAGE,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            AboutLinkChip(
+                icon = Icons.Filled.Forum,
+                label = stringResource(
+                    R.string.settings_language_contribute_link,
+                ),
+                subtitle = stringResource(
+                    R.string.settings_language_contribute_link_sub,
+                ),
+                url = LanguageLinks.TRANSLATE_GUIDE,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -3707,7 +3732,23 @@ fun AboutBlock(versionName: String) {
                 .padding(vertical = 28.dp, horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            MaskEmblem(Modifier.size(104.dp))
+            // Aster's GitHub profile picture, bundled as an asset
+            // (fetched once at build-prep; no runtime network).
+            Image(
+                painter = painterResource(
+                    R.drawable.github_avatar_asterlywin,
+                ),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(104.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .border(
+                        2.dp,
+                        NavoraIdentity.LiveRed,
+                        androidx.compose.foundation.shape.CircleShape,
+                    ),
+            )
             Spacer(Modifier.height(16.dp))
             Text(
                 text = "Navora",
@@ -3738,42 +3779,81 @@ fun AboutBlock(versionName: String) {
             )
         }
         Spacer(Modifier.height(20.dp))
-        AboutSection(
-            icon = Icons.Filled.Info,
-            title = stringResource(R.string.settings_about_license_title),
-            body = stringResource(R.string.settings_about_license),
-        )
-        AboutSection(
+        // Combo B: license + developer side-by-side centred cards,
+        // credits as a wide card below.
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AboutInfoCard(
+                icon = Icons.Filled.Info,
+                title = stringResource(R.string.settings_about_license_title),
+                body = stringResource(R.string.settings_about_license),
+                modifier = Modifier.weight(1f),
+            )
+            AboutInfoCard(
+                icon = Icons.Filled.Person,
+                title = stringResource(
+                    R.string.settings_about_developer_title,
+                ),
+                body = stringResource(R.string.settings_about_developer),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        AboutInfoCard(
             icon = Icons.Filled.LibraryMusic,
             title = stringResource(R.string.settings_about_credits_title),
             body = stringResource(R.string.settings_about_credits),
+            modifier = Modifier.fillMaxWidth(),
         )
-        AboutSection(
-            icon = Icons.Filled.Person,
-            title = stringResource(R.string.settings_about_developer_title),
-            body = stringResource(R.string.settings_about_developer),
-        )
+        Spacer(Modifier.height(20.dp))
         AboutSection(
             icon = Icons.Filled.Favorite,
             title = stringResource(R.string.settings_about_contribute_title),
             body = stringResource(R.string.settings_about_contribute),
         )
-        AboutLinkRow(
-            label = stringResource(R.string.settings_about_link_repo),
-            url = NavoraLinks.REPOSITORY,
-        )
-        AboutLinkRow(
-            label = stringResource(R.string.settings_about_link_bug),
-            url = NavoraLinks.NEW_BUG_REPORT,
-        )
-        AboutLinkRow(
-            label = stringResource(R.string.settings_about_link_idea),
-            url = NavoraLinks.NEW_IDEA,
-        )
-        AboutLinkRow(
-            label = stringResource(R.string.settings_about_link_issues),
-            url = NavoraLinks.ISSUES,
-        )
+        // Combo A (Aster): 2x2 grid of pill chip-cards, circular icon
+        // badge, title + subtitle, no raw URL text anywhere.
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AboutLinkChip(
+                    icon = Icons.Filled.Code,
+                    label = stringResource(R.string.settings_about_link_repo),
+                    subtitle = stringResource(
+                        R.string.settings_about_link_repo_sub,
+                    ),
+                    url = NavoraLinks.REPOSITORY,
+                    modifier = Modifier.weight(1f),
+                )
+                AboutLinkChip(
+                    icon = Icons.Filled.BugReport,
+                    label = stringResource(R.string.settings_about_link_bug),
+                    subtitle = stringResource(
+                        R.string.settings_about_link_bug_sub,
+                    ),
+                    url = NavoraLinks.NEW_BUG_REPORT,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AboutLinkChip(
+                    icon = Icons.Filled.Lightbulb,
+                    label = stringResource(R.string.settings_about_link_idea),
+                    subtitle = stringResource(
+                        R.string.settings_about_link_idea_sub,
+                    ),
+                    url = NavoraLinks.NEW_IDEA,
+                    modifier = Modifier.weight(1f),
+                )
+                AboutLinkChip(
+                    icon = Icons.Filled.Forum,
+                    label = stringResource(R.string.settings_about_link_issues),
+                    subtitle = stringResource(
+                        R.string.settings_about_link_issues_sub,
+                    ),
+                    url = NavoraLinks.ISSUES,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         Spacer(Modifier.height(20.dp))
         // Formats
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3806,6 +3886,14 @@ fun AboutBlock(versionName: String) {
             }
         }
         Spacer(Modifier.height(14.dp))
+        Text(
+            text = stringResource(
+                R.string.settings_about_formats_declared_title,
+            ),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3843,34 +3931,58 @@ object NavoraLinks {
         "https://github.com/AsterLywin/Navora/issues/new?labels=enhancement"
 }
 
-/** One tappable About link row; opens in the browser. */
+/**
+ * One About link chip-card (combo A): pill shape, circular icon badge,
+ * title + short subtitle, no visible URL. Opens in the browser.
+ */
 @Composable
-private fun AboutLinkRow(label: String, url: String) {
+private fun AboutLinkChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    subtitle: String,
+    url: String,
+    modifier: Modifier = Modifier,
+) {
     val uriHandler = LocalUriHandler.current
     Row(
-        Modifier.fillMaxWidth()
+        modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+            )
             .clickable { uriHandler.openUri(url) }
-            .padding(vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
             .semantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            Icons.Filled.OpenInNew,
-            contentDescription = null,
-            tint = NavoraIdentity.LiveRed,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.size(8.dp))
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(NavoraIdentity.LiveRed.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = NavoraIdentity.LiveRed,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.size(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = url,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -3906,18 +4018,68 @@ private fun AboutSection(
     Spacer(Modifier.height(20.dp))
 }
 
+/** Centred info card (combo B): icon, title, body, all centred. */
+@Composable
+private fun AboutInfoCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(NavoraIdentity.LiveRed.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = NavoraIdentity.LiveRed,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * Format chip (combo A): playable = pill, red border, red check
+ * badge; declared = dashed dim pill, clock badge. Names stay LTR.
+ */
 @Composable
 private fun AboutFormatChip(name: String, playable: Boolean) {
-    Text(
-        text = name,
-        style = MaterialTheme.typography.labelLarge,
-        fontFamily = FontFamily.Monospace,
-        color = if (playable) {
-            MaterialTheme.colorScheme.onSurface
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        modifier = Modifier
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(50)
+    val outline = MaterialTheme.colorScheme.outline
+    Row(
+        Modifier
+            .clip(shape)
             .background(
                 if (playable) {
                     MaterialTheme.colorScheme.surfaceVariant
@@ -3925,14 +4087,59 @@ private fun AboutFormatChip(name: String, playable: Boolean) {
                     MaterialTheme.colorScheme.surface
                 },
             )
-            .border(
-                1.dp,
+            .then(
                 if (playable) {
-                    MaterialTheme.colorScheme.outline
+                    Modifier.border(1.dp, NavoraIdentity.LiveRed, shape)
                 } else {
-                    MaterialTheme.colorScheme.outlineVariant
+                    Modifier.drawBehind {
+                        drawRoundRect(
+                            color = outline.copy(alpha = 0.6f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 1.dp.toPx(),
+                                pathEffect = androidx.compose.ui.graphics
+                                    .PathEffect.dashPathEffect(
+                                        floatArrayOf(6f, 6f),
+                                    ),
+                            ),
+                            cornerRadius = androidx.compose.ui.geometry
+                                .CornerRadius(size.height / 2f),
+                        )
+                    }
                 },
             )
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(
+                    if (playable) {
+                        NavoraIdentity.LiveRed
+                    } else {
+                        outline.copy(alpha = 0.35f)
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (playable) Icons.Filled.Check else Icons.Filled.Schedule,
+                contentDescription = null,
+                tint = androidx.compose.ui.graphics.Color.White,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        Spacer(Modifier.size(6.dp))
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelLarge,
+            fontFamily = FontFamily.Monospace,
+            color = if (playable) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
 }

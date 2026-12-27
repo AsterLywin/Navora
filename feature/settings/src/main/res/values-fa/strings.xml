@@ -121,7 +121,7 @@
   <string name="settings_update_on_start_desc">هنگام شروع اپ یک بار از گیت‌هاب پرسیده شود. بدون زدن تو هیچ چیز دانلود یا نصب نمی‌شود.</string>
   <string name="update_check">بررسی به‌روزرسانی</string>
   <string name="update_checking">در حال بررسی گیت‌هاب…</string>
-  <string name="update_up_to_date">ناوُرا به‌روز است.</string>
+  <string name="update_up_to_date">ناورا به‌روزه — نسخه‌ی %1$s آخرین نسخه‌ست.</string>
   <string name="update_available">نسخه‌ی %1$s آماده است.</string>
   <string name="update_download">دانلود به‌روزرسانی</string>
   <string name="update_verify_hint">دانلود قبل از نصب با گیت‌هاب و امضای اپ بررسی می‌شود.</string>
@@ -130,7 +130,9 @@
   <string name="update_install">نصب</string>
   <string name="update_failed_offline">اتصال نیست. اینترنت را چک کن و دوباره تلاش کن.</string>
   <string name="update_failed_server">گیت‌هاب الان در دسترس نیست.</string>
-  <string name="update_failed_bad">گیت‌هاب پاسخ خوانایی نفرستاد.</string>
+  <string name="update_failed_bad">پاسخ گیت‌هاب قابل خواندن نبود؛ دوباره تلاش کن.</string>
+  <string name="update_failed_no_release">هنوز نسخه‌ای منتشر نشده؛ همین بیلد آخرین نسخه‌ی موجوده.</string>
+  <string name="update_failed_rate_limited">گیت‌هاب موقتاً درخواست‌ها رو محدود کرده؛ کمی بعد دوباره تلاش کن.</string>
   <string name="update_failed_download">دانلود ناموفق بود. دوباره تلاش کن.</string>
   <string name="update_failed_digest">فایل دانلودشده با گیت‌هاب نمی‌خواند. نصب نشد.</string>
   <string name="update_failed_signature">فایل دانلودشده مثل ناوُرا امضا نشده. نصب نشد.</string>
@@ -425,7 +427,8 @@
   <string name="settings_about_license_title">لایسنس</string>
   <string name="settings_about_credits_title">اعتبارها</string>
   <string name="settings_about_formats_title">فرمت‌ها</string>
-  <string name="settings_about_formats_playable">این‌جا پخش می‌شوند</string>
+  <string name="settings_about_formats_playable">پخش می‌شوند</string>
+  <string name="settings_about_formats_declared_title">اعلام‌شده‌اند، فعلاً پخش نمی‌شوند</string>
   <string name="settings_about_formats_declared">اعلام‌شده‌اند ولی فعلاً پخش نمی‌شوند — دیکودر نیتیو می‌خواهند؛ ناورا شفاف می‌گوید، تظاهر به پخش نمی‌کند.</string>
   <string name="settings_about_formats_alac">ALAC دیکودر همراه ندارد؛ فقط اگر خود این دستگاه کدک ALAC داشته باشد شاید پخش شود.</string>
   <string name="settings_about_developer_title">توسعه‌دهنده</string>
@@ -436,6 +439,10 @@
   <string name="settings_about_link_bug">گزارش باگ</string>
   <string name="settings_about_link_idea">پیشنهاد ایده</string>
   <string name="settings_about_link_issues">همهٔ گزارش‌ها و ایده‌ها</string>
+  <string name="settings_about_link_repo_sub">کد منبع و نسخه‌ها</string>
+  <string name="settings_about_link_bug_sub">چیزی خرابه؟ بهمون بگو</string>
+  <string name="settings_about_link_idea_sub">ایده‌ت رو به اشتراک بذار</string>
+  <string name="settings_about_link_issues_sub">گزارش‌های باز رو ببین</string>
   <string name="settings_language_packs">دانلود زبان‌ها</string>
   <string name="settings_language_packs_desc">فارسی و انگلیسی داخل خود برنامه‌اند. زبان‌های دیگر به‌صورت بسته‌های کوچک از مخزن رسمی گیت‌هاب دانلود می‌شوند — فقط وقتی خودت بزنی.</string>
   <string name="settings_language_fetch">نمایش زبان‌های موجود</string>
@@ -455,4 +462,6 @@
   <string name="settings_language_request_body">از توسعه‌دهنده بخواه اضافه‌اش کند، یا خودت در ترجمهٔ ناورا کمک کن — هر مشارکتی خوش‌آمد است، حتی ناقص.</string>
   <string name="settings_language_request_link">درخواست زبان</string>
   <string name="settings_language_contribute_link">کمک به ترجمه (راهنما)</string>
+  <string name="settings_language_request_link_sub">از سازنده در گیت‌هاب بخواه</string>
+  <string name="settings_language_contribute_link_sub">راهنمای ترجمه برای مشارکت‌کننده‌ها</string>
 </resources>
