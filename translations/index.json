@@ -8,7 +8,7 @@
       "version": 1,
       "completeness": 10,
       "file": "ar.json",
-      "sha256": "42aae62890ff221fc0452d1cc9317a015d09a1261b1e94dd324d943370e3c855"
+      "sha256": "957dc56f8d56f7337a1bc68a3eeaa43ad6e1685604392abda9ad788209d00580"
     },
     {
       "code": "de",
@@ -18,7 +18,7 @@
       "version": 1,
       "completeness": 10,
       "file": "de.json",
-      "sha256": "8965749720dd262a4e9e0efd74f7df065ab6e8519f71064b26b89b71484f59a1"
+      "sha256": "342cfc6afdc0b4325090371a1bc932b6a2f7441cb3726dfb4d7bd58d3b4476fb"
     },
     {
       "code": "es",
@@ -28,7 +28,7 @@
       "version": 1,
       "completeness": 10,
       "file": "es.json",
-      "sha256": "030b0b94e252a9f1cd587c76d6309d62ce4af2dfc45f111ce5434375a3e5d03a"
+      "sha256": "81eaae645edf3b43ee07f8d241a80f53e674dcdbf88d39a1507ff2367f8c2ca5"
     },
     {
       "code": "fr",
@@ -38,7 +38,7 @@
       "version": 1,
       "completeness": 10,
       "file": "fr.json",
-      "sha256": "8386d19de6832498b7aedbb1d958ae0060bb7edd05edd7db49184665466cd8ea"
+      "sha256": "65e944e15884d2b7a8b46a60700120d07f6b82eda73a29bbe01878c0e3607d3d"
     },
     {
       "code": "ru",
@@ -48,7 +48,7 @@
       "version": 1,
       "completeness": 10,
       "file": "ru.json",
-      "sha256": "b82f337dd5b3393231d437b622fed1d3f2703c905b8086430866c12a8ae17da8"
+      "sha256": "6ff4cc7a60a064041f9cb96671758c6ca22cd46f73f8132cc8e44c6e84467f4c"
     },
     {
       "code": "tr",
@@ -58,7 +58,7 @@
       "version": 1,
       "completeness": 10,
       "file": "tr.json",
-      "sha256": "09c0fb7a5793d2f2da0cb83be551fdd1e9ca8b64a61a1fa37eda07efe02d9b5b"
+      "sha256": "22aa888476004e3a07da13e3768dc92776f80d8bba0c4c398516f3e1d4de4556"
     }
   ]
 }

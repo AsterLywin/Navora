@@ -199,8 +199,8 @@
   <string name="lyrics_mode_both">هر دو</string>
   <string name="lyrics_mode_translation">ترجمه</string>
   <string name="nowplaying_info_pill">INFO</string>
-  <string name="nowplaying_lyrics_pill_desc">متن آهنگ: ضربه برای نمایش درجا، دو ضربه و نگه‌داشتن برای بخش کامل متن</string>
-  <string name="nowplaying_info_pill_desc">مشخصات: ضربه برای نمایش مشخصات آهنگ، دو ضربه و نگه‌داشتن برای بخش کامل متن</string>
+  <string name="nowplaying_lyrics_pill_desc">متن آهنگ: ضربه برای نمایش درجا، لمس طولانی برای بخش کامل متن</string>
+  <string name="nowplaying_info_pill_desc">مشخصات: ضربه برای نمایش مشخصات آهنگ، لمس طولانی برای بخش کامل متن</string>
   <string name="lyrics_inline_note_desc">بخش بی‌کلام یا بدون متن هماهنگ</string>
   <string name="nowplaying_ab_active">A-B فعال</string>
   <string name="nowplaying_ab_guide_off">تکرار A-B خاموش است. بزن تا شروع حلقه (A) در موقعیت فعلی ثبت شود.</string>

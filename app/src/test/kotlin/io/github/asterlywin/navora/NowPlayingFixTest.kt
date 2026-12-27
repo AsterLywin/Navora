@@ -251,12 +251,8 @@ class NowPlayingFixTest {
         val controller = FixFakeController(positionMs = 65_000)
         compose.setContent { FixNowPlaying(controller, syncedLyrics) }
         compose.waitForIdle()
-        // Full lyrics section: double-tap-and-hold on the pill.
-        compose.onNodeWithText("LYRICS").performTouchInput {
-            down(center); advanceEventTime(80); up()
-            advanceEventTime(150)
-            down(center); advanceEventTime(800); up()
-        }
+        // Full lyrics section: long-press on the pill.
+        compose.onNodeWithText("LYRICS").performTouchInput { longClick() }
         compose.waitForIdle()
         compose.onNodeWithText("Third active line").assertExists()
         // Controls must not be pushed off-screen by the lyrics tab.
@@ -275,11 +271,7 @@ class NowPlayingFixTest {
         val controller = FixFakeController()
         compose.setContent { FixNowPlaying(controller, plainLyrics) }
         compose.waitForIdle()
-        compose.onNodeWithText("LYRICS").performTouchInput {
-            down(center); advanceEventTime(80); up()
-            advanceEventTime(150)
-            down(center); advanceEventTime(800); up()
-        }
+        compose.onNodeWithText("LYRICS").performTouchInput { longClick() }
         compose.waitForIdle()
         compose.onNodeWithText(
             "These lyrics have no timing, so the current line cannot be highlighted.",
@@ -436,20 +428,24 @@ class NowPlayingFixTest {
     }
 
     @Test
-    fun `lyrics double tap and hold opens full lyrics section`() {
+    fun `lyrics double tap does nothing special one toggle only`() {
+        // Aster removed double-tap: only long-press opens the full
+        // section. A quick double-tap is exactly one inline toggle
+        // (second tap swallowed, no flicker back, no full section).
         val controller = FixFakeController()
         compose.setContent { FixNowPlaying(controller, syncedLyrics) }
         compose.waitForIdle()
         compose.onNodeWithText("LYRICS").performTouchInput {
             down(center); advanceEventTime(80); up()
             advanceEventTime(120)
-            down(center); advanceEventTime(700); up()
+            down(center); advanceEventTime(80); up()
         }
+        compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
-        // Full section: INFO pill + non-active lines listed.
+        // Inline on (INFO pill), full section not open.
         compose.onNodeWithText("INFO").assertExists()
-        compose.onNodeWithText("First line").assertExists()
-        compose.onNodeWithText("Fifth line").assertExists()
+        compose.onNodeWithText("First line").assertDoesNotExist()
+        compose.onNodeWithText("Fifth line").assertDoesNotExist()
     }
 
     @Test
@@ -468,7 +464,7 @@ class NowPlayingFixTest {
     }
 
     @Test
-    fun `lyrics repeated toggles then double tap hold opens section paused no lyrics`() {
+    fun `lyrics repeated toggles then long press opens section paused no lyrics`() {
         // Video evidence: paused, track without lyrics, pill only
         // toggled inline and the full section never opened.
         val controller = FixFakeController(positionMs = 60_000, isPlaying = false)
@@ -483,13 +479,9 @@ class NowPlayingFixTest {
             compose.waitForIdle()
         }
         compose.onNodeWithText("INFO").assertExists()
-        // Double-tap-and-hold: full section must open even with no
+        // Long-press: full section must open even with no
         // lyrics, showing the empty/search state, never nothing.
-        compose.onNodeWithText("INFO").performTouchInput {
-            down(center); advanceEventTime(80); up()
-            advanceEventTime(150)
-            down(center); advanceEventTime(800); up()
-        }
+        compose.onNodeWithText("INFO").performTouchInput { longClick() }
         compose.waitForIdle()
         compose.onNodeWithText("No lyrics in this file or next to it.").assertExists()
         compose.onNodeWithText("Fetch online lyrics").assertExists()

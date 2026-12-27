@@ -199,8 +199,8 @@
   <string name="lyrics_mode_both">Both</string>
   <string name="lyrics_mode_translation">Translation</string>
   <string name="nowplaying_info_pill">INFO</string>
-  <string name="nowplaying_lyrics_pill_desc">Lyrics: tap for inline lyrics, double-tap and hold for full lyrics</string>
-  <string name="nowplaying_info_pill_desc">Info: tap to show track info, double-tap and hold for full lyrics</string>
+  <string name="nowplaying_lyrics_pill_desc">Lyrics: tap for inline lyrics, long-press for full lyrics</string>
+  <string name="nowplaying_info_pill_desc">Info: tap to show track info, long-press for full lyrics</string>
   <string name="lyrics_inline_note_desc">Instrumental part or no synced lyrics</string>
   <string name="nowplaying_ab_active">A-B on</string>
   <string name="nowplaying_ab_guide_off">A-B repeat is off. Tap to set the loop start (A) at the current position.</string>

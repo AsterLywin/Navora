@@ -320,10 +320,15 @@ fun NowPlayingScreen(
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var tabName by rememberSaveable { mutableStateOf(NowPlayingTab.INFO.name) }
     // classic-style inline lyrics: single tap on the pill swaps the
-    // title block for the current lines in place; only
-    // double-tap-and-hold opens the full lyrics section. Persists
+    // title block for the current lines in place; only long-press
+    // opens the full lyrics section (Aster: no double-tap). Persists
     // across track changes and process death (saveable), like tab.
     var inlineLyrics by rememberSaveable { mutableStateOf(false) }
+    // Swallow the second tap of a double-tap for 300ms after an
+    // accepted pill tap: double-tap does nothing special (one
+    // toggle, no flicker) and single tap stays instant (no
+    // double-tap window delay, which onDoubleTap would impose).
+    val pillTapGuard = remember { mutableStateOf(false) }
     val tab = NowPlayingTab.entries.firstOrNull { it.name == tabName }
         ?: NowPlayingTab.INFO
     var bookmarksOpen by rememberSaveable { mutableStateOf(false) }
@@ -850,8 +855,8 @@ fun NowPlayingScreen(
             }
 
             // LYRICS/INFO pill (the reference player): tap swaps title block <->
-            // inline lyrics in place; double-tap-and-hold opens the
-            // full lyrics section. Single tap never navigates.
+            // inline lyrics in place; long-press opens the full
+            // lyrics section. Single tap never navigates.
             if (lyricsAvailable) {
                 val pillActive = showLyricsTab || inlineLyrics
                 val pillDesc = stringResource(
@@ -894,14 +899,15 @@ fun NowPlayingScreen(
                                 true
                             }
                         }
-                        // Standard tap detector, not a raw event loop:
-                        // the hand-rolled 300ms/450ms windows lost real
-                        // finger double-tap-and-holds on device (video
-                        // evidence: pill only toggled inline, full
-                        // section never opened). Long-press alone also
-                        // opens the full section, so there are two
-                        // reliable ways in; quick double-tap toggles
-                        // inline once; single tap toggles/closes.
+                        // Standard tap detector, not a raw event loop.
+                        // Long-press is the only way into the full
+                        // lyrics section (Aster removed double-tap);
+                        // single tap toggles/closes inline. No
+                        // onDoubleTap handler: it would delay every
+                        // single tap by the double-tap window. The
+                        // second tap of a double-tap is swallowed by
+                        // the 300ms guard below, so double-tap does
+                        // exactly one toggle with no flicker.
                         .pointerInput(showLyricsTab) {
                             detectTapGestures(
                                 onLongPress = {
@@ -910,20 +916,19 @@ fun NowPlayingScreen(
                                         inlineLyrics = false
                                     }
                                 },
-                                onDoubleTap = {
-                                    if (showLyricsTab) {
-                                        tabName = NowPlayingTab.INFO.name
-                                        inlineLyrics = false
-                                    } else {
-                                        inlineLyrics = !inlineLyrics
-                                    }
-                                },
                                 onTap = {
-                                    if (showLyricsTab) {
-                                        tabName = NowPlayingTab.INFO.name
-                                        inlineLyrics = false
-                                    } else {
-                                        inlineLyrics = !inlineLyrics
+                                    if (!pillTapGuard.value) {
+                                        pillTapGuard.value = true
+                                        scope.launch {
+                                            delay(300L)
+                                            pillTapGuard.value = false
+                                        }
+                                        if (showLyricsTab) {
+                                            tabName = NowPlayingTab.INFO.name
+                                            inlineLyrics = false
+                                        } else {
+                                            inlineLyrics = !inlineLyrics
+                                        }
                                     }
                                 },
                             )
@@ -1627,7 +1632,7 @@ private fun SeekSection(
     var jumpOpen by remember(track.id) { mutableStateOf(false) }
     // Captured at tap time: reading the live position in composition
     // while the dialog is open would recompose behind it at 20x/s.
-    var jumpInitialMs by remember(track.id) { mutableLongStateOf(0L) }
+    var jumpInitialMs by remember(track.id) { mutableLongStateOf(-1_000L) }
     var waveformZoom by rememberSaveable(track.id) {
         mutableStateOf(WaveformZoom.MIN_ZOOM)
     }

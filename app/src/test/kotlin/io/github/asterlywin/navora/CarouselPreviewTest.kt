@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
@@ -460,12 +461,8 @@ class CarouselPreviewTest {
         compose.onNodeWithText("Beta Song").assertDoesNotExist()
         compose.onNodeWithText("که در راه دوستش دارم؟").assertExists()
         capture("lyrics-inline-english-rtl.png")
-        // Double-tap-and-hold: full lyrics section.
-        compose.onNodeWithText("INFO").performTouchInput {
-            down(center); advanceEventTime(80); up()
-            advanceEventTime(150)
-            down(center); advanceEventTime(800); up()
-        }
+        // Long-press: full lyrics section.
+        compose.onNodeWithText("INFO").performTouchInput { longClick() }
         compose.waitForIdle()
         compose.onNodeWithText("That I love on the go?").assertExists()
         compose.onNodeWithText("که در راه دوستش دارم؟").assertExists()
