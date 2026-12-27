@@ -1243,7 +1243,7 @@ internal fun formatSize(bytes: Long): String = when {
 }
 
 /**
- * Track information page (AIMP layout): cover + stream facts, icon rows
+ * Track information page (the reference player layout): cover + stream facts, icon rows
  * for the tags, file path at the bottom; the pencil switches the rows
  * to outlined labeled fields and the save icon writes them through
  * [TagEditor]. Only fields the user actually changed are written;
@@ -1306,6 +1306,7 @@ fun FileInfoDialog(
     val permissionText = stringResource(R.string.info_permission_lost)
     val consentDeniedText = stringResource(R.string.info_consent_denied)
     val failedText = stringResource(R.string.info_save_failed)
+    val invalidNumberText = stringResource(R.string.info_invalid_number)
     // Tag saves go through the MediaStore write-consent flow (system
     // dialog + automatic retry) instead of failing ReadOnly.
     val consentEditor = rememberTagEditWithConsent(tagEditor)
@@ -1380,6 +1381,15 @@ fun FileInfoDialog(
 
     fun save() {
         val original = tags ?: return
+        // A non-blank invalid year/track/disc aborts the whole save:
+        // it used to fall through as "unchanged" and report success
+        // while silently dropping the edit (and saving the rest).
+        if (!isValidTagNumber(year) || !isValidTagNumber(trackNumber) ||
+            !isValidTagNumber(discNumber)
+        ) {
+            message = invalidNumberText
+            return
+        }
         // Only changed fields go into TagChanges; null = leave untouched.
         fun changed(new: String, old: String): String? =
             new.trim().takeIf { it != old }
@@ -1391,14 +1401,9 @@ fun FileInfoDialog(
             genre = changed(genre, original.genre),
             composer = changed(composer, original.composer),
             lyricist = changed(lyricist, original.lyricist),
-            year = year.trim().toIntOrNull()?.takeIf { it != original.year }
-                ?: if (year.isBlank() && original.year != 0) 0 else null,
-            trackNumber = trackNumber.trim().toIntOrNull()
-                ?.takeIf { it != original.trackNumber }
-                ?: if (trackNumber.isBlank() && original.trackNumber != 0) 0 else null,
-            discNumber = discNumber.trim().toIntOrNull()
-                ?.takeIf { it != original.discNumber }
-                ?: if (discNumber.isBlank() && original.discNumber != 0) 0 else null,
+            year = tagNumberChange(year, original.year),
+            trackNumber = tagNumberChange(trackNumber, original.trackNumber),
+            discNumber = tagNumberChange(discNumber, original.discNumber),
             lyrics = lyrics.takeIf { it != original.lyrics },
             artwork = newArtwork,
             artworkMimeType = newArtworkMime,
@@ -1576,16 +1581,25 @@ fun FileInfoDialog(
                     Row(Modifier.fillMaxWidth()) {
                         val coverBytes = newArtwork
                             ?: if (removeArtwork) null else tags?.artwork
-                        val coverBitmap = remember(coverBytes) {
-                            coverBytes?.let {
-                                runCatching {
-                                    BitmapFactory.decodeByteArray(it, 0, it.size)
-                                }.getOrNull()
+                        // Sampled (<=512px) decode off the main thread:
+                        // a full-size embedded cover decoded in
+                        // composition janked opening this sheet.
+                        val coverBitmap by produceState<Bitmap?>(
+                            initialValue = null,
+                            coverBytes,
+                        ) {
+                            value = coverBytes?.let { bytes ->
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        decodeSampledArtwork(bytes, 512)
+                                    }.getOrNull()
+                                }
                             }
                         }
-                        if (coverBitmap != null) {
+                        val shownCover = coverBitmap
+                        if (shownCover != null) {
                             Image(
-                                bitmap = coverBitmap.asImageBitmap(),
+                                bitmap = shownCover.asImageBitmap(),
                                 contentDescription = stringResource(R.string.tag_cover),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -1732,6 +1746,11 @@ fun FileInfoDialog(
                             value = year,
                             editing = editing,
                             numeric = true,
+                            errorText = if (editing && !isValidTagNumber(year)) {
+                                stringResource(R.string.info_invalid_number_field)
+                            } else {
+                                null
+                            },
                         ) { year = it }
                         TrackInfoField(
                             icon = Icons.Filled.Tag,
@@ -1739,6 +1758,13 @@ fun FileInfoDialog(
                             value = trackNumber,
                             editing = editing,
                             numeric = true,
+                            errorText = if (editing &&
+                                !isValidTagNumber(trackNumber)
+                            ) {
+                                stringResource(R.string.info_invalid_number_field)
+                            } else {
+                                null
+                            },
                         ) { trackNumber = it }
                         // Extra fields from the old tabbed dialog stay
                         // reachable: shown in edit mode, and in view
@@ -1766,6 +1792,15 @@ fun FileInfoDialog(
                                 value = discNumber,
                                 editing = editing,
                                 numeric = true,
+                                errorText = if (editing &&
+                                    !isValidTagNumber(discNumber)
+                                ) {
+                                    stringResource(
+                                        R.string.info_invalid_number_field,
+                                    )
+                                } else {
+                                    null
+                                },
                             ) { discNumber = it }
                         }
                     }
@@ -1863,6 +1898,8 @@ private fun TrackInfoField(
     value: String,
     editing: Boolean,
     numeric: Boolean = false,
+    /** Shown under the field (error border/label) while editing. */
+    errorText: String? = null,
     onChange: (String) -> Unit,
 ) {
     val label = stringResource(labelRes)
@@ -1895,53 +1932,74 @@ private fun TrackInfoField(
     // The rows are composed LTR (icon left); the label side is the
     // app locale's: end (right) for fa, start (left) otherwise.
     val labelAtEnd = LocalConfiguration.current.locales[0]?.language == "fa"
-    Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        Row(
-            Modifier.fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline)
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(26.dp),
-            )
-            Spacer(Modifier.width(14.dp))
-            BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 17.sp,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (numeric) {
-                        KeyboardType.Number
-                    } else {
-                        KeyboardType.Text
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Box(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .border(
+                        1.dp,
+                        if (errorText != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    )
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(26.dp),
+                )
+                Spacer(Modifier.width(14.dp))
+                BasicTextField(
+                    value = value,
+                    onValueChange = onChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 17.sp,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (numeric) {
+                            KeyboardType.Number
+                        } else {
+                            KeyboardType.Text
+                        },
+                    ),
+                    modifier = Modifier.weight(1f).semantics {
+                        contentDescription = label
                     },
-                ),
-                modifier = Modifier.weight(1f).semantics {
-                    contentDescription = label
+                )
+            }
+            Text(
+                text = "$label:",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (errorText != null) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 },
+                modifier = Modifier
+                    .align(
+                        if (labelAtEnd) Alignment.TopEnd else Alignment.TopStart,
+                    )
+                    .padding(horizontal = 12.dp)
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(horizontal = 4.dp),
             )
         }
-        Text(
-            text = "$label:",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .align(
-                    if (labelAtEnd) Alignment.TopEnd else Alignment.TopStart,
-                )
-                .padding(horizontal = 12.dp)
-                .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = 4.dp),
-        )
+        if (errorText != null) {
+            Text(
+                text = errorText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
     }
 }
 
@@ -1998,16 +2056,23 @@ private fun CoverEditor(
         )
         Spacer(Modifier.size(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val bitmap = remember(artwork) {
-                artwork?.let {
-                    runCatching {
-                        BitmapFactory.decodeByteArray(it, 0, it.size)
-                    }.getOrNull()
+            // Sampled (<=512px) decode off the main thread, as above.
+            val bitmap by produceState<Bitmap?>(
+                initialValue = null,
+                artwork,
+            ) {
+                value = artwork?.let { bytes ->
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            decodeSampledArtwork(bytes, 512)
+                        }.getOrNull()
+                    }
                 }
             }
-            if (bitmap != null) {
+            val shownBitmap = bitmap
+            if (shownBitmap != null) {
                 Image(
-                    bitmap = bitmap.asImageBitmap(),
+                    bitmap = shownBitmap.asImageBitmap(),
                     contentDescription = stringResource(R.string.tag_cover),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -2161,13 +2226,19 @@ private const val MAX_FOLDER_PLAY_TRACKS = 2_000
 private const val MAX_FOLDER_PLAY_DEPTH = 10
 private const val MAX_ARTWORK_PX = 1600
 
-/** Decodes [bytes] sampled so neither side exceeds [MAX_ARTWORK_PX]. */
-private fun decodeSampledArtwork(bytes: ByteArray): Bitmap? {
+/**
+ * Decodes [bytes] sampled so neither side exceeds [maxPx]
+ * ([MAX_ARTWORK_PX] for the cache file, 512 for on-screen previews).
+ */
+private fun decodeSampledArtwork(
+    bytes: ByteArray,
+    maxPx: Int = MAX_ARTWORK_PX,
+): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sampleSize = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > MAX_ARTWORK_PX) {
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > maxPx) {
         sampleSize *= 2
     }
     val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }

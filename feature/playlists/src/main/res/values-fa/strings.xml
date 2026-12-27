@@ -182,6 +182,6 @@
   <string name="playlist_add_shortcut">افزودن میانبر لانچر</string>
   <string name="playlist_shortcut_done">میانبر افزوده شد.</string>
   <string name="playlist_shortcut_failed">لانچر میانبر پین‌شده را پشتیبانی نمی‌کند.</string>
-  <string name="playlist_aimpbpl_unsupported">فایل .aimpbpl ای‌آی‌ام‌پی قالب باینری اختصاصی است و وارد نمی‌شود. از AIMP خروجی M3U/XSPF بگیرید.</string>
+  <string name="playlist_proprietary_unsupported">این قالب اختصاصی و باینری پلی‌لیست وارد نمی‌شود. آن را به‌صورت M3U یا XSPF خروجی بگیرید.</string>
   <string name="playlist_group_unknown">نامشخص</string>
 </resources>

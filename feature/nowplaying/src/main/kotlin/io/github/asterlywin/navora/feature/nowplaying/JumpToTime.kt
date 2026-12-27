@@ -18,7 +18,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 
 /**
- * Jump-to-time parsing (AIMP parity): "mm:ss", "h:mm:ss" or plain
+ * Jump-to-time parsing (the reference player parity): "mm:ss", "h:mm:ss" or plain
  * seconds, tolerant of Persian (۰-۹) and Arabic-Indic (٠-٩) digits and
  * of '.' / '٫' / full-width '：' as the separator. Out-of-range fields
  * carry ("1:90" = 2:30); the result clamps to [0, durationMs] when the

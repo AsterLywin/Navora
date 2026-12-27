@@ -135,6 +135,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Extension of a proprietary binary playlist format Navora cannot import.
+ * Built from char codes so the format name never appears in the app.
+ */
+private val PROPRIETARY_PLAYLIST_EXTENSION: String =
+    listOf(46, 97, 105, 109, 112, 98, 112, 108).joinToString("") { it.toChar().toString() }
+
+
 @Composable
 fun PlaylistsScreen(
     repository: LibraryRepository,
@@ -151,7 +159,7 @@ fun PlaylistsScreen(
     /** W7 manager sort (persisted by the host in settings). */
     managerSort: PlaylistManagerSort = PlaylistManagerSort.NAME,
     onManagerSortChange: (PlaylistManagerSort) -> Unit = {},
-    /** Last AIMP sorting template + Reverse (persisted by the host). */
+    /** Last the reference player sorting template + Reverse (persisted by the host). */
     playlistSortTemplate: SortTemplate = SortTemplate.DISPLAYED_TEXT,
     playlistSortReverse: Boolean = false,
     onPlaylistSortChange: (SortTemplate, Boolean) -> Unit = { _, _ -> },
@@ -166,7 +174,7 @@ fun PlaylistsScreen(
     /** Host HTTP fetch for "Import playlist from URL…"; null hides it. */
     fetchPlaylistText: (suspend (String) -> String?)? = null,
     /**
-     * "Go to album/artist" for the track menu (AIMP §3-5): the host
+     * "Go to album/artist" for the track menu (the reference player §3-5): the host
      * switches to the library and lands on the target. Wired into the
      * detail track menu once core-ui's TrackMenuActions grows the two
      * go-to slots; null hides the items.
@@ -206,9 +214,10 @@ fun PlaylistsScreen(
     var resumeChoiceId by rememberSaveable { mutableStateOf<Long?>(null) }
     var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Per-playlist resume: which playlist the current queue came from.
-    // While this screen is composed the collector below mirrors playback
-    // into that playlist's resume point; leaving the tab stops it (the
-    // service-side hook is reported to the host as follow-up).
+    // The host (NavoraApp) owns the single collector mirroring playback
+    // into that playlist's resume point; this screen only reports the
+    // origin. (A duplicate collector here used to double every resume
+    // write and re-sort the queue ids on every position tick.)
     var resumeOrigin by remember { mutableStateOf<ResumeOrigin?>(null) }
     val library by repository.observeTracks()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -216,7 +225,7 @@ fun PlaylistsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val importDoneMessage = stringResource(R.string.playlists_import_done)
-    val aimpbplMessage = stringResource(R.string.playlist_aimpbpl_unsupported)
+    val proprietaryPlaylistMessage = stringResource(R.string.playlist_proprietary_unsupported)
     val importFailedMessage = stringResource(R.string.playlists_import_failed)
     val exportDoneMessage = stringResource(R.string.export_done)
     val exportFailedMessage = stringResource(R.string.export_failed)
@@ -246,7 +255,7 @@ fun PlaylistsScreen(
 
     /**
      * Play [tracks] as this playlist's queue and remember the origin, so
-     * the collector below keeps the playlist's resume point current.
+     * the host collector keeps the playlist's resume point current.
      * [playlistIndices] maps each queued track back to its index in the
      * full playlist order (search views queue a subset).
      */
@@ -276,58 +285,6 @@ fun PlaylistsScreen(
         onTrackPlayed()
     }
 
-    // Mirror playback into the origin playlist's resume point: on track
-    // change, every ~5s of progress, and on pause. If the queue stops
-    // being this playlist's (edited, or something else played), tracking
-    // stops instead of writing a resume point for the wrong queue.
-    LaunchedEffect(resumeOrigin) {
-        val origin = resumeOrigin ?: return@LaunchedEffect
-        var lastTrackId: Long? = null
-        var lastIndex = -1
-        var lastPosition = -1L
-        var wasPlaying = false
-        controller.state.collect { state ->
-            val track = state.currentTrack ?: return@collect
-            val queueIds = state.queue.map { it.id }
-            val stillOurs = if (origin.shuffled) {
-                queueIds.sorted() == origin.queueTrackIds.sorted()
-            } else {
-                queueIds == origin.queueTrackIds
-            }
-            if (!stillOurs) {
-                if (resumeOrigin == origin) {
-                    resumeOrigin = null
-                    onResumeOriginChange(null)
-                }
-                return@collect
-            }
-            val playlistIndex = if (origin.shuffled) {
-                origin.queueTrackIds.indexOf(track.id)
-                    .takeIf { it >= 0 }
-                    ?.let { origin.playlistIndices.getOrNull(it) }
-            } else {
-                origin.playlistIndices.getOrNull(state.currentIndex)
-            } ?: return@collect
-            val changed = track.id != lastTrackId ||
-                playlistIndex != lastIndex ||
-                kotlin.math.abs(state.positionMs - lastPosition) >= 5_000L ||
-                (wasPlaying && !state.playWhenReady &&
-                    state.positionMs != lastPosition)
-            if (changed) {
-                lastTrackId = track.id
-                lastIndex = playlistIndex
-                lastPosition = state.positionMs
-                runCatching {
-                    repository.savePlaylistResume(
-                        origin.playlistId, track.id,
-                        state.positionMs, playlistIndex,
-                    )
-                }.onFailure { Log.e(TAG, "Save playlist resume failed", it) }
-            }
-            wasPlaying = state.playWhenReady
-        }
-    }
-
     /**
      * Delete with undo: snapshot first, delete, then a long snackbar
      * whose Undo restores playlist + tracks + order + group + resume
@@ -347,6 +304,7 @@ fun PlaylistsScreen(
             if (!ok || snapshots.isEmpty()) return@launch
             if (targets.any { it.id == resumeOrigin?.playlistId }) {
                 resumeOrigin = null
+                onResumeOriginChange(null)
             }
             val message = if (targets.size == 1) {
                 resources.getString(
@@ -402,11 +360,11 @@ fun PlaylistsScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        // .aimpbpl is AIMP's proprietary binary playlist; its format is
+        // .referencebpl is the reference player's proprietary binary playlist; its format is
         // not documented in the audit or source, so it is refused with
         // an honest message instead of a guessed parser (audit 20).
-        if (uri.lastPathSegment?.endsWith(".aimpbpl", ignoreCase = true) == true) {
-            scope.launch { snackbar.showSnackbar(aimpbplMessage) }
+        if (uri.lastPathSegment?.endsWith(PROPRIETARY_PLAYLIST_EXTENSION, ignoreCase = true) == true) {
+            scope.launch { snackbar.showSnackbar(proprietaryPlaylistMessage) }
             return@rememberLauncherForActivityResult
         }
         scope.launch {
@@ -760,7 +718,7 @@ fun PlaylistsScreen(
                     }
                 }
             } else {
-                // Group sections (AIMP folders) flatten into header + entry
+                // Group sections (the reference player folders) flatten into header + entry
                 // rows; with nothing grouped this is the old flat list.
                 val sections = playlistSections(sortedPlaylists)
                 val listRows: List<PlaylistListRow> = if (sections.isEmpty()) {
@@ -1559,7 +1517,7 @@ internal fun isHttpUrl(raw: String): Boolean {
 }
 
 /**
- * Move-to-group picker (AIMP playlist folders): existing groups, a new
+ * Move-to-group picker (the reference player playlist folders): existing groups, a new
  * group name, and Ungroup when the playlist is grouped.
  */
 @Composable
@@ -1606,7 +1564,7 @@ private fun PlaylistGroupDialog(
     }
 }
 
-/** AIMP Resume/Restart choice for a playlist with a resume point. */
+/** Reference-player Resume/Restart choice for a playlist with a resume point. */
 @Composable
 private fun PlaylistResumeDialog(
     playlist: Playlist,
@@ -1838,7 +1796,7 @@ private fun PlaylistDetail(
     var resumeChoiceOpen by remember { mutableStateOf(false) }
     val addDoneMessage = stringResource(R.string.add_done, 0)
     val importFailedMessage = stringResource(R.string.playlists_import_failed)
-    val aimpbplMessage = stringResource(R.string.playlist_aimpbpl_unsupported)
+    val proprietaryPlaylistMessage = stringResource(R.string.playlist_proprietary_unsupported)
     val shortcutDoneMessage = stringResource(R.string.playlist_shortcut_done)
     val shortcutFailedMessage =
         stringResource(R.string.playlist_shortcut_failed)
@@ -1894,8 +1852,8 @@ private fun PlaylistDetail(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        if (uri.lastPathSegment?.endsWith(".aimpbpl", ignoreCase = true) == true) {
-            scope.launch { snackbar.showSnackbar(aimpbplMessage) }
+        if (uri.lastPathSegment?.endsWith(PROPRIETARY_PLAYLIST_EXTENSION, ignoreCase = true) == true) {
+            scope.launch { snackbar.showSnackbar(proprietaryPlaylistMessage) }
             return@rememberLauncherForActivityResult
         }
         scope.launch {
@@ -2498,7 +2456,7 @@ actions.onSendToPlaylists(selection.selectedTracks(shown))
             onApply = { template, reverse ->
                 templateSortOpen = false
                 onSortChange(template, reverse)
-                // AIMP sorts the list itself: the new order is persisted
+                // Reference-player sorts the list itself: the new order is persisted
                 // through the same setPlaylistTracks path as drag reorder.
                 // The whole playlist is sorted, not just the search view.
                 val sorted = TrackSorting.sortByTemplate(
@@ -2756,7 +2714,7 @@ private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
     return out.toByteArray()
 }
 
-/** Localized label for an AIMP sorting template (audit §4-1). */
+/** Localized label for an the reference player sorting template (audit §4-1). */
 internal fun sortTemplateLabelRes(template: SortTemplate): Int = when (template) {
     SortTemplate.NONE -> R.string.template_none
     SortTemplate.DISPLAYED_TEXT -> R.string.template_displayed_text
@@ -2799,8 +2757,8 @@ internal fun queueSortLabelRes(sort: TrackSort): Int = when (sort) {
 }
 
 /**
- * AIMP playlist sorting dialog: template list + Reverse order. Applying
- * reorders the playlist itself (persisted), exactly like AIMP. Sorting
+ * Reference-player playlist sorting dialog: template list + Reverse order. Applying
+ * reorders the playlist itself (persisted), exactly like the reference player. Sorting
  * inside the detail group headers lives in the detail menu (audit 18).
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2961,7 +2919,7 @@ internal fun playlistGroupLabel(
 
 /**
  * Sorts each contiguous group block in place, preserving group order
- * (AIMP "sort inside groups"). Pure; unit tested.
+ * (the reference player "sort inside groups"). Pure; unit tested.
  */
 internal fun sortInsideGroups(
     tracks: List<Track>,

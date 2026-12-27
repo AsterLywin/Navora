@@ -590,8 +590,11 @@ fun BookmarkManagerScreen(
     var deleteSelectedConfirm by remember { mutableStateOf(false) }
     val shareTextTemplate = stringResource(R.string.bookmark_share_text)
 
-    fun trackOf(bookmark: Bookmark): Track? =
-        library.firstOrNull { it.id == bookmark.trackId }
+    // Indexed once per library emission: a linear scan per bookmark
+    // row was O(bookmarks x library) on every recomposition.
+    val tracksById = remember(library) { library.associateBy { it.id } }
+
+    fun trackOf(bookmark: Bookmark): Track? = tracksById[bookmark.trackId]
 
     Column(modifier.fillMaxSize()) {
         ManagerHeader(
@@ -1051,7 +1054,7 @@ private fun BookmarkPositionDialog(
 }
 
 /**
- * Sleep-timer dialog (audit §4-4): five AIMP events minus the playlist one
+ * Sleep-timer dialog (audit §4-4): five the reference player events minus the playlist one
  * Navora cannot distinguish from the queue (documented), wait-for-finish,
  * and an active state with Stop/Edit.
  */

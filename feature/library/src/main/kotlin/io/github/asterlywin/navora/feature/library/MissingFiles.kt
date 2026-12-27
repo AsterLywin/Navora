@@ -55,7 +55,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Library maintenance: find tracks whose file moved/was deleted and
- * relink them (AIMP "Find missed files", audit §3-4). Detection checks
+ * relink them (the reference player "Find missed files", audit §3-4). Detection checks
  * every local track's URI on IO with progress + cancel; relink targets
  * come from a fresh MediaStore query and a bounded walk of the SAF
  * roots the library already knows. Network/radio tracks are skipped —

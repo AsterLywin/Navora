@@ -41,7 +41,7 @@ data class PlaybackState(
     val sleepTimer: SleepTimerState? = null,
     /** W7: queue suspended (audit §3-8) — does not advance/consume. */
     val queueSuspended: Boolean = false,
-    /** A-B part repeat points (W3, AIMP partRepeat); null = not set. */
+    /** A-B part repeat points (W3, the reference player partRepeat); null = not set. */
     val abRepeatStartMs: Long? = null,
     val abRepeatEndMs: Long? = null,
     val errorMessage: String? = null,
@@ -91,7 +91,7 @@ interface PlaybackController {
     /** Append to the end of the queue. */
     fun addToQueue(track: Track)
 
-    /** AIMP "Add to queue beginning". Default: play-next order reversed is wrong,
+    /** Reference-player "Add to queue beginning". Default: play-next order reversed is wrong,
      * so implementations with a real queue override this. */
     fun addToQueueBeginning(tracks: List<Track>) {
         tracks.forEach { addToQueue(it) }
@@ -150,7 +150,7 @@ interface PlaybackController {
 
     fun stop()
 
-    // Phase 5 extended control commands (AIMP-breadth remote control).
+    // Phase 5 extended control commands (the reference player-breadth remote control).
     /** Jump forward by the configured seek step. */
     fun seekForward() {}
     /** Jump back by the configured seek step. */

@@ -182,6 +182,6 @@
   <string name="playlist_add_shortcut">Add launcher shortcut</string>
   <string name="playlist_shortcut_done">Shortcut added.</string>
   <string name="playlist_shortcut_failed">Launcher does not support pinned shortcuts.</string>
-  <string name="playlist_aimpbpl_unsupported">AIMP .aimpbpl is a proprietary binary format and cannot be imported. Export M3U/XSPF from AIMP instead.</string>
+  <string name="playlist_proprietary_unsupported">This proprietary binary playlist format cannot be imported. Export it as M3U or XSPF instead.</string>
   <string name="playlist_group_unknown">Unknown</string>
 </resources>

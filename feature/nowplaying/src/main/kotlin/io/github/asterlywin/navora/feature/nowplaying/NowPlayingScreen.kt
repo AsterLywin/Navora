@@ -81,6 +81,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.mutableStateOf
@@ -114,6 +117,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -153,7 +157,9 @@ import io.github.asterlywin.navora.core.ui.LYRICS_POSITION_STEP_MS
 import io.github.asterlywin.navora.core.ui.DiscPlayButton
 import io.github.asterlywin.navora.core.ui.SkipGlyph
 import io.github.asterlywin.navora.core.ui.discProgressFraction
-import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionMs
+import io.github.asterlywin.navora.core.ui.PlaybackPositionSample
+import io.github.asterlywin.navora.core.ui.elapsedWholeSeconds
+import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionState
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
 import io.github.asterlywin.navora.player.api.PlaybackController
@@ -246,14 +252,59 @@ fun NowPlayingScreen(
     /** Drag-down on player chrome / swipe-down closes to content. */
     onClosePlayer: (() -> Unit)? = null,
 ) {
-    val state by controller.state.collectAsStateWithLifecycle()
+    // Chrome state with the position zeroed + distinct: the service
+    // ticks position 2x/s, and collecting the raw state recomposed
+    // this whole screen (cover, title, transport) on every tick.
+    // Position ticks go into a holder instead — written from the
+    // collector below, never read in this composition — and reach
+    // only the seek/disc/lyrics leaves as State, where they are read
+    // in draw phases or behind derivedStateOf gates. Everything else
+    // (queue, shuffle/repeat, A-B, sleep, stream title, duration)
+    // still flows through [state] exactly as before.
+    val state by remember(controller) {
+        controller.state
+            .map { it.copy(positionMs = 0L, positionSampledAtUptimeMs = 0L) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(controller) {
+            controller.state.value.copy(
+                positionMs = 0L, positionSampledAtUptimeMs = 0L,
+            )
+        },
+    )
+    val positionSampleState = remember(controller) {
+        mutableStateOf(
+            controller.state.value.let { sample ->
+                PlaybackPositionSample(
+                    positionMs = sample.positionMs,
+                    sampledAtUptimeMs = sample.positionSampledAtUptimeMs,
+                    isPlaying = sample.isPlaying,
+                    durationMs = sample.durationMs,
+                    speed = speed,
+                    resetKey = sample.currentTrack?.id,
+                )
+            },
+        )
+    }
+    LaunchedEffect(controller, speed) {
+        controller.state.collect { sample ->
+            positionSampleState.value = PlaybackPositionSample(
+                positionMs = sample.positionMs,
+                sampledAtUptimeMs = sample.positionSampledAtUptimeMs,
+                isPlaying = sample.isPlaying,
+                durationMs = sample.durationMs,
+                speed = speed,
+                resetKey = sample.currentTrack?.id,
+            )
+        }
+    }
     val track = state.currentTrack
-    // Layout skin dimensions (CLASSIC = the shipped AIMP-structure
+    // Layout skin dimensions (CLASSIC = the shipped classic-structure
     // player). Gestures/swipe-close below are skin-independent.
     val skin = LocalLayoutSkinSpec.current
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var tabName by rememberSaveable { mutableStateOf(NowPlayingTab.INFO.name) }
-    // AIMP-style inline lyrics: single tap on the pill swaps the
+    // classic-style inline lyrics: single tap on the pill swaps the
     // title block for the current lines in place; only
     // double-tap-and-hold opens the full lyrics section. Persists
     // across track changes and process death (saveable), like tab.
@@ -384,14 +435,14 @@ fun NowPlayingScreen(
 
     Box(modifier.fillMaxSize()) {
         ShadowShards(Modifier.fillMaxSize())
-        // Fixed player surface (AIMP model): no page scroll — cover/info
+        // Fixed player surface (the reference player model): no page scroll — cover/info
         // or lyrics live in the flexible middle, seek + transport are
         // always on screen. Only the lyrics list scrolls, internally.
         Column(
             Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Top bar (AIMP layout, physical order in every language):
+            // Top bar (the reference player layout, physical order in every language):
             // hamburger at the left, favorite / equalizer / sleep timer
             // at the right. Bookmark + overflow live by the title block.
             CompositionLocalProvider(
@@ -435,7 +486,7 @@ fun NowPlayingScreen(
                         },
                     )
                 }
-                // Tap opens the full DSP page; long-press is AIMP's
+                // Tap opens the full DSP page; long-press is the reference player's
                 // quick-effects menu over the same live DSP state.
                 Box {
                     var eqMenuOpen by remember { mutableStateOf(false) }
@@ -504,11 +555,7 @@ fun NowPlayingScreen(
                 if (showLyricsTab) {
                     LyricsContent(
                         track = track,
-                        positionMs = state.positionMs,
-                        sampledAtUptimeMs = state.positionSampledAtUptimeMs,
-                        isPlaying = state.isPlaying,
-                        durationMs = state.durationMs,
-                        speed = speed,
+                        positionSampleState = positionSampleState,
                         loader = lyricsLoader!!,
                         onSeek = { controller.seekTo(it) },
                         onlineFetcher = onlineLyricsFetcher,
@@ -724,7 +771,7 @@ fun NowPlayingScreen(
                                         },
                                     ),
                                 placeholder = ArtworkPlaceholder.MaskDisc,
-                                requestSizePx = 1600,
+                                requestSizePx = 1024,
                                 cornerDp = skin.playerCoverCornerDp,
                             )
                         }
@@ -733,7 +780,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            // LYRICS/INFO pill (AIMP): tap swaps title block <->
+            // LYRICS/INFO pill (the reference player): tap swaps title block <->
             // inline lyrics in place; double-tap-and-hold opens the
             // full lyrics section. Single tap never navigates.
             if (lyricsAvailable) {
@@ -905,7 +952,9 @@ fun NowPlayingScreen(
                         },
                         onLongClickLabel = bookmarksLabel,
                         onClick = {
-                            val position = state.positionMs
+                            // Live tick, read at tap time (the chrome
+                            // state's position is zeroed, see above).
+                            val position = controller.state.value.positionMs
                             val repo = repository
                             scope.launch {
                                 if (repo == null) return@launch
@@ -982,11 +1031,7 @@ fun NowPlayingScreen(
                   if (inlineLyrics && lyricsAvailable && !showLyricsTab) {
                     InlineLyrics(
                         track = track,
-                        positionMs = state.positionMs,
-                        sampledAtUptimeMs = state.positionSampledAtUptimeMs,
-                        isPlaying = state.isPlaying,
-                        durationMs = state.durationMs,
-                        speed = speed,
+                        positionSampleState = positionSampleState,
                         loader = lyricsLoader!!,
                         repository = repository,
                         wordByWord = wordByWordLyrics,
@@ -1112,11 +1157,8 @@ fun NowPlayingScreen(
             SeekSection(
                 track = track,
                 nextTrack = state.queue.getOrNull(state.currentIndex + 1),
-                positionMs = state.positionMs,
-                sampledAtUptimeMs = state.positionSampledAtUptimeMs,
+                positionSampleState = positionSampleState,
                 durationMs = state.durationMs,
-                isPlaying = state.isPlaying,
-                speed = speed,
                 abRepeatStartMs = state.abRepeatStartMs,
                 abRepeatEndMs = state.abRepeatEndMs,
                 scrubbing = scrubbing,
@@ -1152,7 +1194,7 @@ fun NowPlayingScreen(
 
             var tempoOpen by rememberSaveable { mutableStateOf(false) }
             // Bottom transport surface (charcoal in the identity theme,
-            // where AIMP paints orange): shuffle / prev / big
+            // where the reference player paints orange): shuffle / prev / big
             // play-pause / next / repeat, then speed / queue position
             // / A-B. Physical LTR in every language.
             Column(
@@ -1173,14 +1215,13 @@ fun NowPlayingScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val discPositionMs = rememberInterpolatedPositionMs(
-                        positionMs = state.positionMs,
-                        isPlaying = state.isPlaying,
-                        durationMs = state.durationMs,
-                        speed = speed,
-                        resetKey = track.id,
-                        sampledAtUptimeMs = state.positionSampledAtUptimeMs,
-                    )
+                    // Position as State, read only in the disc's
+                    // Canvas draw below: the 20x/s steps must not
+                    // recompose this transport row.
+                    val discPositionState =
+                        rememberInterpolatedPositionState(
+                            positionSampleState,
+                        )
                     val prevSlide = rememberSkipSlideState()
                     val nextSlide = rememberSkipSlideState()
                     val reducedMotion = rememberReducedMotion()
@@ -1227,7 +1268,7 @@ fun NowPlayingScreen(
                         isBuffering = state.isBuffering,
                         progress = {
                             scrubbing ?: discProgressFraction(
-                                discPositionMs, state.durationMs,
+                                discPositionState.value, state.durationMs,
                             )
                         },
                         contentDescription = stringResource(
@@ -1476,11 +1517,8 @@ fun NowPlayingScreen(
 private fun SeekSection(
     track: Track,
     nextTrack: Track? = null,
-    positionMs: Long,
-    sampledAtUptimeMs: Long = 0L,
+    positionSampleState: State<PlaybackPositionSample>,
     durationMs: Long,
-    isPlaying: Boolean,
-    speed: Float,
     abRepeatStartMs: Long?,
     abRepeatEndMs: Long?,
     scrubbing: Float?,
@@ -1489,16 +1527,13 @@ private fun SeekSection(
 ) {
     val skin = LocalLayoutSkinSpec.current
     val duration = durationMs.coerceAtLeast(1L)
-    val interpolated = rememberInterpolatedPositionMs(
-        positionMs = positionMs,
-        isPlaying = isPlaying,
-        durationMs = durationMs,
-        speed = speed,
-        resetKey = track.id,
-        sampledAtUptimeMs = sampledAtUptimeMs,
+    // Interpolated position as State: the waveform reads it in its
+    // draw phase and the elapsed label behind a whole-seconds
+    // derived gate, so the 20x/s steps recompose neither this
+    // section nor the screen around it.
+    val interpolatedState = rememberInterpolatedPositionState(
+        positionSampleState,
     )
-    val shownPosition = scrubbing?.let { (it * duration).toLong() }
-        ?: interpolated
     // Real decoded peaks land asynchronously; until then the bar is a
     // neutral flat line (no fake shape to deform into the real one).
     val peaksState = rememberWaveformPeaks(track)
@@ -1514,19 +1549,26 @@ private fun SeekSection(
         }
     }
     var jumpOpen by remember(track.id) { mutableStateOf(false) }
+    // Captured at tap time: reading the live position in composition
+    // while the dialog is open would recompose behind it at 20x/s.
+    var jumpInitialMs by remember(track.id) { mutableLongStateOf(0L) }
     var waveformZoom by rememberSaveable(track.id) {
         mutableStateOf(WaveformZoom.MIN_ZOOM)
     }
     if (jumpOpen) {
         JumpToTimeDialog(
-            initialText = formatDuration(shownPosition),
+            initialText = formatDuration(jumpInitialMs),
             durationMs = durationMs,
             onDismiss = { jumpOpen = false },
             onJump = onSeek,
         )
     }
     WaveformSeekBar(
-        fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
+        fractionProvider = {
+            scrubbing
+                ?: (interpolatedState.value.toFloat() / duration)
+                    .coerceIn(0f, 1f)
+        },
         seed = track.id,
         peaksState = peaksState,
         contentDescription = stringResource(R.string.nowplaying_seek),
@@ -1554,13 +1596,15 @@ private fun SeekSection(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Tap the elapsed time to jump to an exact position (mm:ss).
-        Text(
-            formatDuration(shownPosition),
-            fontSize = 12.7.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.clickable(
-                onClickLabel = stringResource(R.string.nowplaying_jump_to_time),
-            ) { jumpOpen = true },
+        ElapsedTimeText(
+            interpolatedState = interpolatedState,
+            scrubbing = scrubbing,
+            durationMs = duration,
+            onTap = {
+                jumpInitialMs = scrubbing?.let { (it * duration).toLong() }
+                    ?: interpolatedState.value
+                jumpOpen = true
+            },
         )
         // Waveform zoom pill: magnifier buttons in a bordered pill so
         // it reads as waveform zoom, never as playback speed. Pinch on
@@ -1579,7 +1623,92 @@ private fun SeekSection(
 }
 
 /**
- * AIMP-style inline lyrics in the title block: current line
+ * Elapsed-time label leaf: recomposes only when the whole second
+ * (or the scrub preview) changes, never at the 20x/s position step.
+ */
+@Composable
+private fun ElapsedTimeText(
+    interpolatedState: State<Long>,
+    scrubbing: Float?,
+    durationMs: Long,
+    onTap: () -> Unit,
+) {
+    val secondsState = remember(scrubbing, durationMs) {
+        derivedStateOf {
+            elapsedWholeSeconds(
+                scrubbing?.let { (it * durationMs).toLong() }
+                    ?: interpolatedState.value,
+            )
+        }
+    }
+    Text(
+        formatDuration(secondsState.value * 1_000L),
+        fontSize = 12.7.sp,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.clickable(
+            onClickLabel = stringResource(R.string.nowplaying_jump_to_time),
+        ) { onTap() },
+    )
+}
+
+/**
+ * What the lyrics UI actually displays for a position: recomposition
+ * is gated on this value changing, not on the position step itself.
+ */
+internal data class LyricsGate(
+    val activeIndex: Int,
+    val sungWordCount: Int,
+    val instrumental: Boolean = false,
+)
+
+/** Slowed position step while only the inline-lyrics note shows. */
+internal const val LYRICS_NOTE_STEP_MS = 100L
+
+/**
+ * Inline lyrics show only the note when there is nothing singable at
+ * [positionMs]: not loaded yet, no/unsynced lyrics, before the first
+ * line, a blank line, or long past the last line.
+ */
+internal fun inlineLyricsInstrumental(
+    loaded: Boolean,
+    synced: Boolean,
+    activeIndex: Int,
+    currentText: String?,
+    positionMs: Long,
+    lastTimeMs: Long?,
+    isLastLine: Boolean,
+): Boolean =
+    !loaded || !synced || activeIndex < 0 || currentText.isNullOrBlank() ||
+        (lastTimeMs != null && positionMs > lastTimeMs + 12_000L &&
+            isLastLine)
+
+/** Karaoke line: sung words in live red + bold, the rest plain. */
+private fun karaokeAnnotatedString(
+    words: List<String>,
+    sung: Int,
+    restColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    words.forEachIndexed { wordIndex, word ->
+        if (wordIndex > 0) append(" ")
+        withStyle(
+            SpanStyle(
+                color = if (wordIndex < sung) {
+                    NavoraIdentity.LiveRed
+                } else {
+                    restColor
+                },
+                fontWeight = if (wordIndex < sung) {
+                    FontWeight.Bold
+                } else {
+                    FontWeight.Normal
+                },
+            ),
+        ) { append(word) }
+    }
+}
+
+/**
+ * classic-style inline lyrics in the title block: current line
  * prominent (karaoke words when synced), translation pair under it
  * when one is saved, next line dimmed. Instrumental gaps, before
  * the first line, after the last, unsynced or missing lyrics show
@@ -1590,11 +1719,7 @@ private fun SeekSection(
 @Composable
 private fun InlineLyrics(
     track: Track,
-    positionMs: Long,
-    sampledAtUptimeMs: Long = 0L,
-    isPlaying: Boolean,
-    durationMs: Long,
-    speed: Float,
+    positionSampleState: State<PlaybackPositionSample>,
     loader: suspend (Track) -> LyricsDocument?,
     repository: LibraryRepository? = null,
     wordByWord: Boolean = true,
@@ -1611,41 +1736,82 @@ private fun InlineLyrics(
         repository?.observeLyricsTranslation(track.id)
             ?: kotlinx.coroutines.flow.flowOf(null)
     }.collectAsStateWithLifecycle(initialValue = null)
-    val livePositionMs = rememberInterpolatedPositionMs(
-        positionMs = positionMs,
-        isPlaying = isPlaying,
-        durationMs = durationMs,
-        speed = speed,
-        resetKey = track.id,
-        sampledAtUptimeMs = sampledAtUptimeMs,
+    // Position as State behind a derived gate: the 25ms steps only
+    // re-run the cheap gate calculation (binary search + word count)
+    // and recompose this block when (active line, sung words,
+    // instrumental) actually changes — not 40x/s. While only the
+    // note shows, the step slows to 100ms (the loop cannot stop
+    // outright: it is what notices the next line starting).
+    val stepMsState = remember {
+        mutableLongStateOf(LYRICS_POSITION_STEP_MS)
+    }
+    val interpolatedState = rememberInterpolatedPositionState(
+        positionSampleState,
         stepMs = LYRICS_POSITION_STEP_MS,
+        stepMsState = stepMsState,
     )
     val doc = document
-    val active = if (doc?.isSynced == true) {
-        doc.activeIndex(livePositionMs)
-    } else {
-        -1
+    val wordTiming = remember(doc) {
+        doc?.let { LyricsWordTiming(it.lines) }
     }
+    val gateState = remember(doc, loaded, wordTiming, wordByWord) {
+        derivedStateOf {
+            val positionMs = interpolatedState.value
+            val active = if (doc?.isSynced == true) {
+                doc.activeIndex(positionMs)
+            } else {
+                -1
+            }
+            val current = doc?.lines?.getOrNull(active)
+            val instrumental = inlineLyricsInstrumental(
+                loaded = loaded,
+                synced = doc?.isSynced == true,
+                activeIndex = active,
+                currentText = current?.text,
+                positionMs = positionMs,
+                lastTimeMs = doc?.lines
+                    ?.lastOrNull { it.timeMs != null }?.timeMs,
+                isLastLine = doc != null &&
+                    active == doc.lines.lastIndex,
+            )
+            val sung = if (
+                !instrumental && wordByWord && current?.timeMs != null
+            ) {
+                wordTiming?.sungWordCount(active, positionMs) ?: 0
+            } else {
+                0
+            }
+            LyricsGate(active, sung, instrumental)
+        }
+    }
+    val gate = gateState.value
+    androidx.compose.runtime.SideEffect {
+        stepMsState.longValue = if (gate.instrumental) {
+            LYRICS_NOTE_STEP_MS
+        } else {
+            LYRICS_POSITION_STEP_MS
+        }
+    }
+    val active = gate.activeIndex
     val current = doc?.lines?.getOrNull(active)
-    val lastTime = doc?.lines?.lastOrNull { it.timeMs != null }?.timeMs
-    val instrumental = !loaded || doc == null || !doc.isSynced ||
-        active < 0 || current == null || current.text.isBlank() ||
-        (lastTime != null && livePositionMs > lastTime + 12_000L &&
-            active == doc.lines.lastIndex)
+    val instrumental = gate.instrumental
     Box(
         Modifier.fillMaxWidth().heightIn(min = 88.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (instrumental || current == null) {
             val reducedMotion = rememberReducedMotion()
-            val pulse = if (reducedMotion) {
-                0.55f
+            // Pulse alpha read in graphicsLayer (draw phase), never
+            // in composition: the infinite transition must not
+            // recompose this block every frame.
+            val pulseState = if (reducedMotion) {
+                null
             } else {
                 val transition =
                     androidx.compose.animation.core.rememberInfiniteTransition(
                         label = "notePulse",
                     )
-                val alpha by transition.animateFloat(
+                transition.animateFloat(
                     initialValue = 0.35f,
                     targetValue = 0.75f,
                     animationSpec =
@@ -1658,16 +1824,16 @@ private fun InlineLyrics(
                         ),
                     label = "noteAlpha",
                 )
-                alpha
             }
             Icon(
                 Icons.Filled.MusicNote,
                 contentDescription = stringResource(
                     R.string.lyrics_inline_note_desc,
                 ),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    .copy(alpha = pulse),
-                modifier = Modifier.size(40.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp).graphicsLayer {
+                    alpha = pulseState?.value ?: 0.55f
+                },
             )
         } else {
             val aligned = remember(doc, translationEntity) {
@@ -1696,12 +1862,7 @@ private fun InlineLyrics(
                     },
                 ) {
                     if (wordByWord && current.timeMs != null) {
-                        val wordTiming = remember(doc) {
-                            doc?.let { LyricsWordTiming(it.lines) }
-                        }
-                        val sung = wordTiming?.sungWordCount(
-                            active, livePositionMs,
-                        ) ?: 0
+                        val sung = gate.sungWordCount
                         val words = remember(current) {
                             if (current.words.isNotEmpty()) {
                                 current.words.map { it.text }
@@ -1712,26 +1873,13 @@ private fun InlineLyrics(
                         }
                         val sungColor = NavoraIdentity.LiveRed
                         val restColor = MaterialTheme.colorScheme.onSurface
+                        // Cached by line + sung count: rebuilding the
+                        // annotated string ran at the position step.
+                        val annotated = remember(words, sung, restColor) {
+                            karaokeAnnotatedString(words, sung, restColor)
+                        }
                         Text(
-                            text = buildAnnotatedString {
-                                words.forEachIndexed { wordIndex, word ->
-                                    if (wordIndex > 0) append(" ")
-                                    withStyle(
-                                        SpanStyle(
-                                            color = if (wordIndex < sung) {
-                                                sungColor
-                                            } else {
-                                                restColor
-                                            },
-                                            fontWeight = if (wordIndex < sung) {
-                                                FontWeight.Bold
-                                            } else {
-                                                FontWeight.Normal
-                                            },
-                                        ),
-                                    ) { append(word) }
-                                }
-                            },
+                            text = annotated,
                             fontSize = 18.sp,
                             lineHeight = 24.sp,
                             fontWeight = FontWeight.Bold,
@@ -1799,7 +1947,7 @@ private fun InlineLyrics(
 private enum class NowPlayingTab { LYRICS, INFO }
 
 /**
- * Player overflow menu (AIMP order): file info, favorite, go to
+ * Player overflow menu (the reference player order): file info, favorite, go to
  * album / playlist, share, send to playlists, remove from playlist,
  * remove from device. A null action hides its item — never a dead
  * item. In RTL the icon sits at the physical left with the label
@@ -1922,13 +2070,9 @@ private fun localizedDigits(text: String): String {
 @Composable
 private fun LyricsContent(
     track: Track,
-    positionMs: Long,
-    sampledAtUptimeMs: Long = 0L,
+    positionSampleState: State<PlaybackPositionSample>,
     loader: suspend (Track) -> LyricsDocument?,
     onSeek: (Long) -> Unit,
-    isPlaying: Boolean = false,
-    durationMs: Long = 0L,
-    speed: Float = 1f,
     modifier: Modifier = Modifier,
     onlineFetcher: (suspend (Track) -> OnlineLyricsResult)? = null,
     onlineAccept: (suspend (Track, OnlineLyricsCandidate) -> OnlineLyricsResult)? = null,
@@ -2100,22 +2244,52 @@ private fun LyricsContent(
             fetchOnline()
         }
     }
-    // Interpolated position anchored at the service's sample time:
-    // the 500ms tick alone made the highlight jump twice a second,
-    // and anchoring at receipt lagged it by the publish latency.
-    val livePositionMs = rememberInterpolatedPositionMs(
-        positionMs = positionMs,
-        isPlaying = isPlaying,
-        durationMs = durationMs,
-        speed = speed,
-        resetKey = track.id,
-        sampledAtUptimeMs = sampledAtUptimeMs,
+    // Interpolated position as State behind a derived gate (see
+    // InlineLyrics): anchored at the service's sample time, stepped
+    // at 25ms, but this whole section recomposes only when the
+    // active line or sung-word count changes — not 40x/s. With no
+    // synced lyrics there is no highlight to move, so the step
+    // slows right down.
+    val stepMsState = remember {
+        mutableLongStateOf(LYRICS_POSITION_STEP_MS)
+    }
+    val interpolatedState = rememberInterpolatedPositionState(
+        positionSampleState,
         stepMs = LYRICS_POSITION_STEP_MS,
+        stepMsState = stepMsState,
     )
     // Document-calibrated word timing (rate from the file itself);
     // rebuilt only when the document changes, not per position tick.
     val wordTiming = remember(document) {
         document?.let { LyricsWordTiming(it.lines) }
+    }
+    val gateState = remember(document, wordTiming, wordByWord) {
+        derivedStateOf {
+            val doc = document
+            val positionMs = interpolatedState.value
+            val active = if (doc?.isSynced == true) {
+                doc.activeIndex(positionMs)
+            } else {
+                -1
+            }
+            val sung = if (
+                active >= 0 && wordByWord &&
+                doc?.lines?.getOrNull(active)?.timeMs != null
+            ) {
+                wordTiming?.sungWordCount(active, positionMs) ?: 0
+            } else {
+                0
+            }
+            LyricsGate(active, sung)
+        }
+    }
+    val gate = gateState.value
+    androidx.compose.runtime.SideEffect {
+        stepMsState.longValue = if (document?.isSynced == true) {
+            LYRICS_POSITION_STEP_MS
+        } else {
+            LYRICS_NOTE_STEP_MS * 4
+        }
     }
     Column(modifier) {
         val doc = document
@@ -2402,11 +2576,7 @@ private fun LyricsContent(
                         )
                     }
                 }
-                val active = if (doc.isSynced) {
-                    doc.activeIndex(livePositionMs)
-                } else {
-                    -1
-                }
+                val active = gate.activeIndex
                 val listState = rememberLazyListState()
                 // Auto-scroll must not fight the user: a manual scroll
                 // pauses following for a few seconds (the animate below
@@ -2499,12 +2669,11 @@ private fun LyricsContent(
                             if (showOriginal) {
                             if (isActive && wordByWord && line.timeMs != null) {
                                 // Word-by-word: sung words in live red, the
-                                // rest of the line in primary text.
-                                val sung = wordTiming?.sungWordCount(
-                                    index, livePositionMs,
-                                ) ?: 0
-                                // Remembered: split + Regex compile ran
-                                // on every 500ms tick for the active line.
+                                // rest of the line in primary text. The
+                                // count comes from the derived gate, and
+                                // the annotated string is cached by
+                                // line + sung count.
+                                val sung = gate.sungWordCount
                                 val words = remember(line) {
                                     if (line.words.isNotEmpty()) {
                                         line.words.map { it.text }
@@ -2513,28 +2682,12 @@ private fun LyricsContent(
                                             .filter { it.isNotEmpty() }
                                     }
                                 }
-                                val sungColor = NavoraIdentity.LiveRed
                                 val restColor = MaterialTheme.colorScheme.onSurface
+                                val annotated = remember(words, sung, restColor) {
+                                    karaokeAnnotatedString(words, sung, restColor)
+                                }
                                 Text(
-                                    text = buildAnnotatedString {
-                                        words.forEachIndexed { wordIndex, word ->
-                                            if (wordIndex > 0) append(" ")
-                                            withStyle(
-                                                SpanStyle(
-                                                    color = if (wordIndex < sung) {
-                                                        sungColor
-                                                    } else {
-                                                        restColor
-                                                    },
-                                                    fontWeight = if (wordIndex < sung) {
-                                                        FontWeight.Bold
-                                                    } else {
-                                                        FontWeight.Normal
-                                                    },
-                                                ),
-                                            ) { append(word) }
-                                        }
-                                    },
+                                    text = annotated,
                                     fontSize = 20.sp,
                                     lineHeight = 26.sp,
                                     fontWeight = FontWeight.Bold,
@@ -2904,7 +3057,7 @@ private fun OnlineLyricsActions(
 private val WHITESPACE_REGEX = Regex("\\s+")
 
 /**
- * AIMP quick-effects menu (long-press on the EQ button): real toggles and
+ * Reference-player quick-effects menu (long-press on the EQ button): real toggles and
  * built-in presets over the live [DspSettings] — the same state the DSP
  * page edits, applied by the host through settings (DspBus) immediately.
  * The menu stays open across toggles so several can flip in one visit;

@@ -184,7 +184,7 @@ private data class CustomLeaf(
     override val summaryText: String,
 ) : Leaf
 
-/** Row that drills into a child page (Sound sub-pages, the AIMP way). */
+/** Row that drills into a child page (Sound sub-pages, the reference player way). */
 private data class NavLeaf(
     override val id: String,
     override val titleRes: Int,
@@ -216,7 +216,7 @@ private data class RegistryEntry(
 )
 
 /**
- * W5 settings: an AIMP-like deep tree. Root lists the 12 sections plus About
+ * W5 settings: an classic-style deep tree. Root lists the 12 sections plus About
  * under a search field that filters every leaf in the tree; tapping a result
  * (or a section) drills down an internal back stack, and system Back pops one
  * page before leaving settings. Mask identity: sharp 6dp corners, flat 1dp
@@ -422,7 +422,7 @@ fun SettingsScreen(
         ReadyTheme.PORCELAIN -> R.string.ready_theme_porcelain
     }
 
-    // -- The tree: 12 AIMP sections + About. --------------------------------
+    // -- The tree: 12 the reference player sections + About. --------------------------------
     // Perf (audit item 21): pages are builders, not values. Building all
     // 13 sections (109 leaves, each resolving strings and capturing
     // settings) on every recomposition made every slider tick rebuild
@@ -1809,7 +1809,7 @@ fun SettingsScreen(
         }
     }
 
-    /** Current-value pill: the chosen value reads at a glance, AIMP-style. */
+    /** Current-value pill: the chosen value reads at a glance, classic-style. */
     @Composable
     fun ValuePill(text: String) {
         Text(

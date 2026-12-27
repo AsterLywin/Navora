@@ -50,7 +50,7 @@
   <string name="settings_layout_skin">Layout skin</string>
   <string name="settings_layout_skin_desc">Arrangement preset for player, library and mini-player; colours stay with the theme</string>
   <string name="layout_skin_classic">Classic</string>
-  <string name="layout_skin_classic_desc">The shipped AIMP-structure layout</string>
+  <string name="layout_skin_classic_desc">Navora classic layout, the shipped default</string>
   <string name="layout_skin_compact">Compact</string>
   <string name="layout_skin_compact_desc">Denser rows, smaller cover and controls, more on screen</string>
   <string name="layout_skin_immersive">Immersive</string>

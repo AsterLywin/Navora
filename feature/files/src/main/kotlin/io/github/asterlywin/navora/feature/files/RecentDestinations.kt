@@ -21,7 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * Recent copy/move destinations (AIMP §3-2): the last few SAF tree URIs
+ * Recent copy/move destinations (the reference player §3-2): the last few SAF tree URIs
  * the user copied/moved to, newest first, so the common case skips the
  * system folder picker. Stored in settings (`recentDestinations`, max 5).
  *

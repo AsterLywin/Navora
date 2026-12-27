@@ -133,7 +133,7 @@ class QueueManager(private val random: Random = Random.Default) {
         }
     }
 
-    /** AIMP "Add to queue beginning": insert at the head, current keeps playing. */
+    /** Reference-player "Add to queue beginning": insert at the head, current keeps playing. */
     fun addToQueueBeginning(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         if (order.isEmpty()) {

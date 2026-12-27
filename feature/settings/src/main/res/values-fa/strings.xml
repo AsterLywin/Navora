@@ -50,7 +50,7 @@
   <string name="settings_layout_skin">اسکین چیدمان</string>
   <string name="settings_layout_skin_desc">پریست چیدمان پلیر، کتابخانه و مینی‌پلیر؛ رنگ‌ها با تم می‌مانند</string>
   <string name="layout_skin_classic">کلاسیک</string>
-  <string name="layout_skin_classic_desc">همان چیدمان فعلی با ساختار AIMP</string>
+  <string name="layout_skin_classic_desc">چیدمان کلاسیک ناورا، همان پیش‌فرض فعلی</string>
   <string name="layout_skin_compact">فشرده</string>
   <string name="layout_skin_compact_desc">ردیف‌های متراکم‌تر، کاور و کنترل‌های کوچک‌تر، محتوای بیشتر در صفحه</string>
   <string name="layout_skin_immersive">غوطه‌ور</string>

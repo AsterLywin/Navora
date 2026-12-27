@@ -5,7 +5,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 /**
- * Sleep timer events (audit §4-4). AIMP also has "end of playlist"; Navora
+ * Sleep timer events (audit §4-4). the reference player also has "end of playlist"; Navora
  * has no playlist-tab model — the playing queue IS the playing playlist, so
  * [END_OF_QUEUE] covers both and no duplicate dead option is offered.
  */

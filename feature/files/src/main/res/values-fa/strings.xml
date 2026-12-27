@@ -29,6 +29,8 @@
   <string name="info_permission_lost">دسترسی به این فایل از دست رفته. چیزی تغییر نکرد.</string>
   <string name="info_consent_denied">اجازهٔ نوشتن داده نشد. چیزی تغییر نکرد.</string>
   <string name="info_save_failed">ذخیره ناموفق بود؛ فایل اصلی برگردانده شد.</string>
+  <string name="info_invalid_number">سال، شمارهٔ آهنگ و شمارهٔ دیسک باید عدد صحیح باشند. چیزی ذخیره نشد.</string>
+  <string name="info_invalid_number_field">یک عدد صحیح (۰ تا ۹۹۹۹) وارد کن یا خالی بگذار.</string>
   <string name="tag_title">عنوان</string>
   <string name="tag_artist">آهنگساز</string>
   <string name="tag_album">آلبوم</string>

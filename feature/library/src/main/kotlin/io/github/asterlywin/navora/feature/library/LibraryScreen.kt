@@ -197,7 +197,7 @@ fun LibraryScreen(
     /**
      * Multi-select shell bridge: when supplied, the visible track list
      * publishes its selection here and the host shell swaps its top
-     * bar / bottom toolbar for the selection header / toolbar (AIMP).
+     * bar / bottom toolbar for the selection header / toolbar (the reference player).
      * Without it the list renders its own header + bottom bar.
      */
     selectionToolbar: SelectionToolbarState? = null,
@@ -226,10 +226,10 @@ fun LibraryScreen(
     var statsSheetOpen by remember { mutableStateOf(false) }
     var refreshSheetOpen by remember { mutableStateOf(false) }
     var viewSheetOpen by remember { mutableStateOf(false) }
-    // Last sort-sheet row picked: several AIMP rows map to one TrackSort
+    // Last sort-sheet row picked: several the reference player rows map to one TrackSort
     // chain (album vs album/track), so the sheet remembers the exact row.
     var sortSheetChoice by rememberSaveable { mutableStateOf<String?>(null) }
-    // Search field is collapsed (AIMP keeps search in the bottom toolbar);
+    // Search field is collapsed (the reference player keeps search in the bottom toolbar);
     // it expands on the shell "search" action or while a query is present.
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchFocusPending by remember { mutableStateOf(false) }
@@ -272,7 +272,7 @@ fun LibraryScreen(
             }
         }
     }
-    // Genre row subtitle (AIMP rule): artist count when the genre spans
+    // Genre row subtitle (the reference player rule): artist count when the genre spans
     // several artists, track count otherwise. Only on the genres tab.
     val genreArtistCounts = remember(state.allTracks, state.tab) {
         if (state.tab != LibraryTab.GENRES) {
@@ -316,7 +316,7 @@ fun LibraryScreen(
         return group.trackIds.mapNotNull { byId[it] }
     }
     /**
-     * Land on a track's album/artist (AIMP go-to): open the group detail
+     * Land on a track's album/artist (the reference player go-to): open the group detail
      * from the visible library; when the group is filtered out of view,
      * fall back to its tab with the search cleared instead of a dead end.
      */
@@ -633,7 +633,7 @@ fun LibraryScreen(
         if (detailTitle != null) {
             BackHandler { detailTitle = null }
             if (!trackSelecting) {
-            // Drill header (AIMP folder page): big emblem in a circle,
+            // Drill header (the reference player folder page): big emblem in a circle,
             // name, path/subtitle, mono count / duration / size line,
             // play + shuffle at the end side.
             Row(
@@ -786,7 +786,7 @@ fun LibraryScreen(
         }
 
         // No internal title/stats header and no tab row: the shell owns
-        // the top tabs and bottom toolbar (AIMP structure). Library
+        // the top tabs and bottom toolbar (the reference player structure). Library
         // statistics live in the overflow menu, keeping the page clean.
         // Years/favorites have no shell tab, so they get a compact
         // header with a way back to Songs.
@@ -969,7 +969,7 @@ fun LibraryScreen(
         when (state.tab) {
             LibraryTab.SONGS -> {
                 if (!songsListOpen && state.query.isEmpty()) {
-                    // AIMP Tracks landing: sub-view rows with counts, in
+                    // Reference-player Tracks landing: sub-view rows with counts, in
                     // screenshot order. Menu actions resolve the sub-view
                     // tracks on demand, never during composition.
                     fun subViewTracks(view: TrackSubView): List<Track> =
@@ -1192,7 +1192,7 @@ fun LibraryScreen(
                         trackIds = album.trackIds,
                     )
                 },
-                // Albums default to cards (VM per-tab default, AIMP
+                // Albums default to cards (VM per-tab default, the reference player
                 // screenshot) but rows/thumbnails now really switch.
                 layout = state.layout,
                 columns = state.gridColumns,
@@ -1267,7 +1267,7 @@ fun LibraryScreen(
                                 genre.trackCount,
                             )
                         },
-                        // AIMP genre rows always show the note emblem,
+                        // Reference-player genre rows always show the note emblem,
                         // never a stray cover.
                         artworkUri = null,
                         trackIds = genre.trackIds,
@@ -1344,7 +1344,7 @@ private fun subViewLabel(view: TrackSubView): Int = when (view) {
     TrackSubView.TOP_100 -> R.string.library_subview_top
 }
 
-/** AIMP Tracks landing order (screenshot), not enum order. */
+/** Reference-player Tracks landing order (screenshot), not enum order. */
 private val SUB_VIEW_ORDER = listOf(
     TrackSubView.ALL,
     TrackSubView.NEW,
@@ -1510,7 +1510,7 @@ private fun SubViewRow(
 }
 
 /**
- * Artists with letter section headers (AIMP): letter, count and a
+ * Artists with letter section headers (the reference player): letter, count and a
  * collapse chevron per section. Only used for name sorts in rows layout.
  */
 @Composable
@@ -1714,7 +1714,7 @@ private fun GroupList(
 
 
 /**
- * Group row (AIMP): cover, or the group emblem in a silver circle when
+ * Group row (the reference player): cover, or the group emblem in a silver circle when
  * there is no cover (genre note, artist person, folder). The
  * currently-playing group gets a spare red tint, never orange.
  */
@@ -1869,7 +1869,7 @@ private fun GroupCard(group: GroupItem, compact: Boolean, actions: GroupActions)
     }
 }
 
-/** AIMP group/folder menu (audit §3-6): open, play, shuffled, queue, send, stats, pin. */
+/** Reference-player group/folder menu (audit §3-6): open, play, shuffled, queue, send, stats, pin. */
 @Composable
 private fun GroupMenu(
     group: GroupItem,
@@ -2071,7 +2071,7 @@ internal fun trackSortLabelRes(sort: TrackSort): Int = when (sort) {
 }
 
 /**
- * AIMP bottom sheets (overflow menu): sort by, my-music statistics,
+ * Reference-player bottom sheets (overflow menu): sort by, my-music statistics,
  * refresh content, view settings. Identity colours only: silver text,
  * spare red for the selected radio / switch track, sharp top corners.
  */
@@ -2234,7 +2234,7 @@ private data class SortSheetOption(
 )
 
 /**
- * AIMP "Sort by" rows mapped onto the existing TrackSort chains.
+ * Reference-player "Sort by" rows mapped onto the existing TrackSort chains.
  * "Last modified date" is real since Room v6 stored the file mtime.
  * Album vs
  * album/track (and the year/artist variants) share one chain each —
@@ -2301,7 +2301,7 @@ private val SORT_SHEET_OPTIONS = listOf(
 )
 
 /**
- * Dense AIMP-like sort sheet: compact highlighted rows grouped in
+ * Dense classic-style sort sheet: compact highlighted rows grouped in
  * sections, reverse toggle pinned above the scroll (always visible),
  * apply-on-tap — no sparse radio list, no confirm hunt. The sheet
  * stays open so reverse can be flipped against the live order;
@@ -2389,7 +2389,7 @@ fun SortSheet(
     }
 }
 
-/** AIMP "My music" statistics sheet, wired to real track data. */
+/** Reference-player "My music" statistics sheet, wired to real track data. */
 @Composable
 private fun MyMusicStatsSheet(tracks: List<Track>, onDismiss: () -> Unit) {
     val stats = remember(tracks) { LibraryStatistics.of(tracks) }
@@ -2456,7 +2456,7 @@ internal fun formatDateTime(ms: Long): String =
         .format(Date(ms))
 
 /**
- * AIMP "Refresh content": the rescan is one full MediaStore scan with a
+ * Reference-player "Refresh content": the rescan is one full MediaStore scan with a
  * diff upsert, so finding new files and reloading tags are the same real
  * operation; reloading artwork additionally clears the Coil cache first.
  */
@@ -2524,7 +2524,7 @@ private fun RefreshToggleRow(
 }
 
 /**
- * AIMP "View settings", dense and apply-on-tap: rows / card view /
+ * Reference-player "View settings", dense and apply-on-tap: rows / card view /
  * thumbnails for the CURRENT tab, grouping checkbox, grid columns
  * stepper when a grid is active. Every tap applies and persists
  * immediately (per tab), so the sheet never hides a confirm step.
