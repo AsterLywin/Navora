@@ -108,3 +108,41 @@ object WaveformZoom {
         )
     }
 }
+
+/**
+ * Player speed ruler math: 0.5x..2.0x with preset detents. Pure and
+ * unit-tested; the ruler composable only draws and forwards touches.
+ */
+object SpeedRuler {
+    const val MIN_SPEED = 0.5f
+    const val MAX_SPEED = 2.0f
+    val PRESETS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+    /** Within this distance of a preset, the ruler snaps onto it. */
+    const val SNAP_WINDOW = 0.035f
+
+    fun sanitize(speed: Float): Float =
+        if (speed.isFinite()) speed.coerceIn(MIN_SPEED, MAX_SPEED) else 1f
+
+    /** Ruler fraction 0..1 for [speed] (1.00x sits at 1/3, not centre:
+     *  the scale is linear in speed, presets land on true positions). */
+    fun fraction(speed: Float): Float =
+        (sanitize(speed) - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
+
+    /**
+     * Speed for a ruler touch: snap to a preset detent when close,
+     * otherwise free-drag in 0.05 steps (the old slider's resolution).
+     */
+    fun speedAt(fraction: Float): Float {
+        val raw = MIN_SPEED +
+            fraction.coerceIn(0f, 1f) * (MAX_SPEED - MIN_SPEED)
+        val preset = PRESETS.minByOrNull { kotlin.math.abs(it - raw) }
+        if (preset != null && kotlin.math.abs(preset - raw) <= SNAP_WINDOW) {
+            return preset
+        }
+        return sanitize((raw * 20).toInt() / 20f)
+    }
+
+    fun isPreset(speed: Float): Boolean =
+        PRESETS.any { kotlin.math.abs(it - speed) < 0.001f }
+}

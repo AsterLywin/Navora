@@ -53,6 +53,10 @@ data class AudioTags(
     val trackNumber: Int = 0,
     val discNumber: Int = 0,
     val lyrics: String = "",
+    /** Comment/description tag (COMM / ©cmt / COMMENT). YouTube rips
+     *  carry the watch URL here — the cover editor's thumbnail fetch
+     *  reads it. Read-only: edits never rewrite it. */
+    val comment: String = "",
     val artwork: ByteArray? = null,
     val artworkMimeType: String? = null,
     val format: AudioTagFormat = AudioTagFormat.UNKNOWN,
@@ -72,7 +76,7 @@ data class AudioTags(
             composer == other.composer && lyricist == other.lyricist &&
             year == other.year &&
             trackNumber == other.trackNumber && discNumber == other.discNumber &&
-            lyrics == other.lyrics &&
+            lyrics == other.lyrics && comment == other.comment &&
             (artwork?.contentEquals(other.artwork) ?: (other.artwork == null)) &&
             artworkMimeType == other.artworkMimeType && format == other.format &&
             editable == other.editable && durationMs == other.durationMs &&
@@ -93,6 +97,7 @@ data class AudioTags(
         result = 31 * result + trackNumber
         result = 31 * result + discNumber
         result = 31 * result + lyrics.hashCode()
+        result = 31 * result + comment.hashCode()
         result = 31 * result + (artwork?.contentHashCode() ?: 0)
         result = 31 * result + (artworkMimeType?.hashCode() ?: 0)
         result = 31 * result + format.hashCode()
@@ -522,6 +527,7 @@ object AudioTagCodec {
         var trackNumber: Int = 0
         var discNumber: Int = 0
         var lyrics: String = ""
+        var comment: String = ""
         var artwork: ByteArray? = null
         var artworkMimeType: String? = null
         var durationMs: Long = 0
@@ -534,7 +540,8 @@ object AudioTagCodec {
             title = title, artist = artist, album = album, albumArtist = albumArtist,
             genre = genre, composer = composer, lyricist = lyricist,
             year = year, trackNumber = trackNumber,
-            discNumber = discNumber, lyrics = lyrics, artwork = artwork,
+            discNumber = discNumber, lyrics = lyrics, comment = comment,
+            artwork = artwork,
             artworkMimeType = artworkMimeType, format = format, editable = editable,
             // Hostile TLEN/mvhd/granule values overflowed into negative or
             // absurd durations; 30 days bounds every downstream computation.
@@ -558,6 +565,7 @@ object AudioTagCodec {
             if (trackNumber == 0) trackNumber = other.trackNumber
             if (discNumber == 0) discNumber = other.discNumber
             if (lyrics.isEmpty()) lyrics = other.lyrics
+            if (comment.isEmpty()) comment = other.comment
             if (artwork == null) {
                 artwork = other.artwork
                 artworkMimeType = other.artworkMimeType
@@ -897,6 +905,10 @@ object AudioTagCodec {
                 }
                 "USLT" -> if (fields.lyrics.isEmpty()) {
                     fields.lyrics = parseUslt(frame.payload)
+                }
+                // COMM shares USLT's encoding+language+descriptor shape.
+                "COMM" -> if (fields.comment.isEmpty()) {
+                    fields.comment = parseUslt(frame.payload)
                 }
                 "SYLT" -> if (syncedLyrics.isEmpty()) {
                     syncedLyrics = parseSylt(frame.payload)
@@ -1476,6 +1488,9 @@ object AudioTagCodec {
         }
         if (fields.lyrics.isEmpty()) {
             fields.lyrics = first("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
+        }
+        if (fields.comment.isEmpty()) {
+            fields.comment = first("COMMENT", "DESCRIPTION")
         }
         // Embedded cover in Ogg comments (FLAC picture block, base64).
         // Several pictures: front cover (type 3) wins, like APIC/PICTURE.
@@ -2237,6 +2252,8 @@ object AudioTagCodec {
                 // composer (audit 11); composer rides a freeform atom.
                 "\u00A9wrt" -> if (fields.lyricist.isEmpty()) fields.lyricist = text()
                 "\u00A9lyr" -> if (fields.lyrics.isEmpty()) fields.lyrics = text()
+                "\u00A9cmt", "desc", "ldes" ->
+                    if (fields.comment.isEmpty()) fields.comment = text()
                 "trkn" -> if (fields.trackNumber == 0 && value.size >= 4) {
                     fields.trackNumber = value.be16(2)
                 }

@@ -1136,4 +1136,42 @@ class AudioTagsTest {
         val tags = AudioTagCodec.read(id3Tag(frames) + fakeMp3Audio)
         assertEquals("plain line", tags.lyrics)
     }
+
+    @Test
+    fun `misnamed containers sniff by magic not extension`() {
+        // M4A bytes named .mp3 (Telegram-bot rips): covr must surface.
+        val m4aAsMp3 = AudioTagCodec.read(
+            sampleMp4(), fileName = "song.mp3", mimeType = "audio/mpeg",
+        )
+        assertEquals(AudioTagFormat.MP4, m4aAsMp3.format)
+        assertTrue(m4aAsMp3.artwork.contentEquals(fakeJpeg))
+        // MP3 bytes named .m4a: APIC must surface.
+        val mp3AsM4a = AudioTagCodec.read(
+            sampleMp3(), fileName = "song.m4a", mimeType = "audio/mp4",
+        )
+        assertEquals(AudioTagFormat.MP3_ID3, mp3AsM4a.format)
+        assertTrue(mp3AsM4a.artwork != null)
+    }
+
+    @Test
+    fun `comment tag is read from mp4 cmt and id3 comm`() {
+        val url = "https://www.youtube.com/watch?v=s2OQJy531Aw"
+        val ilst = mp4Box(
+            "ilst",
+            mp4TextItem(
+                byteArrayOf(0xA9.toByte()) + "cmt".toByteArray(Charsets.US_ASCII),
+                url,
+            ),
+        )
+        val mp4 = mp4Box("ftyp", "M4A ".toByteArray(Charsets.US_ASCII) + ByteArray(8)) +
+            mp4Box("moov", mp4Box("udta", mp4Box("meta", ByteArray(4) + ilst)))
+        assertEquals(url, AudioTagCodec.read(mp4, fileName = "song.mp3").comment)
+        val comm = id3Frame(
+            "COMM",
+            byteArrayOf(3) + "eng".toByteArray(Charsets.US_ASCII) +
+                byteArrayOf(0) + url.toByteArray(Charsets.UTF_8),
+        )
+        val mp3 = id3Tag(comm) + fakeMp3Audio
+        assertEquals(url, AudioTagCodec.read(mp3).comment)
+    }
 }

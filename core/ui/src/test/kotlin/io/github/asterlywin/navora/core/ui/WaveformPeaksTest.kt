@@ -17,19 +17,19 @@ class WaveformPeaksTest {
         val samples = FloatArray(800) { if (it < 400) 0.1f else -0.8f }
         val peaks = WaveformPeaks.peaksFromPcm(samples, channels = 1, bucketCount = 8)
         assertEquals(8, peaks.size)
-        // Normalized: loudest bucket is 1, quiet half is 0.1/0.8.
-        assertEquals(0.125f, peaks[0], 0.001f)
-        assertEquals(0.125f, peaks[3], 0.001f)
-        assertEquals(1f, peaks[4], 0.001f)
-        assertEquals(1f, peaks[7], 0.001f)
+        // Absolute peaks (fixed scale): no normalize-to-max rescale.
+        assertEquals(0.1f, peaks[0], 0.001f)
+        assertEquals(0.1f, peaks[3], 0.001f)
+        assertEquals(0.8f, peaks[4], 0.001f)
+        assertEquals(0.8f, peaks[7], 0.001f)
     }
 
     @Test
     fun `stereo peak is the louder channel and silence stays zero`() {
         val stereo = floatArrayOf(0.2f, -0.6f, 0.1f, 0.1f)
         val peaks = WaveformPeaks.peaksFromPcm(stereo, channels = 2, bucketCount = 2)
-        assertEquals(1f, peaks[0], 0.001f)
-        assertEquals(0.1f / 0.6f, peaks[1], 0.001f)
+        assertEquals(0.6f, peaks[0], 0.001f)
+        assertEquals(0.1f, peaks[1], 0.001f)
 
         val silence = WaveformPeaks.peaksFromPcm(FloatArray(100), 1, bucketCount = 4)
         assertTrue(silence.all { it == 0f })
@@ -43,7 +43,7 @@ class WaveformPeaksTest {
         acc.add(0.9f, 0.26)
         acc.add(2f, 1.5) // clamped into the last bucket at 1.0
         acc.add(Float.NaN, 0.5) // ignored
-        val peaks = acc.normalized()
+        val peaks = acc.snapshot()
         assertEquals(0.5f, peaks[0], 0.001f)
         assertEquals(0.9f, peaks[1], 0.001f)
         assertEquals(0f, peaks[2], 0.001f)
@@ -176,6 +176,42 @@ class WaveformPeaksTest {
         // Finite HTTP (podcast) is decodable: flat while loading.
         val podcast = track("https://example.com/ep.mp3", TrackSource.NETWORK)
         assertEquals(WaveformPeaksState.Loading, WaveformPeaks.initialState(podcast))
+    }
+
+    @Test
+    fun `partial peaks show decoded buckets final and rest flat`() {
+        val peaks = FloatArray(WaveformPeaks.BUCKET_COUNT) { 0.64f }
+        val amps = WaveformPeaks.barAmps(
+            WaveformPeaksState.Partial(peaks, filledBuckets = 80),
+            7L, 160, 0f, 1f,
+        )
+        // Decoded half at fixed-scale height, rest flat.
+        assertEquals(WaveformPeaks.displayAmp(0.64f), amps[0], 0.001f)
+        assertEquals(WaveformPeaks.displayAmp(0.64f), amps[79], 0.001f)
+        assertTrue(amps.drop(81).all { it == WaveformPeaks.FLAT_AMP })
+        // More buckets landing never changes already-shown bars.
+        val later = WaveformPeaks.barAmps(
+            WaveformPeaksState.Partial(peaks, filledBuckets = 160),
+            7L, 160, 0f, 1f,
+        )
+        assertArrayEquals(amps.copyOf(80), later.copyOf(80), 0f)
+        // A louder later bucket does not rescale earlier bars either:
+        // fixed scale, no normalize-to-max.
+        val louder = peaks.copyOf().also { it[120] = 1f }
+        val rescaled = WaveformPeaks.barAmps(
+            WaveformPeaksState.Ready(louder), 7L, 160, 0f, 1f,
+        )
+        assertEquals(amps[0], rescaled[0], 0f)
+        assertEquals(1f, rescaled[120], 0.001f)
+    }
+
+    @Test
+    fun `window sampling budget is a small slice of any track`() {
+        // 160 buckets x 180 ms = 28.8 s decoded, whatever the length.
+        val totalWindowMs = WaveformPeaks.BUCKET_COUNT *
+            WaveformPeaks.WINDOW_US / 1_000L
+        assertEquals(28_800L, totalWindowMs)
+        assertTrue(totalWindowMs < 180_000L / 6)
     }
 
     @Test

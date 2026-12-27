@@ -93,3 +93,20 @@ class WaveformZoomTest {
         )
     }
 }
+
+class SpeedRulerTest {
+
+    @Test
+    fun `presets snap and free drag steps by 0_05`() {
+        // Touching near 1.00 lands exactly on the detent.
+        assertEquals(1.0f, SpeedRuler.speedAt(SpeedRuler.fraction(1.02f)), 0.001f)
+        assertEquals(0.5f, SpeedRuler.speedAt(0f), 0.001f)
+        assertEquals(2.0f, SpeedRuler.speedAt(1f), 0.001f)
+        assertEquals(1.5f, SpeedRuler.speedAt(SpeedRuler.fraction(1.49f)), 0.001f)
+        // Between detents: 0.05 steps, no snap.
+        assertEquals(1.1f, SpeedRuler.speedAt(SpeedRuler.fraction(1.12f)), 0.001f)
+        assertTrue(SpeedRuler.isPreset(1.25f))
+        assertFalse(SpeedRuler.isPreset(1.1f))
+        assertEquals(1f, SpeedRuler.sanitize(Float.NaN), 0.001f)
+    }
+}

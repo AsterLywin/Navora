@@ -24,6 +24,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -49,23 +50,34 @@ import kotlinx.coroutines.withContext
  * resolved byte source.
  *
  * The shape on screen must never deform (Aster phone report, twice):
- * while real peaks decode, the bar is a neutral FLAT line — progress
- * and seeking still work, but no fake shape is shown that would have
- * to morph into the real one. Real peaks replace the flat line exactly
- * once, with no interpolation. A decode failure stays flat. Only
- * sources known up front to have no decodable shape (live radio,
- * navora-net) show the seeded shape, and it never swaps.
+ * real peaks are window-sampled bucket by bucket and published
+ * progressively left-to-right — buckets not decoded yet stay a neutral
+ * FLAT line, decoded buckets show their final height immediately and
+ * never rescale (fixed perceptual scale, no normalize-to-max). No fake
+ * shape is ever shown. A decode failure stays flat. Only sources known
+ * up front to have no decodable shape (live radio, navora-net) show
+ * the seeded shape, and it never swaps.
  *
- * Work is capped three ways: tracks longer than [FULL_DECODE_MAX_MS] are
- * sampled in short windows at each bucket instead of decoded whole, the
- * processed-frame budget strides over samples on long tracks, and a
- * wall-clock budget aborts a pathological decode. Cancellation (track
- * change) is checked between codec buffers.
+ * Work is small by construction: [BUCKET_COUNT] windows of
+ * [WINDOW_US] each is ~29 s of decoded audio for ANY track length
+ * (vs the whole 3-4 min file before, which took >16 s of wall time
+ * on a Redmi 9 while competing with playback). A wall-clock budget
+ * aborts a pathological decode; cancellation (track change) is
+ * checked between buckets and codec buffers.
  */
 /** What the seek bar may draw; see the file doc for the no-deform rule. */
 sealed interface WaveformPeaksState {
     /** Real peaks are decoding: draw the neutral flat bar. */
     data object Loading : WaveformPeaksState
+
+    /**
+     * Progressive decode: the first [filledBuckets] buckets are final
+     * (fixed scale, never rescaled); the rest still draw flat.
+     */
+    data class Partial(
+        val peaks: FloatArray,
+        val filledBuckets: Int,
+    ) : WaveformPeaksState
 
     /** Real decoded peaks; drawn as-is, never interpolated into. */
     data class Ready(val peaks: FloatArray) : WaveformPeaksState
@@ -120,11 +132,13 @@ object WaveformPeaks {
         if (barCount <= 0) return FloatArray(0)
         return when (state) {
             WaveformPeaksState.Loading -> FloatArray(barCount) { FLAT_AMP }
+            is WaveformPeaksState.Partial -> partialBarAmps(
+                state.peaks, state.filledBuckets, barCount, windowStart, windowEnd,
+            )
             is WaveformPeaksState.Ready -> {
                 val real = state.peaks.takeIf { it.isNotEmpty() }
                     ?: return FloatArray(barCount) { FLAT_AMP }
-                val down = WaveformZoom.windowPeaks(real, windowStart, windowEnd, barCount)
-                FloatArray(down.size) { (0.08f + 0.92f * down[it]).coerceIn(0.08f, 1f) }
+                partialBarAmps(real, real.size, barCount, windowStart, windowEnd)
             }
             is WaveformPeaksState.Unavailable -> if (state.stableSeeded) {
                 val full = seededPeaks(seed, BUCKET_COUNT)
@@ -135,14 +149,55 @@ object WaveformPeaks {
         }
     }
 
-    /** Above this, decode one short window per bucket, not the whole file. */
-    const val FULL_DECODE_MAX_MS = 15 * 60_000L
+    /**
+     * Fixed perceptual scale: absolute peak -> bar height. A bucket's
+     * height depends only on its own peak, so progressive publishing
+     * never rescales bars already on screen (normalize-to-max did).
+     * sqrt lifts quiet passages the way AIMP's waveform reads.
+     */
+    fun displayAmp(peak: Float): Float =
+        (0.08f + 0.92f * sqrt(peak.coerceIn(0f, 1f))).coerceIn(0.08f, 1f)
 
-    /** Frames actually inspected; longer tracks stride over the rest. */
-    const val MAX_PROCESSED_FRAMES = 12_000_000L
+    /**
+     * Bars for the first [filledBuckets] decoded buckets; bars whose
+     * bucket range is not decoded yet stay [FLAT_AMP]. A bar straddling
+     * the decode frontier shows its decoded part at final height.
+     */
+    fun partialBarAmps(
+        peaks: FloatArray,
+        filledBuckets: Int,
+        barCount: Int,
+        windowStart: Float,
+        windowEnd: Float,
+    ): FloatArray {
+        if (barCount <= 0 || peaks.isEmpty()) return FloatArray(barCount.coerceAtLeast(0)) { FLAT_AMP }
+        val filled = filledBuckets.coerceIn(0, peaks.size)
+        val span = (windowEnd - windowStart).coerceAtLeast(0f)
+        return FloatArray(barCount) { bar ->
+            val from = windowStart + span * bar / barCount
+            val to = windowStart + span * (bar + 1) / barCount
+            val firstBucket = (from * peaks.size).toInt().coerceIn(0, peaks.size - 1)
+            val lastBucket = ((to * peaks.size).toInt()).coerceIn(firstBucket, peaks.size - 1)
+            if (firstBucket >= filled) {
+                FLAT_AMP
+            } else {
+                var peak = 0f
+                for (bucket in firstBucket..minOf(lastBucket, filled - 1)) {
+                    if (peaks[bucket] > peak) peak = peaks[bucket]
+                }
+                displayAmp(peak)
+            }
+        }
+    }
+
+    /** Decoded window per bucket: 160 x 180 ms = 28.8 s of audio total. */
+    const val WINDOW_US = 180_000L
+
+    /** Publish progressive peaks every this many buckets. */
+    const val PROGRESS_EVERY_BUCKETS = 8
 
     /** Hard wall-clock cap for one decode attempt. */
-    const val DECODE_BUDGET_MS = 30_000L
+    const val DECODE_BUDGET_MS = 15_000L
 
     const val MEMORY_CACHE_MAX = 24
     const val DISK_CACHE_MAX_FILES = 96
@@ -160,7 +215,7 @@ object WaveformPeaks {
         return lower.startsWith("http://") || lower.startsWith("https://")
     }
 
-    private const val CACHE_VERSION: Byte = 1
+    private const val CACHE_VERSION: Byte = 2
 
     /**
      * Stable cache key for one file version: same uri with a different
@@ -185,9 +240,8 @@ object WaveformPeaks {
 
     /**
      * Peak per bucket from interleaved float PCM in -1..1. Buckets split
-     * the frame range evenly; a bucket with no frames stays 0. Result is
-     * normalized so the loudest bucket is 1 (a quiet master still shows
-     * its shape); silence returns all zeros.
+     * the frame range evenly; a bucket with no frames stays 0. Peaks are
+     * ABSOLUTE (fixed scale at draw time), never normalized.
      */
     fun peaksFromPcm(
         samples: FloatArray,
@@ -207,7 +261,7 @@ object WaveformPeaks {
             }
             acc.add(peak, frame.toDouble() / frames)
         }
-        return acc.normalized()
+        return acc.snapshot()
     }
 
     /** Max-pool [peaks] down (or repeat up) to exactly [count] bars. */
@@ -261,12 +315,8 @@ class PeakAccumulator(private val bucketCount: Int = WaveformPeaks.BUCKET_COUNT)
         framesSeen++
     }
 
-    /** Buckets scaled so the loudest is 1; all-zero stays all-zero. */
-    fun normalized(): FloatArray {
-        val max = buckets.maxOrNull() ?: 0f
-        if (max <= 0f) return buckets.copyOf()
-        return FloatArray(buckets.size) { buckets[it] / max }
-    }
+    /** Absolute bucket peaks so far (copy; safe to publish). */
+    fun snapshot(): FloatArray = buckets.copyOf()
 
     val hasSignal: Boolean get() = buckets.any { it > 0f }
 }
@@ -329,7 +379,10 @@ fun rememberWaveformPeaks(track: Track): WaveformPeaksState {
     }
     LaunchedEffect(track.id, track.uri, track.cueStartMs, track.cueEndMs) {
         if (state !is WaveformPeaksState.Loading) return@LaunchedEffect
-        val peaks = loadWaveformPeaks(context.applicationContext, track)
+        val peaks = loadWaveformPeaks(context.applicationContext, track) { partial, filled ->
+            // Progressive: decoded buckets are final, rest stays flat.
+            state = WaveformPeaksState.Partial(partial, filled)
+        }
         state = peaks?.let { WaveformPeaksState.Ready(it) }
             ?: WaveformPeaksState.Unavailable(stableSeeded = false)
     }
@@ -348,8 +401,15 @@ suspend fun prefetchWaveformPeaks(context: Context, track: Track) {
     loadWaveformPeaks(context.applicationContext, track)
 }
 
-/** Loads (cache-first) or decodes peaks; null = unavailable/failed. */
-suspend fun loadWaveformPeaks(context: Context, track: Track): FloatArray? {
+/**
+ * Loads (cache-first) or decodes peaks; null = unavailable/failed.
+ * [onProgress] receives (peaks, filledBuckets) as buckets land.
+ */
+suspend fun loadWaveformPeaks(
+    context: Context,
+    track: Track,
+    onProgress: (FloatArray, Int) -> Unit = { _, _ -> },
+): FloatArray? {
     val uri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return null
     val remote = WaveformPeaks.isRemoteDecodable(track.uri, track.source, track.durationMs)
     if (!remote && uri.scheme != "content" && uri.scheme != "file") return null
@@ -372,11 +432,13 @@ suspend fun loadWaveformPeaks(context: Context, track: Track): FloatArray? {
                 rememberPeaks(track, key, cached)
                 return@withContext cached
             }
-            val decoded = decodePeaks(context, uri, track, remote)
+            val decoded = decodePeaks(context, uri, track, remote, onProgress)
                 ?: return@withContext null
-            rememberPeaks(track, key, decoded)
-            writeDiskCache(cacheFile, decoded)
-            decoded
+            if (decoded.complete) {
+                rememberPeaks(track, key, decoded.peaks)
+                writeDiskCache(cacheFile, decoded.peaks)
+            }
+            decoded.peaks
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -440,12 +502,26 @@ private fun writeDiskCache(file: File, peaks: FloatArray) {
     }
 }
 
+/** Decoded peaks; [complete] false = budget cut it short, do not cache. */
+private class DecodedPeaks(val peaks: FloatArray, val complete: Boolean)
+
+/**
+ * Window-sampled decode for every decodable source: one short window
+ * centred in each bucket, published progressively left-to-right.
+ * Total decoded audio is BUCKET_COUNT x WINDOW_US (~29 s) regardless
+ * of track length — a 3-4 min song no longer decodes whole while
+ * competing with playback. The honest accuracy trade: a bucket's peak
+ * is the peak of its centre window, so a transient at a bucket edge
+ * can read lower than a full decode (AIMP) would show; the shape,
+ * dynamics and quiet/loud structure match.
+ */
 private suspend fun decodePeaks(
     context: Context,
     uri: Uri,
     track: Track,
     remote: Boolean = false,
-): FloatArray? {
+    onProgress: (FloatArray, Int) -> Unit = { _, _ -> },
+): DecodedPeaks? {
     val extractor = MediaExtractor()
     var codec: MediaCodec? = null
     try {
@@ -482,16 +558,6 @@ private suspend fun decodePeaks(
             else -> return null
         }
         if (segmentEndUs <= segmentStartUs) return null
-        val sampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-            audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        } else {
-            44_100
-        }.coerceAtLeast(1)
-        val totalFrames = (segmentEndUs - segmentStartUs) / 1_000_000.0 * sampleRate
-        val stride = maxOf(
-            1L,
-            (totalFrames / WaveformPeaks.MAX_PROCESSED_FRAMES).toLong(),
-        )
 
         codec = MediaCodec.createDecoderByType(mime)
         codec.configure(audioFormat, null, null, 0)
@@ -503,42 +569,48 @@ private suspend fun decodePeaks(
         } else {
             WaveformPeaks.DECODE_BUDGET_MS
         }
-        val segmentMs = (segmentEndUs - segmentStartUs) / 1_000L
-        // Remote files are always window-sampled past a few minutes: a
-        // full progressive decode would download the whole episode just
-        // to draw bars. Windows use range seeks where the server allows.
-        val fullDecodeMaxMs = if (remote) {
-            REMOTE_FULL_DECODE_MAX_MS
-        } else {
-            WaveformPeaks.FULL_DECODE_MAX_MS
-        }
-        if (segmentMs <= fullDecodeMaxMs) {
-            if (segmentStartUs > 0) {
-                extractor.seekTo(segmentStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        val bucketUs = (segmentEndUs - segmentStartUs) / WaveformPeaks.BUCKET_COUNT
+        // Short tracks: the window covers the whole bucket (full decode
+        // by tiling). Long tracks: a centred WINDOW_US slice per bucket.
+        val windowUs = minOf(bucketUs, WaveformPeaks.WINDOW_US)
+        var filled = 0
+        for (bucket in 0 until WaveformPeaks.BUCKET_COUNT) {
+            currentCoroutineContext().ensureActive()
+            if (System.currentTimeMillis() > deadlineMs) {
+                // Budget cut: keep what is on screen (never un-draw a
+                // shape), but do not cache an incomplete shape.
+                return if (accumulator.hasSignal) {
+                    DecodedPeaks(accumulator.snapshot(), complete = false)
+                } else {
+                    null
+                }
             }
+            val bucketStartUs = segmentStartUs + bucket * bucketUs
+            val windowStartUs = bucketStartUs + (bucketUs - windowUs) / 2
+            val windowEndUs = windowStartUs + windowUs
+            extractor.seekTo(windowStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            codec.flush()
             decodeRange(
                 extractor, codec, accumulator,
-                segmentStartUs, segmentEndUs, stride, deadlineMs,
-            ) ?: return null
-        } else {
-            // Long file (audiobook/DJ set): one short window per bucket.
-            val bucketUs = (segmentEndUs - segmentStartUs) / WaveformPeaks.BUCKET_COUNT
-            val windowUs = minOf(bucketUs, WINDOW_MAX_US)
-            for (bucket in 0 until WaveformPeaks.BUCKET_COUNT) {
-                currentCoroutineContext().ensureActive()
-                if (System.currentTimeMillis() > deadlineMs) return null
-                val startUs = segmentStartUs + bucket * bucketUs
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                codec.flush()
-                decodeRange(
-                    extractor, codec, accumulator,
-                    segmentStartUs, segmentEndUs, stride = 1L, deadlineMs,
-                    stopAfterUs = startUs + windowUs,
-                ) ?: return null
+                segmentStartUs, segmentEndUs, deadlineMs,
+                fromUs = windowStartUs, stopAfterUs = windowEndUs,
+            ) ?: return if (accumulator.hasSignal) {
+                DecodedPeaks(accumulator.snapshot(), complete = false)
+            } else {
+                null
+            }
+            filled = bucket + 1
+            if (filled % WaveformPeaks.PROGRESS_EVERY_BUCKETS == 0 ||
+                filled == WaveformPeaks.BUCKET_COUNT
+            ) {
+                onProgress(accumulator.snapshot(), filled)
+                // Yield the IO thread regularly so playback I/O and
+                // the next-track prefetch are never starved by us.
+                kotlinx.coroutines.yield()
             }
         }
         if (!accumulator.hasSignal) return null
-        return accumulator.normalized()
+        return DecodedPeaks(accumulator.snapshot(), complete = true)
     } finally {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
@@ -547,9 +619,10 @@ private suspend fun decodePeaks(
 }
 
 /**
- * Feeds the extractor into the codec until EOS, [segmentEndUs], or
- * [stopAfterUs] (window mode). Returns Unit on a completed range, null
- * when the wall-clock budget ran out. Cancellation propagates.
+ * Feeds the extractor into the codec for one window [fromUs]..[stopAfterUs].
+ * Samples before the window (sync-frame seek lands early) are decoded
+ * but not accumulated, so a published bucket can never change later.
+ * Returns Unit on a completed window, null when the budget ran out.
  */
 private suspend fun decodeRange(
     extractor: MediaExtractor,
@@ -557,9 +630,9 @@ private suspend fun decodeRange(
     accumulator: PeakAccumulator,
     segmentStartUs: Long,
     segmentEndUs: Long,
-    stride: Long,
     deadlineMs: Long,
-    stopAfterUs: Long = Long.MAX_VALUE,
+    fromUs: Long,
+    stopAfterUs: Long,
 ): Unit? {
     val info = MediaCodec.BufferInfo()
     var inputDone = false
@@ -578,7 +651,7 @@ private suspend fun decodeRange(
                 val input = codec.getInputBuffer(inputIndex)
                 val sampleTimeUs = extractor.sampleTime
                 val size = if (input == null || sampleTimeUs < 0 ||
-                    sampleTimeUs > minOf(segmentEndUs, stopAfterUs)
+                    sampleTimeUs > stopAfterUs
                 ) {
                     -1
                 } else {
@@ -611,10 +684,11 @@ private suspend fun decodeRange(
             else -> if (outputIndex >= 0) {
                 val output = codec.getOutputBuffer(outputIndex)
                 if (output != null && info.size > 0 &&
+                    info.presentationTimeUs in fromUs..stopAfterUs &&
                     info.presentationTimeUs in segmentStartUs..segmentEndUs
                 ) {
                     accumulateBuffer(
-                        output, info, channels, pcmEncoding, stride,
+                        output, info, channels, pcmEncoding,
                         segmentStartUs, segmentEndUs, accumulator,
                     )
                 }
@@ -633,7 +707,6 @@ private fun accumulateBuffer(
     info: MediaCodec.BufferInfo,
     channels: Int,
     pcmEncoding: Int,
-    stride: Long,
     segmentStartUs: Long,
     segmentEndUs: Long,
     accumulator: PeakAccumulator,
@@ -655,10 +728,11 @@ private fun accumulateBuffer(
     // is far shorter than a bucket, so this never shifts a peak across
     // a bucket boundary in practice.
     val fraction = (info.presentationTimeUs - segmentStartUs) / spanUs
-    var frame = 0L
+    // One add per buffer: every frame shares the buffer's bucket.
+    var peak = 0f
+    var frame = 0
     while (frame < frames) {
-        val base = info.offset + (frame * frameBytes).toInt()
-        var peak = 0f
+        val base = info.offset + frame * frameBytes
         for (ch in 0 until channels) {
             val offset = base + ch * bytesPerSample
             val value = when (pcmEncoding) {
@@ -670,12 +744,10 @@ private fun accumulateBuffer(
             }
             if (value.isFinite() && value > peak) peak = value
         }
-        accumulator.add(peak, fraction)
-        frame += stride
+        frame++
     }
+    accumulator.add(peak, fraction)
 }
 
-private const val TIMEOUT_US = 10_000L
-private const val REMOTE_FULL_DECODE_MAX_MS = 3 * 60_000L
-private const val WINDOW_MAX_US = 250_000L
+private const val TIMEOUT_US = 2_000L
 private const val TAG = "WaveformPeaks"
