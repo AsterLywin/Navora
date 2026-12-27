@@ -54,36 +54,75 @@ class MainActivity : ComponentActivity() {
     private var pendingVoiceQuery by mutableStateOf<String?>(null)
 
     override fun attachBaseContext(newBase: Context) {
-        val language = runCatching {
+        var language = runCatching {
             newBase.getSharedPreferences(SettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(SettingsStore.KEY_LANGUAGE, AppLanguage.SYSTEM.name)
         }.getOrNull()
         // Downloaded language pack: "pack:<code>" in the bootstrap
-        // mirror. A missing/corrupt pack falls through to the
-        // built-in language — never a broken UI.
+        // mirror. A missing/corrupt/incompatible pack must never
+        // crash-loop: disable it in the bootstrap mirror, flag it
+        // for one user-visible recovery notice, and fall through
+        // to the built-in language.
         if (language?.startsWith("pack:") == true) {
             val code = language.removePrefix("pack:")
-            val pack = runCatching {
+            val applied = runCatching {
                 LanguagePackFiles.loadSelected(newBase, code)
+                    ?.let { newBase.withLanguagePack(it) }
             }.getOrNull()
-            if (pack != null) {
-                super.attachBaseContext(newBase.withLanguagePack(pack))
+            if (applied != null) {
+                super.attachBaseContext(applied)
                 return
             }
+            runCatching {
+                newBase.getSharedPreferences(
+                    SettingsStore.PREFS_NAME,
+                    Context.MODE_PRIVATE,
+                ).edit()
+                    .putString(
+                        SettingsStore.KEY_LANGUAGE,
+                        AppLanguage.SYSTEM.name,
+                    )
+                    .putString(SettingsStore.KEY_PACK_RECOVERY, code)
+                    .commit()
+            }
+            language = AppLanguage.SYSTEM.name
         }
         // Following the system language with a matching pack
         // already installed: apply it without asking. An explicit
-        // fa/en choice above always wins over the system.
+        // fa/en choice above always wins over the system. A
+        // corrupt system pack is flagged for recovery the same
+        // way; it is never applied half-broken.
         if (language == null || language == AppLanguage.SYSTEM.name) {
             val systemCode = newBase.resources.configuration
                 .locales[0]?.language.orEmpty()
-            if (systemCode != "fa" && systemCode != "en") {
-                val pack = runCatching {
-                    LanguagePackFiles.loadSelected(newBase, systemCode)
-                }.getOrNull()
-                if (pack != null) {
-                    super.attachBaseContext(newBase.withLanguagePack(pack))
-                    return
+            if (systemCode != "fa" && systemCode != "en" &&
+                systemCode.isNotBlank()
+            ) {
+                val installed = runCatching {
+                    LanguagePackFiles.store(newBase)
+                        .installedCodes()
+                        .contains(systemCode)
+                }.getOrDefault(false)
+                if (installed) {
+                    val applied = runCatching {
+                        LanguagePackFiles.loadSelected(newBase, systemCode)
+                            ?.let { newBase.withLanguagePack(it) }
+                    }.getOrNull()
+                    if (applied != null) {
+                        super.attachBaseContext(applied)
+                        return
+                    }
+                    runCatching {
+                        newBase.getSharedPreferences(
+                            SettingsStore.PREFS_NAME,
+                            Context.MODE_PRIVATE,
+                        ).edit()
+                            .putString(
+                                SettingsStore.KEY_PACK_RECOVERY,
+                                systemCode,
+                            )
+                            .commit()
+                    }
                 }
             }
         }

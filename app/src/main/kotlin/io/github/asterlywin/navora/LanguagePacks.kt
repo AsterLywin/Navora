@@ -35,10 +35,31 @@ object LanguagePackFiles {
  * crashing (packs are placeholder-validated, this is belt+braces).
  */
 class LanguagePackResources(
-    base: Resources,
+    private val baseResources: Resources,
     private val pack: LanguagePack,
     private val locale: Locale,
-) : Resources(base.assets, base.displayMetrics, base.configuration) {
+) : Resources(
+    baseResources.assets,
+    baseResources.displayMetrics,
+    baseResources.configuration,
+) {
+    // Fallbacks delegate to the real base Resources object, never
+    // to super: Resources.getString(id) internally calls
+    // getText(id), so super.getString() + an overridden getText()
+    // recursed forever on the first key missing from the pack
+    // (StackOverflowError crash loop on every pack, since packs
+    // are partial by design). Delegating to baseResources keeps
+    // the whole lookup inside the real implementation.
+
+    @Deprecated("Deprecated in Java")
+    override fun updateConfiguration(
+        config: Configuration?,
+        metrics: android.util.DisplayMetrics?,
+    ) {
+        super.updateConfiguration(config, metrics)
+        @Suppress("DEPRECATION")
+        baseResources.updateConfiguration(config, metrics)
+    }
 
     private fun keyOf(id: Int): String? =
         runCatching { getResourceEntryName(id) }.getOrNull()
@@ -46,20 +67,25 @@ class LanguagePackResources(
     override fun getString(id: Int): String {
         val key = keyOf(id)
         val text = key?.let { pack.strings[it] }
-        return text?.takeIf { it.isNotBlank() } ?: super.getString(id)
+        return text?.takeIf { it.isNotBlank() } ?: baseResources.getString(id)
     }
 
     override fun getString(id: Int, vararg formatArgs: Any?): String {
         val key = keyOf(id)
         val text = key?.let { pack.strings[it] }
             ?.takeIf { it.isNotBlank() }
-            ?: return super.getString(id, *formatArgs)
+            ?: return baseResources.getString(id, *formatArgs)
         return runCatching {
             String.format(locale, text, *formatArgs)
-        }.getOrElse { super.getString(id, *formatArgs) }
+        }.getOrElse { baseResources.getString(id, *formatArgs) }
     }
 
-    override fun getText(id: Int): CharSequence = getString(id)
+    override fun getText(id: Int): CharSequence {
+        val key = keyOf(id)
+        val text = key?.let { pack.strings[it] }
+        return text?.takeIf { it.isNotBlank() }
+            ?: baseResources.getText(id)
+    }
 
     override fun getQuantityString(id: Int, quantity: Int): String =
         getQuantityString(id, quantity, quantity)
@@ -75,11 +101,11 @@ class LanguagePackResources(
         }.getOrDefault("other")
         val text = key?.let { pack.plural(it, category) }
             ?.takeIf { it.isNotBlank() }
-            ?: return super.getQuantityString(id, quantity, *formatArgs)
+            ?: return baseResources.getQuantityString(id, quantity, *formatArgs)
         return runCatching {
             String.format(locale, text, *formatArgs)
         }.getOrElse {
-            super.getQuantityString(id, quantity, *formatArgs)
+            baseResources.getQuantityString(id, quantity, *formatArgs)
         }
     }
 }

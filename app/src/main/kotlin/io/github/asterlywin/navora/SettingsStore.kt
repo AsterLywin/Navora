@@ -232,5 +232,12 @@ class SettingsStore(private val context: Context) {
         private const val TAG = "SettingsStore"
         const val PREFS_NAME = "navora_bootstrap"
         const val KEY_LANGUAGE = "language"
+
+        /**
+         * Set by attachBaseContext when the selected pack was
+         * corrupt/incompatible and had to be disabled; NavoraApp
+         * surfaces it once, removes the pack and clears this.
+         */
+        const val KEY_PACK_RECOVERY = "language_pack_recovery"
     }
 }

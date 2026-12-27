@@ -987,6 +987,43 @@ internal fun NavoraApp(
         scope.launch { snackbar.showSnackbar(message) }
     }
 
+    // Language-pack safe recovery: attachBaseContext flags a
+    // corrupt/incompatible selected pack instead of crash-looping
+    // on it. Surface it once, remove the damaged pack, and clear
+    // the selection so the built-in language stays. Also covers a
+    // pack that went bad while selected without a restart flag.
+    LaunchedEffect(Unit) {
+        container.settingsStore.loaded.first { it }
+        val prefs = context.getSharedPreferences(
+            SettingsStore.PREFS_NAME,
+            android.content.Context.MODE_PRIVATE,
+        )
+        val flagged = prefs.getString(
+            SettingsStore.KEY_PACK_RECOVERY,
+            null,
+        )
+        val selected = container.settingsStore.settings.value
+            .languagePackCode
+        val badCode = flagged ?: selected.takeIf { code ->
+            code.isNotBlank() && withContext(Dispatchers.IO) {
+                LanguagePackFiles.loadSelected(context, code) == null
+            }
+        }
+        if (badCode.isNullOrBlank()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            LanguagePackFiles.store(context).delete(badCode)
+        }
+        if (selected == badCode) {
+            container.settingsStore.update {
+                it.copy(languagePackCode = "")
+            }
+        }
+        prefs.edit().remove(SettingsStore.KEY_PACK_RECOVERY).apply()
+        showMessage(
+            resources.getString(R.string.language_pack_recovered),
+        )
+    }
+
     // W2: host track actions (share/copy/move/ringtone/delete/bookmark) for
     // the full the reference player track menu in every list.
     val trackActions = rememberTrackActions(
