@@ -230,10 +230,11 @@ internal fun NavoraApp(
                 sheetActive = true
                 sheetDragBasePx = playerSheet.offsetPx.value
             },
+            // Synchronous write in the pointer event — launching
+            // a coroutine per move sample made the sheet trail
+            // the finger (horizontal close lag on Redmi 9).
             onDrag = { dyPx ->
-                scope.launch {
-                    playerSheet.dragTo(sheetDragBasePx + dyPx)
-                }
+                playerSheet.dragTo(sheetDragBasePx + dyPx)
             },
             onRelease = { _, velocityY ->
                 scope.launch {
@@ -258,9 +259,7 @@ internal fun NavoraApp(
                 sheetDragBaseXPx = playerSheet.offsetXPx.value
             },
             onDrag = { dxPx ->
-                scope.launch {
-                    playerSheet.dragToX(sheetDragBaseXPx + dxPx)
-                }
+                playerSheet.dragToX(sheetDragBaseXPx + dxPx)
             },
             onRelease = { _, velocityX ->
                 scope.launch {
@@ -280,7 +279,7 @@ internal fun NavoraApp(
     DisposableEffect(nowPlayingOpen) {
         onDispose {
             if (!nowPlayingOpen) {
-                scope.launch { playerSheet.reset() }
+                playerSheet.reset()
             }
         }
     }
@@ -1640,10 +1639,13 @@ internal fun NavoraApp(
     CompositionLocalProvider(LocalLayoutDirection provides appLayoutDirection) {
     Box(Modifier.fillMaxSize()) {
     Scaffold(
-        modifier = if (nowPlayingOpen && !sheetActive) {
+        modifier = if (nowPlayingOpen) {
             // Library/mini stay composed behind the sheet for the
             // drag reveal, but must not be reachable by TalkBack
-            // while the player covers them at rest.
+            // while the player covers them. Keyed on open only:
+            // also keying on sheetActive flipped the semantics of
+            // the whole scaffold at drag start/end, recomposing
+            // the library tree mid-gesture (visible hitch).
             Modifier.clearAndSetSemantics {}
         } else {
             Modifier

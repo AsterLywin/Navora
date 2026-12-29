@@ -938,7 +938,7 @@ fun ProfessionalTrackList(
     }
     Box(modifier) {
         LazyColumn(state = listState, userScrollEnabled = mode != TrackListMode.SORTING, modifier = Modifier.fillMaxWidth()) {
-            itemsIndexed(shown, key = { index, _ -> shownKeys[index] }) { index, track ->
+            itemsIndexed(shown, key = { index, _ -> shownKeys[index] }, contentType = { _, _ -> "track-row" }) { index, track ->
                 val itemKey = shownKeys[index]
                 if (sectionLabel != null && mode != TrackListMode.SORTING) {
                     val label = sectionLabel(track)
@@ -1136,6 +1136,7 @@ private fun TrackCardGrid(
                 if (label.isNotBlank() && label != prev) {
                     item(
                         key = "header:$itemKey",
+                        contentType = "track-header",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
                         Row(
@@ -1158,7 +1159,7 @@ private fun TrackCardGrid(
                     }
                 }
             }
-            item(key = itemKey) {
+            item(key = itemKey, contentType = "track-card") {
                 val isCurrent = track.id == currentTrackId
                 val selected = if (mode == TrackListMode.SELECTION) {
                     selection.isSelected(index, track.id)

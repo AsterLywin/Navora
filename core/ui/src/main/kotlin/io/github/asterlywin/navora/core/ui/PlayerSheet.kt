@@ -1,11 +1,13 @@
 package io.github.asterlywin.navora.core.ui
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
@@ -19,7 +21,7 @@ import androidx.compose.ui.unit.dp
  * back; past it (or a downward fling) the sheet closes with the
  * release velocity feeding the spring — no fixed-duration tween.
  * Pure decision/transform math lives here, unit-tested; the state
- * holder only animates an [Animatable] read in graphicsLayer
+ * holder only writes float state read in graphicsLayer
  * lambdas, so dragging never recomposes the player.
  */
 object PlayerSheetMotion {
@@ -140,16 +142,26 @@ object PlayerSheetMotion {
 }
 
 /**
- * Sheet offset state. [offsetPx] is an [Animatable] read only from
+ * Sheet offset state. [offsetPx] is float state read only from
  * graphicsLayer lambdas (draw phase), never in composition, so a
  * drag/close animation recomposes nothing — the lag-scan rule.
  * [heightPx] is a plain measured value, not snapshot state.
  */
 class PlayerSheetState {
-    val offsetPx = Animatable(0f)
+    // Plain float state, written synchronously from the pointer
+    // event: the previous Animatable + scope.launch { snapTo() }
+    // per move queued a coroutine for every touch sample, so the
+    // sheet trailed the finger a frame or more behind on the
+    // Redmi 9 (horizontal close felt laggy). Reads stay in
+    // graphicsLayer lambdas only.
+    val offsetPx = mutableFloatStateOf(0f)
 
     /** Horizontal close-mode offset; same draw-phase-only rule. */
-    val offsetXPx = Animatable(0f)
+    val offsetXPx = mutableFloatStateOf(0f)
+
+    /** Bumped on every grab/reset so a running settle spring
+     *  stops writing the moment the finger takes over again. */
+    private var settleGeneration = 0
     var widthPx: Float = 0f
         private set
 
@@ -167,9 +179,10 @@ class PlayerSheetState {
     val progress: Float
         get() = PlayerSheetMotion.progress(offsetPx.value, heightPx)
 
-    /** Finger-follow: snap (cancels any running settle — grabbable). */
-    suspend fun dragTo(offsetPx: Float) {
-        this.offsetPx.snapTo(offsetPx.coerceAtLeast(0f))
+    /** Finger-follow, synchronous (cancels any running settle). */
+    fun dragTo(offsetPx: Float) {
+        settleGeneration++
+        this.offsetPx.floatValue = offsetPx.coerceAtLeast(0f)
     }
 
     /**
@@ -189,16 +202,22 @@ class PlayerSheetState {
         )
         val target = if (close) heightPx else 0f
         if (reducedMotion || heightPx <= 0f) {
-            offsetPx.snapTo(target)
+            offsetPx.floatValue = target
         } else {
-            offsetPx.animateTo(
+            val generation = ++settleGeneration
+            animate(
+                initialValue = offsetPx.floatValue,
                 targetValue = target,
+                initialVelocity = velocityYPxPerSec,
                 animationSpec = spring(
                     dampingRatio = TransportMotion.DAMPING_RATIO,
                     stiffness = PlayerSheetMotion.SPRING_STIFFNESS,
                 ),
-                initialVelocity = velocityYPxPerSec,
-            )
+            ) { value, _ ->
+                if (generation == settleGeneration) {
+                    offsetPx.floatValue = value
+                }
+            }
         }
         return close
     }
@@ -206,21 +225,28 @@ class PlayerSheetState {
     /** Programmatic close (back / gesture action) with the same spring. */
     suspend fun animateClose(reducedMotion: Boolean) {
         if (reducedMotion || heightPx <= 0f) {
-            offsetPx.snapTo(heightPx)
+            offsetPx.floatValue = heightPx
         } else {
-            offsetPx.animateTo(
+            val generation = ++settleGeneration
+            animate(
+                initialValue = offsetPx.floatValue,
                 targetValue = heightPx,
                 animationSpec = spring(
                     dampingRatio = TransportMotion.DAMPING_RATIO,
                     stiffness = PlayerSheetMotion.SPRING_STIFFNESS,
                 ),
-            )
+            ) { value, _ ->
+                if (generation == settleGeneration) {
+                    offsetPx.floatValue = value
+                }
+            }
         }
     }
 
-    /** Horizontal finger-follow (either direction). */
-    suspend fun dragToX(offsetXPx: Float) {
-        this.offsetXPx.snapTo(offsetXPx)
+    /** Horizontal finger-follow (either direction), synchronous. */
+    fun dragToX(offsetXPx: Float) {
+        settleGeneration++
+        this.offsetXPx.floatValue = offsetXPx
     }
 
     /** Horizontal settle: close slides out sideways, else springs
@@ -240,23 +266,30 @@ class PlayerSheetState {
             0f
         }
         if (reducedMotion) {
-            offsetXPx.snapTo(target)
+            offsetXPx.floatValue = target
         } else {
-            offsetXPx.animateTo(
+            val generation = ++settleGeneration
+            animate(
+                initialValue = offsetXPx.floatValue,
                 targetValue = target,
+                initialVelocity = velocityXPxPerSec,
                 animationSpec = spring(
                     dampingRatio = TransportMotion.DAMPING_RATIO,
                     stiffness = PlayerSheetMotion.SPRING_STIFFNESS,
                 ),
-                initialVelocity = velocityXPxPerSec,
-            )
+            ) { value, _ ->
+                if (generation == settleGeneration) {
+                    offsetXPx.floatValue = value
+                }
+            }
         }
         return close
     }
 
-    suspend fun reset() {
-        offsetPx.snapTo(0f)
-        offsetXPx.snapTo(0f)
+    fun reset() {
+        settleGeneration++
+        offsetPx.floatValue = 0f
+        offsetXPx.floatValue = 0f
     }
 }
 
@@ -293,10 +326,19 @@ fun Modifier.playerSheet(state: PlayerSheetState): Modifier = this
         rotationZ = PlayerSheetMotion.horizontalRotationDeg(
             state.offsetXPx.value, density,
         )
-        shape = RoundedCornerShape(
-            PlayerSheetMotion.sheetCornerDp(progress).dp,
-        )
-        clip = progress > 0f || hFrac > 0f
+        // Corners exist only in the vertical mode. Enabling clip
+        // for the horizontal drag too forced a full-screen clip
+        // path (with a 0dp shape) on every frame — pure GPU cost
+        // on the Redmi 9 for zero visual effect.
+        if (progress > 0f) {
+            shape = RoundedCornerShape(
+                PlayerSheetMotion.sheetCornerDp(progress).dp,
+            )
+            clip = true
+        } else {
+            shape = RectangleShape
+            clip = false
+        }
     }
 
 /** Cover depth scale, synced with the sheet progress. */

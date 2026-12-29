@@ -124,6 +124,22 @@ class PlayerSheetTest {
     }
 
     @Test
+    fun `drag writes offset synchronously without a coroutine`() {
+        // Regression: drag used Animatable.snapTo via a launched
+        // coroutine per move sample, trailing the finger.
+        val state = PlayerSheetState()
+        state.dragToX(123f)
+        assertEquals(123f, state.offsetXPx.value, 0.001f)
+        state.dragToX(-45f)
+        assertEquals(-45f, state.offsetXPx.value, 0.001f)
+        state.dragTo(80f)
+        assertEquals(80f, state.offsetPx.value, 0.001f)
+        state.reset()
+        assertEquals(0f, state.offsetXPx.value, 0.001f)
+        assertEquals(0f, state.offsetPx.value, 0.001f)
+    }
+
+    @Test
     fun `horizontal close threshold fling and transform`() {
         // density from fixture: threshold 110dp.
         val threshold = PlayerSheetMotion.H_CLOSE_THRESHOLD_DP * density

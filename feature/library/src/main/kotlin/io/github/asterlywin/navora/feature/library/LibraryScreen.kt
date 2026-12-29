@@ -1013,6 +1013,7 @@ fun LibraryScreen(
                             listItems(
                                 SUB_VIEW_ORDER,
                                 key = { it.name },
+                                contentType = { "sub-view-row" },
                             ) { view -> subViewContent(view, false) }
                         }
                     } else {
@@ -1041,6 +1042,7 @@ fun LibraryScreen(
                             items(
                                 SUB_VIEW_ORDER,
                                 key = { it.name },
+                                contentType = { "sub-view-card" },
                             ) { view -> subViewContent(view, true) }
                         }
                     }
@@ -1536,7 +1538,7 @@ private fun ArtistLetterList(
     }
     LazyColumn(Modifier.fillMaxSize()) {
         sections.forEach { (letter, artists) ->
-            item(key = "letter:$letter") {
+            item(key = "letter:$letter", contentType = "letter-header") {
                 Row(
                     Modifier.fillMaxWidth()
                         .clickable {
@@ -1572,7 +1574,7 @@ private fun ArtistLetterList(
                 }
             }
             if (letter !in collapsed) {
-                listItems(artists, key = { it.key }) { group ->
+                listItems(artists, key = { it.key }, contentType = { "group-row" }) { group ->
                     GroupRow(group, actions)
                 }
             }
@@ -1677,7 +1679,7 @@ private fun GroupList(
         LibraryLayout.ROWS -> LazyColumn(
             Modifier.fillMaxSize(),
         ) {
-            listItems(groups, key = { it.key }) { group ->
+            listItems(groups, key = { it.key }, contentType = { "group-row" }) { group ->
                 GroupRow(group, actions)
             }
         }
@@ -1700,7 +1702,7 @@ private fun GroupList(
                     LocalLayoutSkinSpec.current.libraryGridSpacingDp.dp,
                 ),
             ) {
-                items(groups, key = { it.key }) { group ->
+                items(groups, key = { it.key }, contentType = { "group-card" }) { group ->
                     GroupCard(
                         group = group,
                         compact = layout == LibraryLayout.THUMBNAILS,

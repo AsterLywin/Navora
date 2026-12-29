@@ -65,6 +65,7 @@ import io.github.asterlywin.navora.player.api.RepeatMode
 import java.io.FileOutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -524,7 +525,7 @@ class CarouselPreviewTest {
                     HorizontalCloseDragCallbacks(
                         onStart = {},
                         onDrag = { dx ->
-                            scope.launch { sheet.dragToX(dx) }
+                            sheet.dragToX(dx)
                         },
                         onRelease = { _, velocityX ->
                             scope.launch {
@@ -544,7 +545,7 @@ class CarouselPreviewTest {
                     CloseDragCallbacks(
                         onStart = {},
                         onDrag = { dy ->
-                            scope.launch { sheet.dragTo(dy) }
+                            sheet.dragTo(dy)
                         },
                         onRelease = { _, velocityY ->
                             scope.launch {
@@ -691,6 +692,43 @@ class CarouselPreviewTest {
     }
 
     @Test
+    fun `horizontal sheet drag recomposes nothing`() {
+        // Lag regression: offset must be read only in the
+        // graphicsLayer lambda, so 60 drag samples recompose the
+        // sheet content zero times and land synchronously.
+        lateinit var sheet: io.github.asterlywin.navora.core.ui
+            .PlayerSheetState
+        var compositions = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                sheet = rememberPlayerSheetState()
+                Box(
+                    Modifier.fillMaxSize().playerSheet(sheet),
+                ) {
+                    androidx.compose.runtime.SideEffect {
+                        compositions++
+                    }
+                    androidx.compose.material3.Text("sheet body")
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        val before = compositions
+        compose.runOnIdle {
+            repeat(60) { sheet.dragToX(it * 4f) }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals(
+            "drag samples must not recompose sheet content",
+            before, compositions,
+        )
+        assertEquals(236f, sheet.offsetXPx.value, 0.001f)
+    }
+
+    @Test
     fun `sideways chrome drag closes cover horizontal is carousel`() {
         val controller = CarouselFakeController()
         var closed = false
@@ -707,7 +745,7 @@ class CarouselPreviewTest {
                         onStart = {},
                         onDrag = { dx ->
                             horizontalDrags++
-                            scope.launch { sheet.dragToX(dx) }
+                            sheet.dragToX(dx)
                         },
                         onRelease = { _, velocityX ->
                             scope.launch {

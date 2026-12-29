@@ -2726,6 +2726,7 @@ fun SettingsScreen(
                     // rows) do not compose on every settings tick.
                     items(
                         currentPage.groups,
+                        contentType = { "settings-group" },
                         key = { group ->
                             (group.titleRes?.toString() ?: "group") + ":" +
                                 group.leaves.joinToString(",") { it.id }
@@ -2797,6 +2798,7 @@ fun SettingsScreen(
                     ) {
                         items(
                             results,
+                            contentType = { "settings-search-result" },
                             key = { it.pagePath.joinToString("/") + ":" + it.leaf.id },
                         ) { entry ->
                             Spacer(Modifier.size(8.dp))
@@ -2857,7 +2859,7 @@ fun SettingsScreen(
                 ) {
                     // Root paints from section metadata only; no page
                     // tree is built until a section is opened.
-                    items(rootSections, key = { it.first }) { section ->
+                    items(rootSections, key = { it.first }, contentType = { "settings-section" }) { section ->
                         Spacer(Modifier.size(8.dp))
                         Row(
                             Modifier

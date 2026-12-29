@@ -126,13 +126,18 @@ fun Artwork(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (artworkUri == null || failed || !loaded) {
+        // Emblem only when there is truly no cover. Drawing the
+        // complex disc path under every loading cover made each
+        // new row entering during a scroll pay a full Canvas path
+        // draw that the bitmap then covered a frame later — a
+        // per-row hitch on weak GPUs in every theme. While loading,
+        // the flat surfaceVariant background is the placeholder.
+        if (artworkUri == null || failed) {
             val emblemModifier = Modifier.matchParentSize().padding(6.dp)
             val emblemColor = MaterialTheme.colorScheme.onSurface
             // Only the emblem that ends up visible carries the description;
             // while loading, the AsyncImage on top owns it.
-            val emblemDescription =
-                if (artworkUri == null || failed) contentDescription else null
+            val emblemDescription = contentDescription
             when (placeholder) {
                 ArtworkPlaceholder.Disc -> DiscEmblem(
                     modifier = emblemModifier,
