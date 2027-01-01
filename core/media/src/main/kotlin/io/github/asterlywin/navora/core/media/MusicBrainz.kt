@@ -50,10 +50,12 @@ data class MusicBrainzRecording(
 
 data class MusicBrainzRelease(
     val title: String,
-    val artist: String?,
-    val year: Int?,
-    val trackNumber: Int?,
-    val discNumber: Int?,
+    /** Release MBID, for Cover Art Archive lookup; null if absent. */
+    val mbid: String? = null,
+    val artist: String? = null,
+    val year: Int? = null,
+    val trackNumber: Int? = null,
+    val discNumber: Int? = null,
 )
 
 sealed interface MusicBrainzResult {
@@ -125,6 +127,8 @@ object MusicBrainz {
                         ?.firstOrNull() as? Map<*, *>
                     MusicBrainzRelease(
                         title = relTitle,
+                        mbid = (rel["id"] as? String)
+                            ?.takeIf { CoverArtArchive.isMbid(it) },
                         artist = artistCreditName(rel["artist-credit"]),
                         year = (rel["date"] as? String)
                             ?.take(4)?.toIntOrNull()

@@ -179,4 +179,13 @@
   <string name="info_online_dismiss">Dismiss</string>
   <string name="info_online_applied">Filled in — review and save to write the tags.</string>
   <string name="info_online_alternatives">Other possible albums</string>
+  <string name="tag_search_internet_cover">Search internet for a cover</string>
+  <string name="tag_internet_cover_title">Choose a cover</string>
+  <string name="tag_internet_cover_searching">Searching for covers…</string>
+  <string name="tag_internet_cover_empty">No cover found for this track online.</string>
+  <string name="tag_internet_cover_failed">Cover search failed; try again later.</string>
+  <string name="tag_internet_cover_offline">No connection — check the network and try again.</string>
+  <string name="tag_internet_cover_done">Cover ready — save to embed it in the file</string>
+  <string name="tag_internet_cover_download_failed">That cover could not be downloaded</string>
+  <string name="tag_internet_cover_source">%1$s%2$s · match %3$d%%</string>
 </resources>

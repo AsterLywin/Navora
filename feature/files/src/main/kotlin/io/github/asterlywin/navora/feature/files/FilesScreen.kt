@@ -132,6 +132,9 @@ import io.github.asterlywin.navora.core.media.MusicBrainzClient
 import io.github.asterlywin.navora.core.media.MusicBrainzResult
 import io.github.asterlywin.navora.core.media.TagField
 import io.github.asterlywin.navora.core.media.TagSuggestion
+import io.github.asterlywin.navora.core.media.CoverArtClient
+import io.github.asterlywin.navora.core.media.CoverCandidate
+import io.github.asterlywin.navora.core.media.CoverSearchResult
 import io.github.asterlywin.navora.core.media.YoutubeThumbnail
 import io.github.asterlywin.navora.core.model.FileBrowserSort
 import io.github.asterlywin.navora.core.model.NaturalText
@@ -2049,9 +2052,11 @@ fun FileInfoDialog(
                             youtubeVideoId = YoutubeThumbnail.videoIdIn(
                                 tags?.comment,
                             ),
-                            onFetchedCover = { bytes ->
+                            coverSearchTitle = title,
+                            coverSearchArtist = artist,
+                            onFetchedCover = { bytes, mime ->
                                 newArtwork = bytes
-                                newArtworkMime = "image/jpeg"
+                                newArtworkMime = mime
                                 removeArtwork = false
                             },
                         )
@@ -2304,7 +2309,11 @@ private fun CoverEditor(
      *  whose only cover was Telegram's thumbnail): explicit-tap fetch,
      *  like online lyrics — never a silent network call. */
     youtubeVideoId: String? = null,
-    onFetchedCover: (ByteArray) -> Unit = {},
+    /** Track title/artist for the explicit-tap internet cover
+     *  search (MusicBrainz + Cover Art Archive); blank hides it. */
+    coverSearchTitle: String = "",
+    coverSearchArtist: String = "",
+    onFetchedCover: (ByteArray, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2327,6 +2336,25 @@ private fun CoverEditor(
         }
     }
     var groupForArtist by remember { mutableStateOf(false) }
+    // Internet cover search (explicit tap only): picker state.
+    var showCoverPicker by remember { mutableStateOf(false) }
+    var coverSearching by remember { mutableStateOf(false) }
+    var coverCandidates by remember {
+        mutableStateOf<List<CoverCandidate>?>(null)
+    }
+    var coverSearchErrorRes by remember { mutableStateOf<Int?>(null) }
+    var coverDownloading by remember { mutableStateOf(false) }
+    val coverClient = remember {
+        val version = runCatching {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "0"
+        CoverArtClient(version)
+    }
+    val coverDoneMessage = stringResource(R.string.tag_internet_cover_done)
+    val coverDownloadFailedMessage = stringResource(
+        R.string.tag_internet_cover_download_failed,
+    )
     val groupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
@@ -2414,7 +2442,7 @@ private fun CoverEditor(
                                 }
                                 fetching = false
                                 if (bytes != null) {
-                                    onFetchedCover(bytes)
+                                    onFetchedCover(bytes, "image/jpeg")
                                     onMessage(doneMessage)
                                 } else {
                                     onMessage(failedMessage)
@@ -2425,7 +2453,93 @@ private fun CoverEditor(
                         Text(stringResource(R.string.tag_fetch_youtube_cover))
                     }
                 }
+                if (coverSearchTitle.isNotBlank() &&
+                    coverSearchArtist.isNotBlank()
+                ) {
+                    TextButton(
+                        enabled = !coverSearching,
+                        onClick = {
+                            showCoverPicker = true
+                            coverSearching = true
+                            coverCandidates = null
+                            coverSearchErrorRes = null
+                            val version = runCatching {
+                                context.packageManager
+                                    .getPackageInfo(
+                                        context.packageName, 0,
+                                    ).versionName
+                            }.getOrNull() ?: "0"
+                            scope.launch {
+                                val mb = MusicBrainzClient(version)
+                                    .search(
+                                        coverSearchTitle,
+                                        coverSearchArtist,
+                                    )
+                                when (mb) {
+                                    is MusicBrainzResult.Found -> {
+                                        when (
+                                            val result = coverClient
+                                                .search(mb.recordings)
+                                        ) {
+                                            is CoverSearchResult.Found ->
+                                                coverCandidates =
+                                                    result.candidates
+                                            CoverSearchResult.NoCover ->
+                                                coverCandidates = emptyList()
+                                            CoverSearchResult.Offline ->
+                                                coverSearchErrorRes =
+                                                    R.string
+                                                        .tag_internet_cover_offline
+                                            CoverSearchResult.Failed ->
+                                                coverSearchErrorRes =
+                                                    R.string
+                                                        .tag_internet_cover_failed
+                                        }
+                                    }
+                                    MusicBrainzResult.NoMatch ->
+                                        coverCandidates = emptyList()
+                                    MusicBrainzResult.Offline ->
+                                        coverSearchErrorRes =
+                                            R.string.tag_internet_cover_offline
+                                    else -> coverSearchErrorRes =
+                                        R.string.tag_internet_cover_failed
+                                }
+                                coverSearching = false
+                            }
+                        },
+                    ) {
+                        Text(
+                            stringResource(
+                                R.string.tag_search_internet_cover,
+                            ),
+                        )
+                    }
+                }
             }
+        }
+        if (showCoverPicker) {
+            InternetCoverPickerDialog(
+                searching = coverSearching,
+                candidates = coverCandidates,
+                errorRes = coverSearchErrorRes,
+                downloading = coverDownloading,
+                client = coverClient,
+                onDismiss = { showCoverPicker = false },
+                onPick = { candidate ->
+                    coverDownloading = true
+                    scope.launch {
+                        val downloaded = coverClient.downloadCover(candidate)
+                        coverDownloading = false
+                        if (downloaded != null) {
+                            onFetchedCover(downloaded.first, downloaded.second)
+                            onMessage(coverDoneMessage)
+                            showCoverPicker = false
+                        } else {
+                            onMessage(coverDownloadFailedMessage)
+                        }
+                    }
+                },
+            )
         }
         if (artwork != null) {
             // Save cover to a file / copy it to the clipboard (audit 18).
@@ -2507,6 +2621,134 @@ private fun CoverEditor(
             }
         }
     }
+}
+
+/**
+ * Internet cover picker: candidates from Cover Art Archive with
+ * loading / empty / error states. Picking downloads the full cover;
+ * nothing is written until the editor's normal save.
+ */
+@Composable
+private fun InternetCoverPickerDialog(
+    searching: Boolean,
+    candidates: List<CoverCandidate>?,
+    errorRes: Int?,
+    downloading: Boolean,
+    client: CoverArtClient,
+    onDismiss: () -> Unit,
+    onPick: (CoverCandidate) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(R.string.tag_internet_cover_title))
+        },
+        text = {
+            Column(
+                Modifier.fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when {
+                    searching || downloading -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            stringResource(
+                                R.string.tag_internet_cover_searching,
+                            ),
+                        )
+                    }
+                    errorRes != null -> Text(stringResource(errorRes))
+                    candidates.isNullOrEmpty() -> Text(
+                        stringResource(R.string.tag_internet_cover_empty),
+                    )
+                    else -> candidates.chunked(2).forEach { row ->
+                        Row(Modifier.fillMaxWidth()) {
+                            row.forEach { candidate ->
+                                Column(
+                                    Modifier.weight(1f)
+                                        .padding(4.dp)
+                                        .clickable { onPick(candidate) },
+                                ) {
+                                    val bitmap by produceState<Bitmap?>(
+                                        initialValue = null,
+                                        candidate.thumbnailUrl,
+                                    ) {
+                                        val bytes = client
+                                            .downloadThumbnail(candidate)
+                                        value = bytes?.let {
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    decodeSampledArtwork(
+                                                        it, 512,
+                                                    )
+                                                }.getOrNull()
+                                            }
+                                        }
+                                    }
+                                    val shown = bitmap
+                                    if (shown != null) {
+                                        Image(
+                                            bitmap = shown.asImageBitmap(),
+                                            contentDescription =
+                                                candidate.releaseTitle,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .clip(
+                                                    RoundedCornerShape(8.dp),
+                                                ),
+                                        )
+                                    } else {
+                                        Box(
+                                            Modifier.fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .background(
+                                                    MaterialTheme.colorScheme
+                                                        .surfaceVariant,
+                                                    RoundedCornerShape(8.dp),
+                                                ),
+                                            contentAlignment =
+                                                Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            R.string
+                                                .tag_internet_cover_source,
+                                            candidate.releaseTitle,
+                                            candidate.releaseYear
+                                                ?.let { " · $it" }
+                                                .orEmpty(),
+                                            candidate.score,
+                                        ),
+                                        style = MaterialTheme.typography
+                                            .bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.info_close))
+            }
+        },
+    )
 }
 
 private const val TAG = "FilesScreen"

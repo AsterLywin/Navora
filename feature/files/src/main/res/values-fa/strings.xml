@@ -179,4 +179,13 @@
   <string name="info_online_dismiss">بستن</string>
   <string name="info_online_applied">پر شد — بررسی کن و برای نوشتن تگ‌ها ذخیره کن.</string>
   <string name="info_online_alternatives">آلبوم‌های احتمالی دیگر</string>
+  <string name="tag_search_internet_cover">جستجوی کاور در اینترنت</string>
+  <string name="tag_internet_cover_title">یک کاور انتخاب کنید</string>
+  <string name="tag_internet_cover_searching">در حال جستجوی کاور…</string>
+  <string name="tag_internet_cover_empty">برای این آهنگ کاوری در اینترنت پیدا نشد.</string>
+  <string name="tag_internet_cover_failed">جستجوی کاور ناموفق بود؛ بعداً دوباره تلاش کنید.</string>
+  <string name="tag_internet_cover_offline">اتصال نیست — شبکه را بررسی کنید و دوباره تلاش کنید.</string>
+  <string name="tag_internet_cover_done">کاور آماده است — برای جاسازی در فایل ذخیره کنید</string>
+  <string name="tag_internet_cover_download_failed">آن کاور دانلود نشد</string>
+  <string name="tag_internet_cover_source">%1$s%2$s · تطابق ٪%3$d</string>
 </resources>

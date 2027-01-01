@@ -148,3 +148,38 @@ androidComponents {
         }
     }
 }
+
+// Robolectric android-all jars as Gradle dependencies (CI fix).
+// Robolectric normally downloads android-all-instrumented from Maven
+// inside the test JVM at class setup, with no retry: one transient
+// network failure fails every Robolectric test at once (seen in CI:
+// MavenArtifactFetcher IOException, 25 tests down, code untouched).
+// Resolving the jars through Gradle instead gives caching and retry
+// like any other dependency, and the test JVM runs fully offline.
+// Versions must bump together with Robolectric (4.16.1):
+// targetSdk 36 -> 16-robolectric-13921718-i7, @Config(sdk=[35])
+// tests -> 15-robolectric-13954326-i7. Two configurations because
+// the same module at two versions cannot live in one configuration.
+val robolectricSdk36 = configurations.create("robolectricSdk36") {
+    isTransitive = false
+}
+val robolectricSdk35 = configurations.create("robolectricSdk35") {
+    isTransitive = false
+}
+dependencies {
+    robolectricSdk36("org.robolectric:android-all-instrumented:16-robolectric-13921718-i7")
+    robolectricSdk35("org.robolectric:android-all-instrumented:15-robolectric-13954326-i7")
+}
+val robolectricJarsDir = layout.buildDirectory.dir("robolectric-jars")
+val copyRobolectricJars = tasks.register<Copy>("copyRobolectricJars") {
+    from(robolectricSdk36, robolectricSdk35)
+    into(robolectricJarsDir)
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(copyRobolectricJars)
+    systemProperty("robolectric.offline", "true")
+    systemProperty(
+        "robolectric.dependency.dir",
+        robolectricJarsDir.get().asFile.absolutePath,
+    )
+}
