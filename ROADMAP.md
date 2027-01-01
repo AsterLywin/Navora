@@ -20,6 +20,17 @@ after a decision; open questions stay out until decided.
   and keep the template in sync as strings change. Planned; no
   date decided, and no machine-translated filler.
 
+- Architecture follow-ups (decided 2027-01-01, after the giant-file
+  splits and tools/check_architecture.py guard): interface contracts
+  where feature coupling is still direct, one source of truth per
+  domain (playback/library state), repository boundaries for
+  database/file/network access, and typed errors replacing silent
+  runCatching (budget in the guard may only shrink). Incremental,
+  each step tested; no big-bang rewrite.
+- Remaining allowlisted large files (see tools/check_architecture.py):
+  NowPlayingScreen/Menus, LibraryRepository; EnStrings is generated.
+  Split when their areas are next touched with phone verdicts.
+
 ## Done
 
 - Character of the app, identity, phases 1-8 and the UI/UX overhaul are
