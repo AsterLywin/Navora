@@ -142,12 +142,22 @@ internal fun PlaybackService.ensureArtworkCached(track: Track?) {
     if (track == null) return
     if (!ArtworkCache.isLocalTrackUri(track.uri)) return
     if (cachedArtworkFile(track.uri) != null) return
-    if (!artworkExtractionAttempted.add(track.uri)) return
+    // Persistent negative cache: this file version's cover is
+    // already known missing/corrupt — no retriever, no decode.
+    if (ArtworkCache.hasKnownNone(
+            ArtworkCache.dir(this), track.uri, track.sizeBytes,
+        )
+    ) {
+        return
+    }
+    if (!artworkExtractionAttempted.add(track.uri + "|" + track.sizeBytes)) return
     artworkExtractionJob?.cancel()
     val service = this
     artworkExtractionJob = scope.launch {
         val file = withContext(Dispatchers.IO) {
-            ArtworkCache.extractEmbeddedArtwork(service, track.uri)
+            ArtworkCache.extractEmbeddedArtwork(
+                service, track.uri, track.sizeBytes,
+            )
         } ?: return@launch
         // The directory changed; drop the stale index.
         artworkIndexDirModified = -1L

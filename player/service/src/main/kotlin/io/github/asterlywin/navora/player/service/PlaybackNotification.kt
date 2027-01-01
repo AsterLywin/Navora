@@ -197,12 +197,36 @@ internal fun PlaybackService.postOwnForegroundNotification() {
  */
 internal fun PlaybackService.decodeNotificationArtwork(track: Track): android.graphics.Bitmap? {
     cachedArtworkFile(track.uri)?.let { file ->
-        ArtworkCache.decodeDownsampled(file, PlaybackService.NOTIFICATION_ARTWORK_MAX_PX)
-            ?.let { return it }
+        val fileKey = file.absolutePath + "|" + file.length() +
+            "|" + file.lastModified()
+        if (!ArtworkCache.isDecodeKnownFailed(fileKey)) {
+            val decoded = ArtworkCache.decodeDownsampled(
+                file, PlaybackService.NOTIFICATION_ARTWORK_MAX_PX,
+            )
+            if (decoded != null) return decoded
+            if (ArtworkCache.markDecodeFailed(fileKey)) {
+                Log.w(
+                    PlaybackService.TAG,
+                    "Cached cover undecodable; placeholder from now on",
+                )
+            }
+        }
     }
-    val uri = track.artworkUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
-        ?: return null
-    return ArtworkCache.decodeDownsampled(this, uri, PlaybackService.NOTIFICATION_ARTWORK_MAX_PX)
+    val artworkUri = track.artworkUri ?: return null
+    // Corrupt artwork URI: decode once, then placeholder forever
+    // (until an explicit artwork reload), never per repaint.
+    if (ArtworkCache.isDecodeKnownFailed(artworkUri)) return null
+    val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
+    val decoded = ArtworkCache.decodeDownsampled(
+        this, uri, PlaybackService.NOTIFICATION_ARTWORK_MAX_PX,
+    )
+    if (decoded == null && ArtworkCache.markDecodeFailed(artworkUri)) {
+        Log.w(
+            PlaybackService.TAG,
+            "Artwork URI undecodable; placeholder from now on",
+        )
+    }
+    return decoded
 }
 
 /**

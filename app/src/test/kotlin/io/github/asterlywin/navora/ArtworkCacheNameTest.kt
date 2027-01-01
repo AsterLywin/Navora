@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,5 +48,14 @@ class ArtworkCacheNameTest {
             artworkNoneMarkerName(uri, 1234L)
                 .startsWith(artworkCachePrefix(uri)),
         )
+    }
+
+    @Test
+    fun widgetFailedArtworkIsRememberedOnce() {
+        val uri = "content://media/external/audio/albumart/4242"
+        assertFalse(NavoraWidgetProvider.isWidgetArtworkKnownFailed(uri))
+        assertTrue(NavoraWidgetProvider.markWidgetArtworkFailed(uri))
+        assertFalse(NavoraWidgetProvider.markWidgetArtworkFailed(uri))
+        assertTrue(NavoraWidgetProvider.isWidgetArtworkKnownFailed(uri))
     }
 }

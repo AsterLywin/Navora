@@ -726,6 +726,20 @@ class CarouselPreviewTest {
             before, compositions,
         )
         assertEquals(236f, sheet.offsetXPx.value, 0.001f)
+        // Vertical close drag: same rule (offset + corner clip
+        // live in the graphicsLayer lambda only).
+        val beforeVertical = compositions
+        compose.runOnIdle {
+            repeat(60) { sheet.dragTo(it * 6f) }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals(
+            "vertical drag samples must not recompose sheet content",
+            beforeVertical, compositions,
+        )
+        assertEquals(354f, sheet.offsetPx.value, 0.001f)
+        assertTrue(sheet.isInteracting)
     }
 
     @Test

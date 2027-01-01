@@ -146,15 +146,16 @@ internal fun NavoraApp(
     // the selection toolbar (the reference player), mini-player untouched between.
     val selectionToolbar = remember { SelectionToolbarState() }
     var nowPlayingOpen by rememberSaveable(key = "navora.app.NavoraApp.nowPlayingOpen") { mutableStateOf(false) }
-    // Swipe-down-to-close sheet: offset lives in an Animatable read
-    // only in graphicsLayer lambdas, so dragging recomposes nothing.
-    // sheetActive (dragging/settling) is the only composition state
-    // it flips, at gesture start/end.
+    // Swipe-down-to-close sheet: offset is float state read only
+    // in graphicsLayer lambdas, so dragging recomposes nothing.
+    // sheetActive/drag bases are plain holders, NOT snapshot
+    // state: flipping composition state at grab time invalidated
+    // readers and hitched the first drag frames.
     val playerSheet = rememberPlayerSheetState()
-    var sheetActive by remember { mutableStateOf(false) }
+    val sheetActive = remember { booleanArrayOf(false) }
     val sheetReducedMotion = rememberReducedMotion()
     val sheetDensity = LocalDensity.current.density
-    var sheetDragBasePx by remember { mutableStateOf(0f) }
+    val sheetDragBasePx = remember { floatArrayOf(0f) }
     // Open animation: arm the sheet below the screen BEFORE it
     // enters composition, then spring up (mirror of the close).
     // Restored-open state (process death) does not replay it:
@@ -173,25 +174,25 @@ internal fun NavoraApp(
         }
     }
     fun closePlayerAnimated() {
-        if (!nowPlayingOpen || sheetActive) return
-        sheetActive = true
+        if (!nowPlayingOpen || sheetActive[0]) return
+        sheetActive[0] = true
         scope.launch {
             playerSheet.animateClose(sheetReducedMotion)
             nowPlayingOpen = false
-            sheetActive = false
+            sheetActive[0] = false
         }
     }
     val sheetCloseDrag = remember(playerSheet, sheetReducedMotion) {
         CloseDragCallbacks(
             onStart = {
-                sheetActive = true
-                sheetDragBasePx = playerSheet.offsetPx.value
+                sheetActive[0] = true
+                sheetDragBasePx[0] = playerSheet.offsetPx.value
             },
             // Synchronous write in the pointer event — launching
             // a coroutine per move sample made the sheet trail
             // the finger (horizontal close lag on Redmi 9).
             onDrag = { dyPx ->
-                playerSheet.dragTo(sheetDragBasePx + dyPx)
+                playerSheet.dragTo(sheetDragBasePx[0] + dyPx)
             },
             onRelease = { _, velocityY ->
                 scope.launch {
@@ -201,22 +202,22 @@ internal fun NavoraApp(
                         reducedMotion = sheetReducedMotion,
                     )
                     if (closed) nowPlayingOpen = false
-                    sheetActive = false
+                    sheetActive[0] = false
                 }
             },
         )
     }
-    var sheetDragBaseXPx by remember { mutableStateOf(0f) }
+    val sheetDragBaseXPx = remember { floatArrayOf(0f) }
     val sheetHorizontalCloseDrag = remember(
         playerSheet, sheetReducedMotion,
     ) {
         HorizontalCloseDragCallbacks(
             onStart = {
-                sheetActive = true
-                sheetDragBaseXPx = playerSheet.offsetXPx.value
+                sheetActive[0] = true
+                sheetDragBaseXPx[0] = playerSheet.offsetXPx.value
             },
             onDrag = { dxPx ->
-                playerSheet.dragToX(sheetDragBaseXPx + dxPx)
+                playerSheet.dragToX(sheetDragBaseXPx[0] + dxPx)
             },
             onRelease = { _, velocityX ->
                 scope.launch {
@@ -226,7 +227,7 @@ internal fun NavoraApp(
                         reducedMotion = sheetReducedMotion,
                     )
                     if (closed) nowPlayingOpen = false
-                    sheetActive = false
+                    sheetActive[0] = false
                 }
             },
         )

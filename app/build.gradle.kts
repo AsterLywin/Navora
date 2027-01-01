@@ -138,6 +138,10 @@ dependencies {
     implementation(project(":feature:files"))
 
     implementation(libs.androidx.core.ktx)
+    // Baseline Profile: AOT-compile startup code at install time
+    // (library profiles merged automatically; own rules in
+    // src/main/baselineProfiles). First frames must not pay JIT.
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.activity.compose)
     implementation(libs.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import io.github.asterlywin.navora.core.media.ArtworkReloadSignal
 import java.io.File
 import java.io.FileOutputStream
 
@@ -48,6 +49,79 @@ internal object ArtworkCache {
     fun cacheFileName(keySeed: String, bytes: ByteArray): String =
         keyPrefix(keySeed) + bytes.size + "-" + bytes.contentHashCode() + SUFFIX
 
+    /**
+     * Negative-cache marker for a file version with no usable
+     * embedded cover (missing or corrupt picture, diagnostic log
+     * 2027-01-01). Same name the app UI writes
+     * (`cover-<hash>-<file size>-1600.none`), so both sides share
+     * one verdict: a tag edit changes the size, misses the marker
+     * and re-extracts; an explicit artwork reload purges markers.
+     */
+    fun noneMarkerName(trackUri: String, sizeBytes: Long): String =
+        keyPrefix(trackUri) + sizeBytes + "-1600.none"
+
+    @Volatile
+    private var noneMarkersPurgedForGeneration: Long =
+        ArtworkReloadSignal.currentGeneration()
+
+    /** True when this file version is already known to have no usable cover. */
+    fun hasKnownNone(dir: File, trackUri: String, sizeBytes: Long): Boolean {
+        val generation = ArtworkReloadSignal.currentGeneration()
+        if (generation != noneMarkersPurgedForGeneration) {
+            noneMarkersPurgedForGeneration = generation
+            dir.listFiles { file ->
+                file.isFile && file.name.endsWith("-1600.none")
+            }?.forEach { it.delete() }
+            return false
+        }
+        return File(dir, noneMarkerName(trackUri, sizeBytes)).isFile
+    }
+
+    /**
+     * Record the no-usable-cover verdict. Returns true only for the
+     * first recording, so callers log the corrupt cover once.
+     */
+    fun markKnownNone(dir: File, trackUri: String, sizeBytes: Long): Boolean =
+        runCatching {
+            dir.mkdirs()
+            val marker = File(dir, noneMarkerName(trackUri, sizeBytes))
+            if (marker.isFile) {
+                false
+            } else {
+                marker.writeBytes(ByteArray(0))
+                true
+            }
+        }.getOrDefault(false)
+
+    /**
+     * Artwork URIs whose notification decode already failed in this
+     * process (corrupt MediaStore thumbnail etc.). Without this,
+     * every notification repaint re-ran the failing decode.
+     * Cleared when the artwork reload generation changes.
+     */
+    private val failedDecodeUris: MutableSet<String> =
+        java.util.Collections.synchronizedSet(LinkedHashSet())
+
+    @Volatile
+    private var failedDecodesClearedForGeneration: Long =
+        ArtworkReloadSignal.currentGeneration()
+
+    fun isDecodeKnownFailed(uri: String): Boolean {
+        val generation = ArtworkReloadSignal.currentGeneration()
+        if (generation != failedDecodesClearedForGeneration) {
+            failedDecodesClearedForGeneration = generation
+            failedDecodeUris.clear()
+            return false
+        }
+        return uri in failedDecodeUris
+    }
+
+    /** Returns true only the first time [uri] is recorded. */
+    fun markDecodeFailed(uri: String): Boolean = synchronized(failedDecodeUris) {
+        if (failedDecodeUris.size >= 512) failedDecodeUris.clear()
+        failedDecodeUris.add(uri)
+    }
+
     /** The track prefix a cache file name belongs to, or null if not a cover. */
     fun prefixOf(fileName: String): String? {
         if (!fileName.startsWith("cover-") || !fileName.endsWith(SUFFIX)) return null
@@ -78,7 +152,7 @@ internal object ArtworkCache {
 
     /** Newest cached cover for [trackUri] in [dir], or null. Lists [dir] once. */
     fun findCached(dir: File, trackUri: String): File? {
-        val files = runCatching { dir.listFiles() }.getOrNull() ?: return null
+        val files = dir.listFiles() ?: return null
         return buildIndex(files.asList())[keyPrefix(trackUri)]
     }
 
@@ -110,7 +184,7 @@ internal object ArtworkCache {
             if (file.exists() && file.length() > 0L) {
                 // LRU touch: a cover in active use must not be the
                 // next prune victim just because it was written early.
-                runCatching { file.setLastModified(System.currentTimeMillis()) }
+                file.setLastModified(System.currentTimeMillis())
                 return@runCatching file
             }
             val temp = File(dir, file.name + ".tmp")
@@ -121,6 +195,13 @@ internal object ArtworkCache {
                 temp.delete()
                 return@runCatching null
             }
+            // A usable cover supersedes any earlier none verdict for
+            // this track (markers are size-keyed; drop them all).
+            dir.listFiles { candidate ->
+                candidate.isFile &&
+                    candidate.name.startsWith(keyPrefix(keySeed)) &&
+                    candidate.name.endsWith("-1600.none")
+            }?.forEach { it.delete() }
             pruneDir(dir, keep = file)
             file
         }.onFailure { Log.e(TAG, "Artwork cache write failed", it) }.getOrNull()
@@ -132,17 +213,16 @@ internal object ArtworkCache {
      * played. IO only; called from the extraction write path.
      */
     fun pruneDir(dir: File, keep: File? = null) {
-        runCatching {
-            val covers = dir.listFiles { file ->
-                file.isFile && prefixOf(file.name) != null
-            } ?: return
-            if (covers.size <= MAX_CACHED_FILES) return
-            covers.sortedBy { it.lastModified() }
-                .dropLast(MAX_CACHED_FILES)
-                .forEach { file ->
-                    if (file != keep) file.delete()
-                }
-        }.onFailure { Log.w(TAG, "Artwork cache prune failed", it) }
+        val covers = dir.listFiles { file ->
+            file.isFile && (prefixOf(file.name) != null ||
+                file.name.endsWith("-1600.none"))
+        } ?: return
+        if (covers.size <= MAX_CACHED_FILES) return
+        covers.sortedBy { it.lastModified() }
+            .dropLast(MAX_CACHED_FILES)
+            .forEach { file ->
+                if (file != keep) file.delete()
+            }
     }
 
     /** True for track URIs whose embedded picture can be read locally. */
@@ -158,8 +238,16 @@ internal object ArtworkCache {
      * Bounded (local URIs only, size cap) and fully guarded: artwork must
      * never crash playback. IO only; returns the cache file or null.
      */
-    fun extractEmbeddedArtwork(context: Context, trackUri: String): File? {
+    fun extractEmbeddedArtwork(
+        context: Context,
+        trackUri: String,
+        sizeBytes: Long = 0L,
+    ): File? {
         if (!isLocalTrackUri(trackUri)) return null
+        val dir = dir(context)
+        // Known missing/corrupt cover for this file version: never
+        // re-open the audio file or re-run the failing decode.
+        if (hasKnownNone(dir, trackUri, sizeBytes)) return null
         val bytes = runCatching {
             val retriever = MediaMetadataRetriever()
             try {
@@ -173,11 +261,22 @@ internal object ArtworkCache {
             } finally {
                 runCatching { retriever.release() }
             }
-        }.onFailure { Log.w(TAG, "Embedded artwork read failed", it) }
-            .getOrNull()
+        }.getOrNull()
             ?.takeIf { it.isNotEmpty() && it.size <= MAX_EMBEDDED_BYTES }
-            ?: return null
-        return writeCacheFile(dir(context), bytes, trackUri)
+        if (bytes == null) {
+            // Missing or unreadable picture: remember the verdict
+            // for this file version and log it once, instead of
+            // re-opening the file on every track change.
+            if (markKnownNone(dir, trackUri, sizeBytes)) {
+                Log.w(TAG, "No usable embedded artwork; not retrying this file version")
+            }
+            return null
+        }
+        val written = writeCacheFile(dir, bytes, trackUri)
+        if (written == null && markKnownNone(dir, trackUri, sizeBytes)) {
+            Log.w(TAG, "Embedded artwork undecodable; not retrying this file version")
+        }
+        return written
     }
 
     /**

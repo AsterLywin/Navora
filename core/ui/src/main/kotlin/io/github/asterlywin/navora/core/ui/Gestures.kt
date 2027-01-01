@@ -768,6 +768,14 @@ fun Modifier.dragDownToClose(
         val flingMin = GestureClassifier.FLING_MIN_DISTANCE_DP.dp.toPx()
         val flingVelocity =
             GestureClassifier.FLING_VELOCITY_DP_PER_SEC.dp.toPx()
+        // Close drags claim at 10dp, not the full touch slop: the
+        // sheet only starts moving after the claim, so slop travel
+        // is dead travel the finger feels as the sheet catching /
+        // trailing behind it (Aster phone verdict, both modes).
+        // Axis dominance + child consumption still arbitrate.
+        val closeSlop = minOf(
+            viewConfiguration.touchSlop, 10.dp.toPx(),
+        )
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (down.isConsumed) return@awaitEachGesture
@@ -822,7 +830,7 @@ fun Modifier.dragDownToClose(
                 totalDy += delta.y
                 if (axisLocked == 0 &&
                     maxOf(abs(totalDx), abs(totalDy)) >
-                    viewConfiguration.touchSlop
+                    closeSlop
                 ) {
                     axisLocked = if (abs(totalDy) > abs(totalDx)) 1 else 2
                 }
@@ -840,7 +848,7 @@ fun Modifier.dragDownToClose(
                 val close = currentCloseDrag
                 if (close != null && axisLocked == 1 && totalDy > 0f &&
                     abs(totalDy) > abs(totalDx) &&
-                    totalDy > viewConfiguration.touchSlop
+                    totalDy > closeSlop
                 ) {
                     if (!sheetDragging) {
                         sheetDragging = true
@@ -855,7 +863,7 @@ fun Modifier.dragDownToClose(
                     fired = true
                     change.consume()
                     currentOnClose()
-                } else if (totalDy > viewConfiguration.touchSlop &&
+                } else if (totalDy > closeSlop &&
                     totalDy > abs(totalDx)
                 ) {
                     change.consume()

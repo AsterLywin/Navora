@@ -53,46 +53,44 @@ internal fun decodeCoverBitmap(context: Context, track: Track): Bitmap? {
 private fun decodeCoverBitmapUncached(context: Context, track: Track): Bitmap? {
     val sizePx = 96
     track.artworkUri?.let { artwork ->
-        val uri = runCatching { Uri.parse(artwork) }.getOrNull()
-        if (uri != null) {
-            val bitmap = runCatching {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    context.contentResolver.loadThumbnail(
-                        uri, android.util.Size(sizePx, sizePx), null,
-                    )
-                } else {
-                    null
+        val uri = Uri.parse(artwork)
+        val bitmap = runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                context.contentResolver.loadThumbnail(
+                    uri, android.util.Size(sizePx, sizePx), null,
+                )
+            } else {
+                null
+            }
+        }.getOrNull() ?: runCatching {
+            val bounds = BitmapFactory.Options()
+                .apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                null
+            } else {
+                var sample = 1
+                while (
+                    bounds.outWidth / (sample * 2) >= sizePx &&
+                    bounds.outHeight / (sample * 2) >= sizePx
+                ) {
+                    sample *= 2
                 }
-            }.getOrNull() ?: runCatching {
-                val bounds = BitmapFactory.Options()
-                    .apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, bounds)
+                    BitmapFactory.decodeStream(
+                        it, null,
+                        BitmapFactory.Options()
+                            .apply { inSampleSize = sample },
+                    )
                 }
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    null
-                } else {
-                    var sample = 1
-                    while (
-                        bounds.outWidth / (sample * 2) >= sizePx &&
-                        bounds.outHeight / (sample * 2) >= sizePx
-                    ) {
-                        sample *= 2
-                    }
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(
-                            it, null,
-                            BitmapFactory.Options()
-                                .apply { inSampleSize = sample },
-                        )
-                    }
-                }
-            }.getOrNull()
-            if (bitmap != null) return bitmap
-        }
+            }
+        }.getOrNull()
+        if (bitmap != null) return bitmap
     }
     // No usable artwork URI: the embedded picture, sampled down.
-    val uri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return null
+    val uri = Uri.parse(track.uri)
     val bytes = runCatching {
         val retriever = MediaMetadataRetriever()
         try {
@@ -152,11 +150,35 @@ internal fun artworkNoneMarkerName(keySeed: String, sizeBytes: Long): String =
 private fun artworkCacheDir(context: Context): java.io.File =
     java.io.File(context.cacheDir, "artwork")
 
-internal fun hasKnownNoFullArtwork(context: Context, track: Track): Boolean =
-    java.io.File(
+/**
+ * Reload generation the .none markers were last purged for. An
+ * explicit artwork reload must retry even a known-corrupt cover
+ * (the user may have fixed the file externally at the same size),
+ * so the first lookup after a generation change drops all markers.
+ */
+@Volatile
+private var noneMarkersPurgedForGeneration: Long =
+    io.github.asterlywin.navora.core.media.ArtworkReloadSignal
+        .currentGeneration()
+
+internal fun hasKnownNoFullArtwork(context: Context, track: Track): Boolean {
+    val generation =
+        io.github.asterlywin.navora.core.media.ArtworkReloadSignal
+            .currentGeneration()
+    if (generation != noneMarkersPurgedForGeneration) {
+        noneMarkersPurgedForGeneration = generation
+        runCatching {
+            artworkCacheDir(context).listFiles { file ->
+                file.isFile && file.name.endsWith("-1600.none")
+            }?.forEach { it.delete() }
+        }
+        return false
+    }
+    return java.io.File(
         artworkCacheDir(context),
         artworkNoneMarkerName(track.uri, track.sizeBytes),
     ).isFile
+}
 
 internal fun markNoFullArtwork(context: Context, track: Track) {
     runCatching {

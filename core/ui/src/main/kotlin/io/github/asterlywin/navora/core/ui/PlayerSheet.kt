@@ -132,6 +132,16 @@ object PlayerSheetMotion {
     fun sheetCornerDp(progress: Float): Float =
         SHEET_CORNER_DP_AT_FULL * progress.coerceIn(0f, 1f)
 
+    /**
+     * Corner radius quantized to 2dp steps. The unquantized value
+     * changed on every drag frame, so the graphicsLayer lambda
+     * allocated a new RoundedCornerShape and rebuilt the
+     * full-screen clip path per frame (close-drag catch on the
+     * Redmi 9); stepped, the clip rebuilds ~13 times per drag.
+     */
+    fun sheetCornerStepDp(progress: Float): Float =
+        (sheetCornerDp(progress) / 2f).toInt() * 2f
+
     fun coverScale(progress: Float): Float =
         1f - (1f - COVER_SCALE_AT_FULL) * progress.coerceIn(0f, 1f)
 
@@ -162,6 +172,31 @@ class PlayerSheetState {
     /** Bumped on every grab/reset so a running settle spring
      *  stops writing the moment the finger takes over again. */
     private var settleGeneration = 0
+
+    /**
+     * True while the finger drags or the settle spring runs.
+     * Plain var, never snapshot state: background work (neighbor
+     * cover preload/decode) polls it to stay out of the drag's
+     * way without recomposing anything.
+     */
+    @Volatile
+    var isInteracting: Boolean = false
+        private set
+
+    /** Cached corner shape; rebuilt only when the 2dp step changes. */
+    private var cachedCornerStepDp: Float = -1f
+    private var cachedCornerShape: RoundedCornerShape? = null
+
+    fun cornerShape(progress: Float): RoundedCornerShape {
+        val step = PlayerSheetMotion.sheetCornerStepDp(progress)
+        val cached = cachedCornerShape
+        if (cached != null && step == cachedCornerStepDp) return cached
+        return RoundedCornerShape(step.dp).also {
+            cachedCornerStepDp = step
+            cachedCornerShape = it
+        }
+    }
+
     var widthPx: Float = 0f
         private set
 
@@ -181,6 +216,7 @@ class PlayerSheetState {
 
     /** Finger-follow, synchronous (cancels any running settle). */
     fun dragTo(offsetPx: Float) {
+        isInteracting = true
         settleGeneration++
         this.offsetPx.floatValue = offsetPx.coerceAtLeast(0f)
     }
@@ -219,6 +255,7 @@ class PlayerSheetState {
                 }
             }
         }
+        isInteracting = false
         return close
     }
 
@@ -245,6 +282,7 @@ class PlayerSheetState {
 
     /** Horizontal finger-follow (either direction), synchronous. */
     fun dragToX(offsetXPx: Float) {
+        isInteracting = true
         settleGeneration++
         this.offsetXPx.floatValue = offsetXPx
     }
@@ -283,10 +321,12 @@ class PlayerSheetState {
                 }
             }
         }
+        isInteracting = false
         return close
     }
 
     fun reset() {
+        isInteracting = false
         settleGeneration++
         offsetPx.floatValue = 0f
         offsetXPx.floatValue = 0f
@@ -374,9 +414,7 @@ fun Modifier.playerSheet(state: PlayerSheetState): Modifier = this
         // path (with a 0dp shape) on every frame — pure GPU cost
         // on the Redmi 9 for zero visual effect.
         if (progress > 0f) {
-            shape = RoundedCornerShape(
-                PlayerSheetMotion.sheetCornerDp(progress).dp,
-            )
+            shape = state.cornerShape(progress)
             clip = true
         } else {
             shape = RectangleShape

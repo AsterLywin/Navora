@@ -140,6 +140,38 @@ class PlayerSheetTest {
     }
 
     @Test
+    fun `corner radius is quantized and shape instance cached`() {
+        // Per-frame shape allocation + clip rebuild hitched the
+        // vertical close drag; steps of 2dp, same instance inside
+        // a step.
+        assertEquals(0f, PlayerSheetMotion.sheetCornerStepDp(0f), 0.001f)
+        assertEquals(
+            PlayerSheetMotion.sheetCornerStepDp(0.50f),
+            PlayerSheetMotion.sheetCornerStepDp(0.52f),
+            0.001f,
+        )
+        assertTrue(
+            PlayerSheetMotion.sheetCornerStepDp(1f) in 24f..26f,
+        )
+        val state = PlayerSheetState()
+        val first = state.cornerShape(0.50f)
+        assertTrue(first === state.cornerShape(0.52f))
+        assertTrue(first !== state.cornerShape(0.90f))
+    }
+
+    @Test
+    fun `interacting flag tracks drag and reset`() {
+        val state = PlayerSheetState()
+        assertFalse(state.isInteracting)
+        state.dragTo(10f)
+        assertTrue(state.isInteracting)
+        state.reset()
+        assertFalse(state.isInteracting)
+        state.dragToX(-10f)
+        assertTrue(state.isInteracting)
+    }
+
+    @Test
     fun `prepareOpen arms sheet off-screen before composition`() {
         val state = PlayerSheetState()
         // Unknown height (first open): sentinel keeps it off-screen.

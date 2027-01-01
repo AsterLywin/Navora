@@ -119,6 +119,39 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                 ): Boolean = size > 12
             }
 
+        /**
+         * Artwork URIs whose decode already failed in this process
+         * (corrupt embedded JPEG). The 15 s progress ticker must
+         * not re-run the failing decode on every repaint; the
+         * placeholder paints instead. Cleared on artwork reload.
+         */
+        private val failedArtworkUris: MutableSet<String> =
+            java.util.Collections.synchronizedSet(LinkedHashSet())
+
+        @Volatile
+        private var failedClearedForGeneration: Long =
+            io.github.asterlywin.navora.core.media.ArtworkReloadSignal
+                .currentGeneration()
+
+        internal fun isWidgetArtworkKnownFailed(uri: String): Boolean {
+            val generation =
+                io.github.asterlywin.navora.core.media.ArtworkReloadSignal
+                    .currentGeneration()
+            if (generation != failedClearedForGeneration) {
+                failedClearedForGeneration = generation
+                failedArtworkUris.clear()
+                return false
+            }
+            return uri in failedArtworkUris
+        }
+
+        /** Returns true only the first time [uri] is recorded. */
+        internal fun markWidgetArtworkFailed(uri: String): Boolean =
+            synchronized(failedArtworkUris) {
+                if (failedArtworkUris.size >= 512) failedArtworkUris.clear()
+                failedArtworkUris.add(uri)
+            }
+
         /** Repaint every widget on the background executor. */
         fun refreshAll(context: Context) {
             val appContext = context.applicationContext
@@ -702,6 +735,7 @@ class NavoraWidgetProvider : AppWidgetProvider() {
          * the placeholder drawable instead.
          */
         private fun decodeArtwork(context: Context, artworkUri: String, sizePx: Int): Bitmap? {
+            if (isWidgetArtworkKnownFailed(artworkUri)) return null
             val scaledKey = "$artworkUri@$sizePx"
             synchronized(artworkLock) {
                 scaledArtworkCache[scaledKey]?.let { return it }
@@ -738,6 +772,11 @@ class NavoraWidgetProvider : AppWidgetProvider() {
                         cachedArtwork = artworkUri to bitmap
                     }
                     scaledArtworkCache[scaledKey] = bitmap
+                } else if (markWidgetArtworkFailed(artworkUri)) {
+                    Log.w(
+                        TAG,
+                        "Widget artwork undecodable; placeholder from now on",
+                    )
                 }
                 return bitmap
             }

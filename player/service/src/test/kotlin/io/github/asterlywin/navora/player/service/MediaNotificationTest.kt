@@ -361,6 +361,37 @@ class MediaNotificationTest {
     }
 
     @Test
+    fun `corrupt cover verdict is remembered per file version`() {
+        val dir = tempFolder.newFolder("artwork-none")
+        val uri = "content://media/external/audio/media/42"
+        // Same marker name the app UI writes, keyed by file size:
+        // a tag edit (new size) must miss and re-extract.
+        assertEquals(
+            ArtworkCache.keyPrefix(uri) + "1234-1600.none",
+            ArtworkCache.noneMarkerName(uri, 1234L),
+        )
+        assertEquals(false, ArtworkCache.hasKnownNone(dir, uri, 1234L))
+        // First recording logs once; repeats are silent no-ops.
+        assertTrue(ArtworkCache.markKnownNone(dir, uri, 1234L))
+        assertEquals(false, ArtworkCache.markKnownNone(dir, uri, 1234L))
+        assertTrue(ArtworkCache.hasKnownNone(dir, uri, 1234L))
+        assertEquals(false, ArtworkCache.hasKnownNone(dir, uri, 5678L))
+        // Extraction short-circuits on the marker: no retriever pass.
+        val cacheDir = ArtworkCache.dir(context)
+        ArtworkCache.markKnownNone(cacheDir, uri, 1234L)
+        assertNull(ArtworkCache.extractEmbeddedArtwork(context, uri, 1234L))
+    }
+
+    @Test
+    fun `failed notification decode is remembered until reload`() {
+        val uri = "content://media/external/audio/albumart/999"
+        assertEquals(false, ArtworkCache.isDecodeKnownFailed(uri))
+        assertTrue(ArtworkCache.markDecodeFailed(uri))
+        assertEquals(false, ArtworkCache.markDecodeFailed(uri))
+        assertTrue(ArtworkCache.isDecodeKnownFailed(uri))
+    }
+
+    @Test
     fun `only local track uris get embedded artwork extraction`() {
         assertTrue(ArtworkCache.isLocalTrackUri("content://media/1"))
         assertTrue(ArtworkCache.isLocalTrackUri("file:///sdcard/a.mp3"))
