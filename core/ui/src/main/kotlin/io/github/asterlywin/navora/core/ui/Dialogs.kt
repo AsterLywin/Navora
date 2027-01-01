@@ -1,5 +1,11 @@
 package io.github.asterlywin.navora.core.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 
 /**
  * W7 unified dialog system (audit G13): one sharp, dense mask-identity shell
@@ -67,12 +75,45 @@ fun NavoraDialog(
     confirmEnabled: Boolean = true,
     destructive: Boolean = false,
     dismissText: String? = null,
+    /** Cancel-button action when it differs from outside-tap
+     *  dismiss (e.g. language prompt's English choice). */
+    onDismissButton: (() -> Unit)? = null,
     /** Extra footer actions placed before cancel (e.g. Test, Copy). */
     extraActions: (@Composable () -> Unit)? = null,
     properties: DialogProperties = DialogProperties(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = properties) {
+    // Enter fade+scale 0.95->1 (~180ms); dismiss is deferred
+    // until the short exit fade has played, so the dialog never
+    // pops out of existence. Confirm stays instant: a confirm
+    // may legitimately keep the dialog open (validation), and
+    // animating out first would hide that feedback.
+    val reducedMotion = rememberReducedMotion()
+    var visible by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    LaunchedEffect(dismissing) {
+        if (dismissing) {
+            if (!reducedMotion) delay(130)
+            onDismiss()
+        }
+    }
+    val requestDismiss: () -> Unit = {
+        if (reducedMotion) onDismiss() else {
+            visible = false
+            dismissing = true
+        }
+    }
+    Dialog(onDismissRequest = requestDismiss, properties = properties) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(180)) + scaleIn(
+                initialScale = 0.95f, animationSpec = tween(180),
+            ),
+            exit = fadeOut(tween(130)) + scaleOut(
+                targetScale = 0.95f, animationSpec = tween(130),
+            ),
+        ) {
         Surface(
             modifier = modifier
                 .fillMaxWidth()
@@ -118,7 +159,7 @@ fun NavoraDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     extraActions?.invoke()
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = { if (onDismissButton != null) onDismissButton() else requestDismiss() }) {
                         Text(
                             dismissText
                                 ?: stringResource(R.string.dialog_cancel),
@@ -144,6 +185,7 @@ fun NavoraDialog(
                     }
                 }
             }
+        }
         }
     }
 }

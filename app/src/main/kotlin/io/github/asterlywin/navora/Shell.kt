@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -68,6 +71,10 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -84,6 +91,8 @@ import io.github.asterlywin.navora.core.model.Playlist
 import io.github.asterlywin.navora.core.model.playlistSections
 import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
+import io.github.asterlywin.navora.core.ui.TransportMotion
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryTab
 import io.github.asterlywin.navora.feature.playlists.PlaylistsScreen
@@ -148,9 +157,39 @@ internal fun ShellTopBar(
                 )
             }
             if (destination == Destination.LIBRARY) {
+                // Sliding underline: each tab reports its measured
+                // position/width; one underline springs between
+                // them instead of blinking per tab.
+                val tabBounds = remember {
+                    mutableStateOf<Map<LibraryTab, Pair<Float, Float>>>(
+                        emptyMap(),
+                    )
+                }
+                val reducedMotion = rememberReducedMotion()
+                val density = LocalDensity.current
+                val selectedBounds = tabBounds.value[libraryTab]
+                val underlineSpec = if (reducedMotion) {
+                    tween<Float>(0)
+                } else {
+                    spring<Float>(
+                        dampingRatio = TransportMotion.DAMPING_RATIO,
+                        stiffness = 520f,
+                    )
+                }
+                val underlineX by animateFloatAsState(
+                    targetValue = selectedBounds?.first ?: 0f,
+                    animationSpec = underlineSpec,
+                    label = "tabUnderlineX",
+                )
+                val underlineWidth by animateFloatAsState(
+                    targetValue = selectedBounds?.second ?: 0f,
+                    animationSpec = underlineSpec,
+                    label = "tabUnderlineWidth",
+                )
+                Box(Modifier.weight(1f)) {
                 Row(
                     Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -158,6 +197,17 @@ internal fun ShellTopBar(
                         val selected = libraryTab == tab
                         Box(
                             Modifier
+                                .onGloballyPositioned { coords ->
+                                    val inset = with(density) { 12.dp.toPx() }
+                                    val bounds = coords.positionInParent().x +
+                                        inset to
+                                        (coords.size.width - inset * 2)
+                                            .coerceAtLeast(0f)
+                                    if (tabBounds.value[tab] != bounds) {
+                                        tabBounds.value =
+                                            tabBounds.value + (tab to bounds)
+                                    }
+                                }
                                 .clickable { onTabSelected(tab) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
@@ -178,22 +228,24 @@ internal fun ShellTopBar(
                                     maxLines = 1,
                                     softWrap = false,
                                 )
-                                Spacer(Modifier.height(4.dp))
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                        .background(
-                                            if (selected) {
-                                                NavoraIdentity.LiveRed
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                        ),
-                                )
+                                Spacer(Modifier.height(7.dp))
                             }
                         }
                     }
+                }
+                if (selectedBounds != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .graphicsLayer {
+                                translationX = underlineX
+                                translationY = 14.dp.toPx()
+                            }
+                            .width(with(density) { underlineWidth.toDp() })
+                            .height(3.dp)
+                            .background(NavoraIdentity.LiveRed),
+                    )
+                }
                 }
             } else {
                 Text(
@@ -603,7 +655,9 @@ internal fun ShellDrawer(
             val sections = playlistSections(playlists)
             if (sections.isEmpty()) {
                 items(playlists, key = { it.id }) { playlist ->
-                    ShellDrawerPlaylist(playlist) { onPlaylist(playlist) }
+                    Box(Modifier.animateItem()) {
+                        ShellDrawerPlaylist(playlist) { onPlaylist(playlist) }
+                    }
                 }
             } else {
                 sections.forEach { section ->
@@ -641,21 +695,33 @@ internal fun ShellDrawer(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            Icon(
-                                if (groupKey in collapsedGroups) {
-                                    Icons.Filled.ExpandMore
+                            val chevronRotation by animateFloatAsState(
+                                targetValue = if (
+                                    groupKey in collapsedGroups
+                                ) {
+                                    0f
                                 } else {
-                                    Icons.Filled.ExpandLess
+                                    180f
                                 },
+                                animationSpec = tween(180),
+                                label = "drawerGroupChevron",
+                            )
+                            Icon(
+                                Icons.Filled.ExpandMore,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.graphicsLayer {
+                                    rotationZ = chevronRotation
+                                },
                             )
                         }
                     }
                     if (groupKey !in collapsedGroups) {
                         items(section.playlists, key = { it.id }) { playlist ->
-                            ShellDrawerPlaylist(playlist) {
-                                onPlaylist(playlist)
+                            Box(Modifier.animateItem()) {
+                                ShellDrawerPlaylist(playlist) {
+                                    onPlaylist(playlist)
+                                }
                             }
                         }
                     }

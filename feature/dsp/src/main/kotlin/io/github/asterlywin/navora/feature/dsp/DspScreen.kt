@@ -3,6 +3,8 @@ package io.github.asterlywin.navora.feature.dsp
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -19,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -27,6 +28,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -51,6 +53,8 @@ import io.github.asterlywin.navora.core.dspmath.UserPresetManager
 import io.github.asterlywin.navora.core.settingsschema.NavoraSettings
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.SharpSlider
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.player.api.BitPerfectState
 import io.github.asterlywin.navora.player.api.DspBus
 import kotlin.math.log10
@@ -75,6 +79,35 @@ fun DspScreen(
     val eq = dsp.equalizer
     fun update(transform: (DspSettings) -> DspSettings) {
         onSettingsChange(settings.withDsp(transform(dsp)))
+    }
+    // Preset change animates the DISPLAYED band values/curve
+    // (300ms); the DSP itself applies instantly through settings.
+    // Manual slider drags snap (preset becomes CUSTOM), so the
+    // thumb never lags the finger.
+    val dspReducedMotion = rememberReducedMotion()
+    var displayGains by remember { mutableStateOf(eq.gainsDb) }
+    var lastPresetKey by remember {
+        mutableStateOf(eq.preset.name + ":" + (eq.userPresetName ?: ""))
+    }
+    LaunchedEffect(eq.gainsDb, eq.preset, eq.userPresetName) {
+        val presetKey = eq.preset.name + ":" + (eq.userPresetName ?: "")
+        val presetChanged = presetKey != lastPresetKey
+        lastPresetKey = presetKey
+        if (!presetChanged || dspReducedMotion ||
+            eq.preset == EqualizerPreset.CUSTOM
+        ) {
+            displayGains = eq.gainsDb
+        } else {
+            val from = displayGains
+            val to = eq.gainsDb
+            animate(0f, 1f, animationSpec = tween(300)) { fraction, _ ->
+                displayGains = to.mapIndexed { index, target ->
+                    val start = from.getOrElse(index) { target }
+                    start + (target - start) * fraction
+                }
+            }
+            displayGains = to
+        }
     }
 
     // Perf (audit item 21): LazyColumn sections — off-screen sections
@@ -130,7 +163,7 @@ fun DspScreen(
         Hint(stringResource(R.string.dsp_eq_curve_hint))
         Spacer(Modifier.size(4.dp))
         EqCurve(
-            gainsDb = eq.gainsDb,
+            gainsDb = displayGains,
             contentDescription = stringResource(R.string.dsp_eq_curve),
             onGainChange = { band, gain ->
                 update { it.copy(equalizer = eq.withGain(band, gain).copy(enabled = true)) }
@@ -166,7 +199,7 @@ fun DspScreen(
                         ),
                 )
                 SharpSlider(
-                    value = eq.gainsDb[band],
+                    value = displayGains.getOrElse(band) { eq.gainsDb[band] },
                     onValueChange = { value ->
                         val stepped = (value * 2).roundToInt() / 2f
                         update {
@@ -178,7 +211,7 @@ fun DspScreen(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "%+.1f".format(eq.gainsDb[band]),
+                    text = "%+.1f".format(displayGains.getOrElse(band) { eq.gainsDb[band] }),
                     style = MaterialTheme.typography.bodyMedium
                         .copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.size(width = 44.dp, height = 24.dp),
@@ -508,21 +541,17 @@ private fun ResetAllDspButton(onReset: () -> Unit) {
         Text(stringResource(R.string.dsp_reset_all))
     }
     if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(stringResource(R.string.dsp_reset_all)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = false
-                    onReset()
-                }) { Text(stringResource(R.string.dsp_reset)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirm = false }) {
-                    Text(stringResource(R.string.dsp_cancel))
-                }
-            },
-        )
+        NavoraDialog(
+    onDismiss = { confirm = false },
+    title = stringResource(R.string.dsp_reset_all),
+    confirmText = stringResource(R.string.dsp_reset),
+    onConfirm = {
+                        confirm = false
+                        onReset()
+                    },
+    dismissText = stringResource(R.string.dsp_cancel),
+    onDismissButton = { confirm = false },
+) {}
     }
 }
 
@@ -670,11 +699,34 @@ private fun PresetRow(
             mutableStateOf(eq.userPresetName ?: "")
         }
         var renameError by rememberSaveable { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { showRename = false },
-            title = { Text(stringResource(R.string.dsp_preset_rename_title)) },
-            text = {
-                Column {
+        NavoraDialog(
+    onDismiss = { showRename = false },
+    title = stringResource(R.string.dsp_preset_rename_title),
+    confirmText = stringResource(R.string.dsp_preset_rename),
+    onConfirm = {
+                            val oldName = eq.userPresetName
+                            val renamed = oldName?.let {
+                                UserPresetManager.rename(settings.userEqPresets, it, name)
+                            }
+                            if (renamed == null || oldName == null) {
+                                // Blank or colliding name: refused, dialog stays.
+                                renameError = true
+                            } else {
+                                val clean = UserEqPreset.sanitizeName(name) ?: oldName
+                                onSettingsChange(
+                                    settings.copy(userEqPresets = renamed).withDsp(
+                                        dsp.copy(
+                                            equalizer = eq.copy(userPresetName = clean),
+                                        ),
+                                    ),
+                                )
+                                showRename = false
+                            }
+                        },
+    dismissText = stringResource(R.string.dsp_cancel),
+    onDismissButton = { showRename = false },
+) {
+Column {
                     OutlinedTextField(
                         value = name,
                         onValueChange = {
@@ -693,80 +745,39 @@ private fun PresetRow(
                         )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val oldName = eq.userPresetName
-                        val renamed = oldName?.let {
-                            UserPresetManager.rename(settings.userEqPresets, it, name)
-                        }
-                        if (renamed == null || oldName == null) {
-                            // Blank or colliding name: refused, dialog stays.
-                            renameError = true
-                        } else {
-                            val clean = UserEqPreset.sanitizeName(name) ?: oldName
-                            onSettingsChange(
-                                settings.copy(userEqPresets = renamed).withDsp(
-                                    dsp.copy(
-                                        equalizer = eq.copy(userPresetName = clean),
-                                    ),
-                                ),
-                            )
-                            showRename = false
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.dsp_preset_rename))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRename = false }) {
-                    Text(stringResource(R.string.dsp_cancel))
-                }
-            },
-        )
+}
     }
     if (showSave) {
         var name by rememberSaveable { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showSave = false },
-            title = { Text(stringResource(R.string.dsp_preset_save_title)) },
-            text = {
-                OutlinedTextField(
+        NavoraDialog(
+    onDismiss = { showSave = false },
+    title = stringResource(R.string.dsp_preset_save_title),
+    confirmText = stringResource(R.string.dsp_save),
+    onConfirm = {
+                            val clean = UserEqPreset.sanitizeName(name)
+                            if (clean != null) {
+                                val preset = UserEqPreset(clean, eq.gainsDb, eq.preampDb)
+                                val presets = (settings.userEqPresets
+                                    .filterNot { it.name == clean } + preset)
+                                    .takeLast(UserEqPreset.MAX_PRESETS)
+                                onSettingsChange(
+                                    settings.copy(userEqPresets = presets).withDsp(
+                                        dsp.copy(equalizer = eq.withUserPreset(preset)),
+                                    ),
+                                )
+                            }
+                            showSave = false
+                        },
+    dismissText = stringResource(R.string.dsp_cancel),
+    onDismissButton = { showSave = false },
+) {
+OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text(stringResource(R.string.dsp_preset_name)) },
                     singleLine = true,
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val clean = UserEqPreset.sanitizeName(name)
-                        if (clean != null) {
-                            val preset = UserEqPreset(clean, eq.gainsDb, eq.preampDb)
-                            val presets = (settings.userEqPresets
-                                .filterNot { it.name == clean } + preset)
-                                .takeLast(UserEqPreset.MAX_PRESETS)
-                            onSettingsChange(
-                                settings.copy(userEqPresets = presets).withDsp(
-                                    dsp.copy(equalizer = eq.withUserPreset(preset)),
-                                ),
-                            )
-                        }
-                        showSave = false
-                    },
-                ) {
-                    Text(stringResource(R.string.dsp_save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSave = false }) {
-                    Text(stringResource(R.string.dsp_cancel))
-                }
-            },
-        )
+}
     }
 }
 

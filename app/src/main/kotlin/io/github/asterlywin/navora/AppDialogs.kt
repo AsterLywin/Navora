@@ -1,5 +1,6 @@
 package io.github.asterlywin.navora
 import androidx.compose.runtime.setValue
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import androidx.compose.runtime.getValue
 
 import android.util.Log
@@ -10,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,40 +111,35 @@ internal fun AddToPlaylistDialog(
     }
 
     if (namingNew) {
-        AlertDialog(
-            onDismissRequest = { namingNew = false },
-            title = { Text(stringResource(R.string.add_to_playlist_new)) },
-            text = {
-                OutlinedTextField(
+        NavoraDialog(
+    onDismiss = { namingNew = false },
+    title = stringResource(R.string.add_to_playlist_new),
+    confirmText = stringResource(R.string.playlist_create_confirm),
+    onConfirm = {
+                            namingNew = false
+                            createAndAdd(newName.trim())
+                        },
+    confirmEnabled = newName.isNotBlank(),
+    dismissText = stringResource(R.string.playlist_create_cancel),
+    onDismissButton = { namingNew = false },
+) {
+OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
                     label = { Text(stringResource(R.string.playlist_name_label)) },
                     singleLine = true,
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        namingNew = false
-                        createAndAdd(newName.trim())
-                    },
-                    enabled = newName.isNotBlank(),
-                ) { Text(stringResource(R.string.playlist_create_confirm)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { namingNew = false }) {
-                    Text(stringResource(R.string.playlist_create_cancel))
-                }
-            },
-        )
+}
         return
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.add_to_playlist_title)) },
-        text = {
-            // Scrollable with a height cap: many playlists must not push the
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.add_to_playlist_title),
+    dismissText = stringResource(R.string.nav_library),
+    onDismissButton = onDismiss,
+) {
+// Scrollable with a height cap: many playlists must not push the
             // dialog off screen. Smart playlists own their contents; only
             // manual ones accept tracks.
             val manual = playlists.filter { !it.isSmart }
@@ -182,14 +177,7 @@ internal fun AddToPlaylistDialog(
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.nav_library))
-            }
-        },
-    )
+}
 }
 
 /** Localized label with carried count for one restore section. */

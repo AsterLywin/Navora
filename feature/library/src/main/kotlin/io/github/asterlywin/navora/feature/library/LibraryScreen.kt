@@ -5,6 +5,17 @@ import android.util.Log
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -66,7 +77,6 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.ViewModule
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.DropdownMenu
@@ -96,11 +106,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -142,6 +156,7 @@ import io.github.asterlywin.navora.core.ui.TrackActionCallbacks
 import io.github.asterlywin.navora.core.ui.TrackListMode
 import io.github.asterlywin.navora.core.ui.TrackMenuActions
 import io.github.asterlywin.navora.core.ui.TrackSelection
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.player.api.PlaybackController
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -826,7 +841,15 @@ fun LibraryScreen(
 
         // Collapsed search: hidden until the shell "search" action (or a
         // live query). Voice + sort/filter stay in the expanded row.
-        if (!trackSelecting && (searchExpanded || state.query.isNotEmpty())) {
+        // AnimatedVisibility in the same Column slot (not a lazy
+        // header): the search field keeps its composition slot, so
+        // focus/keyboard survive the expand animation.
+        AnimatedVisibility(
+            visible = !trackSelecting &&
+                (searchExpanded || state.query.isNotEmpty()),
+            enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -924,7 +947,11 @@ fun LibraryScreen(
             }
         }
 
-        if (!trackSelecting && state.filter.isActive) {
+        AnimatedVisibility(
+            visible = !trackSelecting && state.filter.isActive,
+            enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -966,7 +993,32 @@ fun LibraryScreen(
             onRefresh = pullRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-        when (state.tab) {
+        val tabReducedMotion = rememberReducedMotion()
+        val tabRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        AnimatedContent(
+            targetState = state.tab,
+            transitionSpec = {
+                if (tabReducedMotion) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                    val order = listOf(
+                        LibraryTab.FOLDERS, LibraryTab.GENRES,
+                        LibraryTab.SONGS, LibraryTab.ALBUMS,
+                        LibraryTab.ARTISTS, LibraryTab.YEARS,
+                        LibraryTab.FAVORITES,
+                    )
+                    val forward = order.indexOf(targetState) >
+                        order.indexOf(initialState)
+                    val dir = if (forward xor tabRtl) 1 else -1
+                    (slideInHorizontally(tween(200)) { dir * it / 6 } +
+                        fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(200)) { -dir * it / 6 } +
+                            fadeOut(tween(150)))
+                }
+            },
+            label = "libraryTab",
+        ) { tab ->
+        when (tab) {
             LibraryTab.SONGS -> {
                 if (!songsListOpen && state.query.isEmpty()) {
                     // Reference-player Tracks landing: sub-view rows with counts, in
@@ -1334,6 +1386,7 @@ fun LibraryScreen(
             )
         }
         }
+        }
     }
 }
 
@@ -1562,20 +1615,24 @@ private fun ArtistLetterList(
                         fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (letter in collapsed) 0f else 180f,
+                        animationSpec = tween(180),
+                        label = "letterChevron",
+                    )
                     Icon(
-                        if (letter in collapsed) {
-                            Icons.Filled.ExpandMore
-                        } else {
-                            Icons.Filled.ExpandLess
-                        },
+                        Icons.Filled.ExpandMore,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = chevronRotation
+                        },
                     )
                 }
             }
             if (letter !in collapsed) {
                 listItems(artists, key = { it.key }, contentType = { "group-row" }) { group ->
-                    GroupRow(group, actions)
+                    Box(Modifier.animateItem()) { GroupRow(group, actions) }
                 }
             }
         }
@@ -1680,7 +1737,7 @@ private fun GroupList(
             Modifier.fillMaxSize(),
         ) {
             listItems(groups, key = { it.key }, contentType = { "group-row" }) { group ->
-                GroupRow(group, actions)
+                Box(Modifier.animateItem()) { GroupRow(group, actions) }
             }
         }
         LibraryLayout.CARDS, LibraryLayout.THUMBNAILS -> {
@@ -1703,11 +1760,13 @@ private fun GroupList(
                 ),
             ) {
                 items(groups, key = { it.key }, contentType = { "group-card" }) { group ->
+                    Box(Modifier.animateItem()) {
                     GroupCard(
                         group = group,
                         compact = layout == LibraryLayout.THUMBNAILS,
                         actions = actions,
                     )
+                    }
                 }
             }
         }
@@ -1944,11 +2003,13 @@ private fun GroupMenu(
 
 @Composable
 private fun StatisticsDialog(title: String, stats: LibraryStats, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-            // Nine rows overflow short landscape screens; cap + scroll.
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = title,
+    confirmText = stringResource(R.string.library_close),
+    onConfirm = onDismiss,
+) {
+// Nine rows overflow short landscape screens; cap + scroll.
             val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp
             Column(
                 Modifier
@@ -1971,13 +2032,7 @@ private fun StatisticsDialog(title: String, stats: LibraryStats, onDismiss: () -
                     formatDuration(stats.totalListenedMs),
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.library_close))
-            }
-        },
-    )
+}
 }
 
 @Composable
@@ -3234,9 +3289,13 @@ private fun TrackList(
                     }
                 }
             }
+            val isPlaying by remember(controller) {
+                controller.state.map { it.isPlaying }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = false)
             ProfessionalTrackList(
                 tracks = tracks,
                 currentTrackId = currentTrackId,
+                isPlaying = isPlaying,
                 mode = mode,
                 selection = selection,
                 onModeChange = { setMode(it) },

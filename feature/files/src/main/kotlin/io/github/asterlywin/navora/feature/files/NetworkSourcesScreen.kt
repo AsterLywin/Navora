@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -72,6 +71,7 @@ import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.ScanRules
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.ui.MaskDiscEmblem
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.network.NetworkClient
 import io.github.asterlywin.navora.sources.network.NetworkEntry
@@ -215,11 +215,45 @@ fun RadioContent(
     if (addOpen) {
         var name by rememberSaveable { mutableStateOf("") }
         var url by rememberSaveable { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { addOpen = false },
-            title = { Text(stringResource(R.string.radio_add_station)) },
-            text = {
-                Column {
+        NavoraDialog(
+    onDismiss = { addOpen = false },
+    title = stringResource(R.string.radio_add_station),
+    confirmText = stringResource(R.string.network_save),
+    onConfirm = {
+                        if (!RadioStation.isStreamUrl(url)) {
+                            showMessage(invalidUrlText)
+                        } else {
+                            val station = RadioStation(
+                                NetworkSourceStore.newId(), name, url,
+                            )
+                            store.upsertStation(station)
+                            addOpen = false
+                            // Extensionless stream: probe once for HLS
+                            // (audit 20) and tag the station if it is one.
+                            if (HlsStream.needsSniff(url)) {
+                                scope.launch {
+                                    val (proxyConfig, proxyPassword) =
+                                        proxyProvider()
+                                    if (probeHls(
+                                            url, timeoutMs, userAgent,
+                                            proxyConfig, proxyPassword,
+                                        )
+                                    ) {
+                                        store.upsertStation(
+                                            station.copy(
+                                                mimeType = HlsStream.MIME_TYPE,
+                                            ),
+                                        )
+                                        showMessage(hlsDetectedText)
+                                    }
+                                }
+                            }
+                        }
+                    },
+    dismissText = stringResource(R.string.network_cancel),
+    onDismissButton = { addOpen = false },
+) {
+Column {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -237,55 +271,69 @@ fun RadioContent(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (!RadioStation.isStreamUrl(url)) {
-                        showMessage(invalidUrlText)
-                    } else {
-                        val station = RadioStation(
-                            NetworkSourceStore.newId(), name, url,
-                        )
-                        store.upsertStation(station)
-                        addOpen = false
-                        // Extensionless stream: probe once for HLS
-                        // (audit 20) and tag the station if it is one.
-                        if (HlsStream.needsSniff(url)) {
-                            scope.launch {
-                                val (proxyConfig, proxyPassword) =
-                                    proxyProvider()
-                                if (probeHls(
-                                        url, timeoutMs, userAgent,
-                                        proxyConfig, proxyPassword,
-                                    )
-                                ) {
-                                    store.upsertStation(
-                                        station.copy(
-                                            mimeType = HlsStream.MIME_TYPE,
-                                        ),
-                                    )
-                                    showMessage(hlsDetectedText)
-                                }
-                            }
-                        }
-                    }
-                }) { Text(stringResource(R.string.network_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { addOpen = false }) {
-                    Text(stringResource(R.string.network_cancel))
-                }
-            },
-        )
+}
     }
 
     if (importOpen) {
         var url by rememberSaveable { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { importOpen = false },
-            title = { Text(stringResource(R.string.radio_import_playlist)) },
-            text = {
-                OutlinedTextField(
+        NavoraDialog(
+    onDismiss = { importOpen = false },
+    title = stringResource(R.string.radio_import_playlist),
+    confirmText = stringResource(R.string.network_save),
+    onConfirm = {
+                        importOpen = false
+                        importing = true
+                        scope.launch {
+                            val (proxyConfig, proxyPassword) = proxyProvider()
+                            fetchRadioPlaylist(
+                                url, timeoutMs, userAgent, proxyConfig, proxyPassword,
+                            )
+                                .onSuccess { imported ->
+                                    // Probe extensionless entries for HLS,
+                                    // bounded to the first 32 (audit 20).
+                                    val withMime = coroutineScope {
+                                        imported.mapIndexed { index, (name, url) ->
+                                            async {
+                                                val mime = if (
+                                                    index < 32 &&
+                                                    HlsStream.needsSniff(url) &&
+                                                    probeHls(
+                                                        url, timeoutMs,
+                                                        userAgent, proxyConfig,
+                                                        proxyPassword,
+                                                    )
+                                                ) {
+                                                    HlsStream.MIME_TYPE
+                                                } else {
+                                                    null
+                                                }
+                                                Triple(name, url, mime)
+                                            }
+                                        }.awaitAll()
+                                    }
+                                    val added = store
+                                        .importStationsWithMime(withMime)
+                                    showMessage(
+                                        if (added > 0) {
+                                            importDoneText.format(added)
+                                        } else {
+                                            importEmptyText
+                                        },
+                                    )
+                                }
+                                .onFailure { error ->
+                                    showMessage(
+                                        errorTexts[errorKindOf(error)]
+                                            ?: errorTexts.getValue(NetworkErrorKind.UNKNOWN),
+                                    )
+                                }
+                            importing = false
+                        }
+                    },
+    dismissText = stringResource(R.string.network_cancel),
+    onDismissButton = { importOpen = false },
+) {
+OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
                     label = { Text(stringResource(R.string.radio_playlist_url)) },
@@ -293,65 +341,7 @@ fun RadioContent(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    importOpen = false
-                    importing = true
-                    scope.launch {
-                        val (proxyConfig, proxyPassword) = proxyProvider()
-                        fetchRadioPlaylist(
-                            url, timeoutMs, userAgent, proxyConfig, proxyPassword,
-                        )
-                            .onSuccess { imported ->
-                                // Probe extensionless entries for HLS,
-                                // bounded to the first 32 (audit 20).
-                                val withMime = coroutineScope {
-                                    imported.mapIndexed { index, (name, url) ->
-                                        async {
-                                            val mime = if (
-                                                index < 32 &&
-                                                HlsStream.needsSniff(url) &&
-                                                probeHls(
-                                                    url, timeoutMs,
-                                                    userAgent, proxyConfig,
-                                                    proxyPassword,
-                                                )
-                                            ) {
-                                                HlsStream.MIME_TYPE
-                                            } else {
-                                                null
-                                            }
-                                            Triple(name, url, mime)
-                                        }
-                                    }.awaitAll()
-                                }
-                                val added = store
-                                    .importStationsWithMime(withMime)
-                                showMessage(
-                                    if (added > 0) {
-                                        importDoneText.format(added)
-                                    } else {
-                                        importEmptyText
-                                    },
-                                )
-                            }
-                            .onFailure { error ->
-                                showMessage(
-                                    errorTexts[errorKindOf(error)]
-                                        ?: errorTexts.getValue(NetworkErrorKind.UNKNOWN),
-                                )
-                            }
-                        importing = false
-                    }
-                }) { Text(stringResource(R.string.network_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { importOpen = false }) {
-                    Text(stringResource(R.string.network_cancel))
-                }
-            },
-        )
+}
     }
 }
 
@@ -772,21 +762,38 @@ private fun SourceFormDialog(
         return config.takeIf { it.isValid }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                stringResource(
-                    if (initial == null) {
-                        R.string.network_add_source
-                    } else {
-                        R.string.network_edit_source
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(
+                        if (initial == null) {
+                            R.string.network_add_source
+                        } else {
+                            R.string.network_edit_source
+                        },
+                    ),
+    extraActions = {
+    TextButton(onClick = {
+                        val config = buildConfig()
+                        if (config == null) {
+                            showMessage(invalidText)
+                        } else {
+                            onTest(config, password.takeIf { it.isNotEmpty() })
+                        }
+                    }) { Text(stringResource(R.string.network_test)) }
+    },
+    confirmText = stringResource(R.string.network_save),
+    onConfirm = {
+                        val config = buildConfig()
+                        if (config == null) {
+                            showMessage(invalidText)
+                        } else {
+                            onSave(config, password.takeIf { it.isNotEmpty() })
+                        }
                     },
-                ),
-            )
-        },
-        text = {
-            Column(
+    dismissText = stringResource(R.string.network_cancel),
+    onDismissButton = onDismiss,
+) {
+Column(
                 Modifier
                     .heightIn(
                         max = minOf(
@@ -929,33 +936,7 @@ private fun SourceFormDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        },
-        confirmButton = {
-            Row {
-                TextButton(onClick = {
-                    val config = buildConfig()
-                    if (config == null) {
-                        showMessage(invalidText)
-                    } else {
-                        onTest(config, password.takeIf { it.isNotEmpty() })
-                    }
-                }) { Text(stringResource(R.string.network_test)) }
-                TextButton(onClick = {
-                    val config = buildConfig()
-                    if (config == null) {
-                        showMessage(invalidText)
-                    } else {
-                        onSave(config, password.takeIf { it.isNotEmpty() })
-                    }
-                }) { Text(stringResource(R.string.network_save)) }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.network_cancel))
-            }
-        },
-    )
+}
 }
 
 /**

@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.feature.nowplaying
 
 import androidx.compose.foundation.clickable
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -113,11 +113,23 @@ internal fun PasteLyricsDialog(
 ) {
     var text by remember { mutableStateOf(initialText) }
     val parsed = remember(text) { LrcParser.parse(text) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.lyrics_paste_title)) },
-        text = {
-            Column {
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.lyrics_paste_title),
+    extraActions = {
+    if (hasSaved) {
+                        TextButton(onClick = onDelete) {
+                            Text(stringResource(R.string.lyrics_editor_delete))
+                        }
+                    }
+    },
+    confirmText = stringResource(R.string.lyrics_editor_save),
+    onConfirm = { onSave(text.trim()) },
+    confirmEnabled = parsed.lines.isNotEmpty(),
+    dismissText = stringResource(R.string.lyrics_save_cancel),
+    onDismissButton = onDismiss,
+) {
+Column {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -143,26 +155,7 @@ internal fun PasteLyricsDialog(
                     )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onSave(text.trim()) },
-                enabled = parsed.lines.isNotEmpty(),
-            ) { Text(stringResource(R.string.lyrics_editor_save)) }
-        },
-        dismissButton = {
-            Row {
-                if (hasSaved) {
-                    TextButton(onClick = onDelete) {
-                        Text(stringResource(R.string.lyrics_editor_delete))
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.lyrics_save_cancel))
-                }
-            }
-        },
-    )
+}
 }
 
 /**
@@ -183,11 +176,15 @@ fun SyncEditorDialog(
         block()
         revision++
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.lyrics_sync_title)) },
-        text = {
-            Column {
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.lyrics_sync_title),
+    confirmText = stringResource(R.string.lyrics_editor_save),
+    onConfirm = { onSave(state.toLrc()) },
+    dismissText = stringResource(R.string.lyrics_save_cancel),
+    onDismissButton = onDismiss,
+) {
+Column {
                 Text(
                     text = stringResource(R.string.lyrics_sync_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -266,18 +263,7 @@ fun SyncEditorDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(state.toLrc()) }) {
-                Text(stringResource(R.string.lyrics_editor_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.lyrics_save_cancel))
-            }
-        },
-    )
+}
 }
 
 /** Import / paste / sync-editor entry row (fa/en strings). */

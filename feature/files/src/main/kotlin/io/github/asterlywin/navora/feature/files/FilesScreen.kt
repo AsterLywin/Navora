@@ -16,6 +16,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -65,7 +72,6 @@ import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
@@ -142,6 +148,7 @@ import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.ArtworkPlaceholder
 import io.github.asterlywin.navora.core.ui.CrackDivider
 import io.github.asterlywin.navora.core.ui.DiscEmblem
@@ -150,6 +157,7 @@ import io.github.asterlywin.navora.core.ui.NavoraPullToRefresh
 import io.github.asterlywin.navora.core.ui.clearArtworkCache
 import io.github.asterlywin.navora.core.ui.formatDuration
 import io.github.asterlywin.navora.core.ui.rememberTagEditWithConsent
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.sources.local.SafEntry
 import io.github.asterlywin.navora.sources.local.SafLibrary
@@ -780,7 +788,37 @@ fun FilesScreen(
                 Spacer(Modifier.size(12.dp))
             }
 
-            if (networkStore != null && level == null && sourcesTab == 1) {
+            // Folder/tab navigation: directional slide+fade by
+            // stack depth (tab order at roots), mirrored in RTL.
+            val filesReducedMotion = rememberReducedMotion()
+            val filesRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            AnimatedContent(
+                targetState = Triple(stack.size, sourcesTab, level?.documentUri),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = {
+                    if (filesReducedMotion) {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    } else {
+                        val forward = if (targetState.first != initialState.first) {
+                            targetState.first > initialState.first
+                        } else {
+                            targetState.second > initialState.second
+                        }
+                        val dir = if (forward xor filesRtl) 1 else -1
+                        (slideInHorizontally(tween(220)) { dir * it / 6 } +
+                            fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(220)) { -dir * it / 6 } +
+                                fadeOut(tween(170)))
+                    }
+                },
+                label = "filesFolder",
+            ) { target ->
+            // Retained for the exit frame when returning to roots.
+            val shownLevel = level
+            Column(Modifier.fillMaxSize()) {
+            if (networkStore != null && target.first == 0 &&
+                target.second == 1
+            ) {
                 RadioContent(
                     store = networkStore,
                     controller = controller,
@@ -791,7 +829,9 @@ fun FilesScreen(
                         scope.launch { snackbar.showSnackbar(message) }
                     },
                 )
-            } else if (networkStore != null && level == null && sourcesTab == 2) {
+            } else if (networkStore != null && target.first == 0 &&
+                target.second == 2
+            ) {
                 NetworkContent(
                     store = networkStore,
                     controller = controller,
@@ -805,7 +845,7 @@ fun FilesScreen(
                         scope.launch { snackbar.showSnackbar(message) }
                     },
                 )
-            } else if (level == null) {
+            } else if (target.first == 0) {
                 Button(onClick = { addFolderLauncher.launch(null) }) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null)
                     Spacer(Modifier.size(8.dp))
@@ -836,7 +876,7 @@ fun FilesScreen(
                         val hasPermission = rootPermissions[root] ?: true
                         val count = rootCounts[root] ?: 0
                         Row(
-                            Modifier
+                            Modifier.animateItem()
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
                                 .clip(RoundedCornerShape(6.dp))
@@ -940,7 +980,7 @@ fun FilesScreen(
                         itemsIndexed(visibleEntries, key = { _, it -> it.uri }) { _, entry ->
                             val selected = entry.uri in selectedUris
                             Row(
-                                Modifier
+                                Modifier.animateItem()
                                     .fillMaxWidth()
                                     .background(
                                         if (selected) {
@@ -956,12 +996,12 @@ fun FilesScreen(
                                                     toggleSelection(entry)
                                                 entry.isDirectory ->
                                                     stack = stack + BrowseLevel(
-                                                        level.rootUri,
+                                                        shownLevel?.rootUri.orEmpty(),
                                                         entry.uri,
                                                         entry.name,
                                                     )
                                                 entry.isAudio() ->
-                                                    playEntry(entry, level.rootUri)
+                                                    playEntry(entry, shownLevel?.rootUri.orEmpty())
                                             }
                                         },
                                         onLongClick = { toggleSelection(entry) },
@@ -1042,7 +1082,7 @@ fun FilesScreen(
                                             sizeBytes = entry.sizeBytes,
                                             mimeType = entry.mimeType,
                                             source = TrackSource.SAF,
-                                            sourceRoot = level.rootUri,
+                                            sourceRoot = shownLevel?.rootUri.orEmpty(),
                                         )
                                     }) {
                                         Icon(
@@ -1059,86 +1099,78 @@ fun FilesScreen(
                 }
                 }
             }
+            }
+            }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 
     if (showCreateFolder && level != null) {
         var folderName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showCreateFolder = false },
-            title = { Text(stringResource(R.string.files_create_folder)) },
-            text = {
-                OutlinedTextField(
+        NavoraDialog(
+    onDismiss = { showCreateFolder = false },
+    title = stringResource(R.string.files_create_folder),
+    confirmText = stringResource(R.string.files_create),
+    onConfirm = {
+                            val name = folderName
+                            showCreateFolder = false
+                            scope.launch {
+                                safLibrary.createDirectory(
+                                    level.rootUri,
+                                    level.documentUri,
+                                    name,
+                                ).onSuccess {
+                                    reloadCounter++
+                                    snackbar.showSnackbar(folderCreatedText)
+                                }.onFailure { error ->
+                                    Log.e(TAG, "Create folder failed", error)
+                                    snackbar.showSnackbar(folderCreateFailedText)
+                                }
+                            }
+                        },
+    confirmEnabled = folderName.isNotBlank(),
+    dismissText = stringResource(R.string.files_recent_cancel),
+    onDismissButton = { showCreateFolder = false },
+) {
+OutlinedTextField(
                     value = folderName,
                     onValueChange = { folderName = it },
                     label = { Text(stringResource(R.string.files_folder_name)) },
                     singleLine = true,
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val name = folderName
-                        showCreateFolder = false
-                        scope.launch {
-                            safLibrary.createDirectory(
-                                level.rootUri,
-                                level.documentUri,
-                                name,
-                            ).onSuccess {
-                                reloadCounter++
-                                snackbar.showSnackbar(folderCreatedText)
-                            }.onFailure { error ->
-                                Log.e(TAG, "Create folder failed", error)
-                                snackbar.showSnackbar(folderCreateFailedText)
-                            }
-                        }
-                    },
-                    enabled = folderName.isNotBlank(),
-                ) { Text(stringResource(R.string.files_create)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateFolder = false }) {
-                    Text(stringResource(R.string.files_recent_cancel))
-                }
-            },
-        )
+}
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text(stringResource(R.string.files_delete_confirm_title)) },
-            text = {
-                Text(
+        NavoraDialog(
+    onDismiss = { showDeleteConfirm = false },
+    title = stringResource(R.string.files_delete_confirm_title),
+    confirmText = stringResource(R.string.files_select_delete),
+    onConfirm = {
+                        showDeleteConfirm = false
+                        deleteSelected()
+                    },
+    dismissText = stringResource(R.string.files_recent_cancel),
+    onDismissButton = { showDeleteConfirm = false },
+) {
+Text(
                     stringResource(
                         R.string.files_delete_confirm_text,
                         selectedEntries.size,
                     ),
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showDeleteConfirm = false
-                    deleteSelected()
-                }) { Text(stringResource(R.string.files_select_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(stringResource(R.string.files_recent_cancel))
-                }
-            },
-        )
+}
     }
 
     if (showPlaylistPicker && level != null) {
         var newPlaylistName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showPlaylistPicker = false },
-            title = { Text(stringResource(R.string.files_select_playlist)) },
-            text = {
-                Column(
+        NavoraDialog(
+    onDismiss = { showPlaylistPicker = false },
+    title = stringResource(R.string.files_select_playlist),
+    dismissText = stringResource(R.string.files_recent_cancel),
+    onDismissButton = { showPlaylistPicker = false },
+) {
+Column(
                     Modifier
                         .heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState()),
@@ -1194,14 +1226,7 @@ fun FilesScreen(
                         enabled = newPlaylistName.isNotBlank(),
                     ) { Text(stringResource(R.string.files_new_playlist)) }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showPlaylistPicker = false }) {
-                    Text(stringResource(R.string.files_recent_cancel))
-                }
-            },
-        )
+}
     }
 
     infoTrack?.let { track ->
@@ -2638,13 +2663,13 @@ private fun InternetCoverPickerDialog(
     onDismiss: () -> Unit,
     onPick: (CoverCandidate) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(stringResource(R.string.tag_internet_cover_title))
-        },
-        text = {
-            Column(
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.tag_internet_cover_title),
+    dismissText = stringResource(R.string.info_close),
+    onDismissButton = onDismiss,
+) {
+Column(
                 Modifier.fillMaxWidth()
                     .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState()),
@@ -2741,14 +2766,7 @@ private fun InternetCoverPickerDialog(
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.info_close))
-            }
-        },
-    )
+}
 }
 
 private const val TAG = "FilesScreen"

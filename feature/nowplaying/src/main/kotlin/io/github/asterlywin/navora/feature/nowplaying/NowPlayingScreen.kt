@@ -3,6 +3,13 @@ package io.github.asterlywin.navora.feature.nowplaying
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -89,6 +96,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -173,7 +181,10 @@ import io.github.asterlywin.navora.core.ui.PlaybackPositionSample
 import io.github.asterlywin.navora.core.ui.elapsedWholeSeconds
 import io.github.asterlywin.navora.core.ui.rememberInterpolatedPositionState
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
+import io.github.asterlywin.navora.core.ui.AnimatedOverlay
+import io.github.asterlywin.navora.core.ui.pulseOnChange
 import io.github.asterlywin.navora.core.ui.rememberSkipSlideState
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.player.api.PlaybackController
 import io.github.asterlywin.navora.player.api.RepeatMode
 import io.github.asterlywin.navora.core.lyrics.LrcParser
@@ -186,7 +197,6 @@ import io.github.asterlywin.navora.core.lyrics.OnlineLyricsCandidate
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsError
 import io.github.asterlywin.navora.core.lyrics.OnlineLyricsResult
 import android.net.Uri
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -417,9 +427,12 @@ fun NowPlayingScreen(
     // cover exits left, enters from right — physical LTR transport
     // order in every language). Flip CAROUSEL_FORWARD_SIGN alone if
     // the preview verdict ever reverses it.
-    val dragOffset = remember {
-        androidx.compose.animation.core.Animatable(0f)
-    }
+    // Synchronous float state, written in the pointer event:
+    // Animatable + scope.launch { snapTo() } per touch sample
+    // queued a coroutine per move and the cover trailed the
+    // finger (same lag class as the player sheet close).
+    val dragOffset = remember { mutableFloatStateOf(0f) }
+    var dragSettleGeneration by remember { mutableStateOf(0) }
     var dragCommitTrackId by remember { mutableStateOf<Long?>(null) }
     var lastCarouselIndex by remember { mutableStateOf(state.currentIndex) }
     var lastCarouselTrackId by remember { mutableStateOf(track?.id) }
@@ -445,13 +458,13 @@ fun NowPlayingScreen(
     // changes with the AnimatedContent transition suppressed (the
     // peeked neighbor is already centered — no snap, no double anim).
     // Drag offset is read ONLY behind derived gates / in layer
-    // lambdas: reading dragOffset.value in composition recomposed
+    // lambdas: reading dragOffset.floatValue in composition recomposed
     // this whole screen on every drag frame (carousel hitch).
     val dragActiveState = remember {
-        derivedStateOf { dragOffset.value != 0f }
+        derivedStateOf { dragOffset.floatValue != 0f }
     }
     val dragNextState = remember {
-        derivedStateOf { dragOffset.value < 0f }
+        derivedStateOf { dragOffset.floatValue < 0f }
     }
     val neighborTrack = carouselNeighbor(
         queue = state.queue,
@@ -562,6 +575,7 @@ fun NowPlayingScreen(
                         if (track.isFavorite) Icons.Filled.Favorite
                         else Icons.Filled.FavoriteBorder,
                         contentDescription = stringResource(R.string.nowplaying_favorite),
+                        modifier = Modifier.pulseOnChange(track.isFavorite),
                         tint = if (track.isFavorite) {
                             NavoraIdentity.LiveRed
                         } else {
@@ -635,7 +649,21 @@ fun NowPlayingScreen(
                 Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
-                if (showLyricsTab) {
+                AnimatedContent(
+                    targetState = showLyricsTab,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        (fadeIn(tween(200)) + scaleIn(
+                            initialScale = 0.97f,
+                            animationSpec = tween(200),
+                        )) togetherWith (fadeOut(tween(160)) + scaleOut(
+                            targetScale = 0.97f,
+                            animationSpec = tween(160),
+                        ))
+                    },
+                    label = "coverLyrics",
+                ) { lyricsShown ->
+                if (lyricsShown) {
                     LyricsContent(
                         track = track,
                         positionSampleState = positionSampleState,
@@ -720,7 +748,7 @@ fun NowPlayingScreen(
                                     .graphicsLayer {
                                         // Layer-phase reads only: the
                                         // drag never recomposes.
-                                        val rawDragPx = dragOffset.value
+                                        val rawDragPx = dragOffset.floatValue
                                         val sign =
                                             if (rawDragPx < 0f) 1f else -1f
                                         val effectiveDragPx =
@@ -753,7 +781,7 @@ fun NowPlayingScreen(
                             contentKey = { it.id },
                             modifier = Modifier
                                 .graphicsLayer {
-                                    val rawDragPx = dragOffset.value
+                                    val rawDragPx = dragOffset.floatValue
                                     val effectiveDragPx =
                                         carouselEffectiveOffsetPx(
                                             rawDragPx, hasNeighbor,
@@ -806,10 +834,9 @@ fun NowPlayingScreen(
                                                     )
                                                 },
                                                 onDrag = { dxPx ->
-                                                    scope.launch {
-                                                        dragOffset
-                                                            .snapTo(dxPx)
-                                                    }
+                                                    dragSettleGeneration++
+                                                    dragOffset.floatValue =
+                                                        dxPx
                                                 },
                                                 onRelease = {
                                                     dxPx, velocityX ->
@@ -835,10 +862,15 @@ fun NowPlayingScreen(
                                                                 velocityXPxPerSec =
                                                                     velocityX,
                                                             )
+                                                    val generation =
+                                                        ++dragSettleGeneration
                                                     scope.launch {
                                                         if (commit) {
-                                                            dragOffset
-                                                                .animateTo(
+                                                            animate(
+                                                                initialValue =
+                                                                    dragOffset
+                                                                        .floatValue,
+                                                                targetValue =
                                                                     if (next) {
                                                                         -(coverWidthPx +
                                                                             carouselGapPx)
@@ -846,8 +878,17 @@ fun NowPlayingScreen(
                                                                         coverWidthPx +
                                                                             carouselGapPx
                                                                     },
+                                                                animationSpec =
                                                                     tween(200),
-                                                                )
+                                                            ) { value, _ ->
+                                                                if (generation ==
+                                                                    dragSettleGeneration
+                                                                ) {
+                                                                    dragOffset
+                                                                        .floatValue =
+                                                                        value
+                                                                }
+                                                            }
                                                             dragCommitTrackId =
                                                                 neighbor?.id
                                                             if (next) {
@@ -858,17 +899,24 @@ fun NowPlayingScreen(
                                                                     .previous()
                                                             }
                                                             dragOffset
-                                                                .snapTo(0f)
+                                                                .floatValue = 0f
                                                         } else {
-                                                            dragOffset
-                                                                .animateTo(
-                                                                    0f,
-                                                                    androidx
-                                                                        .compose
-                                                                        .animation
-                                                                        .core
-                                                                        .spring(),
-                                                                )
+                                                            animate(
+                                                                initialValue =
+                                                                    dragOffset
+                                                                        .floatValue,
+                                                                targetValue = 0f,
+                                                                animationSpec =
+                                                                    spring(),
+                                                            ) { value, _ ->
+                                                                if (generation ==
+                                                                    dragSettleGeneration
+                                                                ) {
+                                                                    dragOffset
+                                                                        .floatValue =
+                                                                        value
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 },
@@ -889,6 +937,7 @@ fun NowPlayingScreen(
                         }
                         }
                     }
+                }
                 }
             }
 
@@ -1079,6 +1128,7 @@ fun NowPlayingScreen(
                     Icon(
                         if (hasBookmark) Icons.Filled.Bookmark
                         else Icons.Filled.BookmarkBorder,
+                        modifier = Modifier.pulseOnChange(hasBookmark),
                         contentDescription = if (hasBookmark) {
                             removeBookmarkLabel
                         } else {
@@ -1095,11 +1145,25 @@ fun NowPlayingScreen(
                     Modifier.weight(1f).padding(horizontal = 4.dp)
                         .graphicsLayer {
                             // Title identity shifts partially with drag.
-                            translationX = dragOffset.value / 4f
+                            translationX = dragOffset.floatValue / 4f
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                  if (inlineLyrics && lyricsAvailable && !showLyricsTab) {
+                  AnimatedContent(
+                    targetState = inlineLyrics && lyricsAvailable &&
+                        !showLyricsTab,
+                    transitionSpec = {
+                        (fadeIn(tween(200)) + scaleIn(
+                            initialScale = 0.97f,
+                            animationSpec = tween(200),
+                        )) togetherWith (fadeOut(tween(160)) + scaleOut(
+                            targetScale = 0.97f,
+                            animationSpec = tween(160),
+                        ))
+                    },
+                    label = "inlineLyricsTitle",
+                  ) { showInline ->
+                  if (showInline) {
                     InlineLyrics(
                         track = track,
                         positionSampleState = positionSampleState,
@@ -1119,6 +1183,16 @@ fun NowPlayingScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                    // Marquee starts only after the carousel
+                    // transition settles, so it never fights the
+                    // slide/fade for the same pixels.
+                    var marqueeReady by remember(shown.id) {
+                        mutableStateOf(false)
+                    }
+                    LaunchedEffect(shown.id) {
+                        delay(CAROUSEL_DURATION_MS + 100L)
+                        marqueeReady = true
+                    }
                     Text(
                         text = shown.title,
                         fontSize = skin.playerTitleSp.sp,
@@ -1126,7 +1200,11 @@ fun NowPlayingScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.basicMarquee(),
+                        modifier = if (marqueeReady) {
+                            Modifier.basicMarquee()
+                        } else {
+                            Modifier
+                        },
                     )
                     state.streamTitle?.takeIf { it.isNotBlank() }
                         ?.let { liveTitle ->
@@ -1170,6 +1248,7 @@ fun NowPlayingScreen(
                         )
                     }
                     }
+                  }
                   }
                   }
                     if (skin.playerShowStatsLine &&
@@ -1598,20 +1677,28 @@ fun NowPlayingScreen(
 
     // W7 dedicated managers as full-screen overlays (audit G12) when the
     // host does not provide its own navigation for them.
-    if (bookmarksOpen && repository != null) {
+    AnimatedOverlay(
+        target = if (bookmarksOpen && repository != null) true else null,
+        modifier = Modifier.fillMaxSize(),
+    ) {
         androidx.compose.material3.Surface(
             Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
+            repository?.let { repo ->
             BookmarkManagerScreen(
                 controller = controller,
-                repository = repository,
+                repository = repo,
                 onBack = { bookmarksOpen = false },
                 trackActions = trackActions,
             )
+            }
         }
     }
-    if (queueOpen) {
+    AnimatedOverlay(
+        target = if (queueOpen) true else null,
+        modifier = Modifier.fillMaxSize(),
+    ) {
         androidx.compose.material3.Surface(
             Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
@@ -1917,7 +2004,8 @@ private fun InlineLyrics(
     val current = doc?.lines?.getOrNull(active)
     val instrumental = gate.instrumental
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 88.dp),
+        Modifier.fillMaxWidth().heightIn(min = 88.dp)
+            .animateContentSize(tween(200)),
         contentAlignment = Alignment.Center,
     ) {
         if (instrumental || current == null) {
@@ -1967,28 +2055,44 @@ private fun InlineLyrics(
                     null
                 }
             }
-            val translation = aligned?.byOriginalIndex?.getOrNull(active)
-            val next = doc.lines.getOrNull(active + 1)?.text.orEmpty()
+            // Line change: fade + small vertical slide keyed by
+            // line index; the outgoing line keeps its own text
+            // (derived from the transition index, not live state).
+            // Karaoke word timing inside the active line is
+            // untouched.
+            AnimatedContent(
+                targetState = active,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + slideInVertically(
+                        tween(200),
+                    ) { it / 4 }) togetherWith (fadeOut(tween(160)) +
+                        slideOutVertically(tween(160)) { -it / 4 })
+                },
+                label = "inlineLyricLine",
+            ) { lineIndex ->
+            val line = doc.lines.getOrNull(lineIndex) ?: current
+            val translation = aligned?.byOriginalIndex?.getOrNull(lineIndex)
+            val next = doc.lines.getOrNull(lineIndex + 1)?.text.orEmpty()
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides if (
-                        isRtlText(current.text)
+                        isRtlText(line.text)
                     ) {
                         LayoutDirection.Rtl
                     } else {
                         LayoutDirection.Ltr
                     },
                 ) {
-                    if (wordByWord && current.timeMs != null) {
-                        val sung = gate.sungWordCount
-                        val words = remember(current) {
-                            if (current.words.isNotEmpty()) {
-                                current.words.map { it.text }
+                    if (wordByWord && line.timeMs != null) {
+                        val sung = if (lineIndex == active) gate.sungWordCount else Int.MAX_VALUE
+                        val words = remember(line) {
+                            if (line.words.isNotEmpty()) {
+                                line.words.map { it.text }
                             } else {
-                                current.text.split(WHITESPACE_REGEX)
+                                line.text.split(WHITESPACE_REGEX)
                                     .filter { it.isNotEmpty() }
                             }
                         }
@@ -2010,7 +2114,7 @@ private fun InlineLyrics(
                         )
                     } else {
                         Text(
-                            text = current.text,
+                            text = line.text,
                             fontSize = 18.sp,
                             lineHeight = 24.sp,
                             fontWeight = FontWeight.Bold,
@@ -2060,6 +2164,7 @@ private fun InlineLyrics(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -2664,25 +2769,29 @@ private fun LyricsContent(
                     }
                 }
                 pendingSave?.let { pending ->
-                    AlertDialog(
-                        onDismissRequest = { if (!saveBusy) pendingSave = null },
-                        title = {
-                            Text(
-                                stringResource(
-                                    when (pending.kind) {
-                                        LyricsSaveKind.EMBED ->
-                                            R.string.lyrics_embed_title
-                                        LyricsSaveKind.EMBED_TRANSLATION ->
-                                            R.string
-                                                .lyrics_embed_translation_title
-                                        LyricsSaveKind.SIDECAR ->
-                                            R.string.lyrics_save_lrc_title
+                    NavoraDialog(
+    onDismiss = { if (!saveBusy) pendingSave = null },
+    title = stringResource(
+                                        when (pending.kind) {
+                                            LyricsSaveKind.EMBED ->
+                                                R.string.lyrics_embed_title
+                                            LyricsSaveKind.EMBED_TRANSLATION ->
+                                                R.string
+                                                    .lyrics_embed_translation_title
+                                            LyricsSaveKind.SIDECAR ->
+                                                R.string.lyrics_save_lrc_title
+                                        },
+                                    ),
+    confirmText = stringResource(R.string.lyrics_save_confirm),
+    onConfirm = {
+                                        pendingSave = null
+                                        confirmSave(pending)
                                     },
-                                ),
-                            )
-                        },
-                        text = {
-                            Text(
+    confirmEnabled = !saveBusy,
+    dismissText = stringResource(R.string.lyrics_save_cancel),
+    onDismissButton = { pendingSave = null },
+) {
+Text(
                                 if (pending.kind ==
                                     LyricsSaveKind.EMBED_TRANSLATION
                                 ) {
@@ -2707,24 +2816,7 @@ private fun LyricsContent(
                                     pending.targetName,
                                 ),
                             )
-                        },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    pendingSave = null
-                                    confirmSave(pending)
-                                },
-                                enabled = !saveBusy,
-                            ) {
-                                Text(stringResource(R.string.lyrics_save_confirm))
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { pendingSave = null }) {
-                                Text(stringResource(R.string.lyrics_save_cancel))
-                            }
-                        },
-                    )
+}
                 }
                 if (repository != null) {
                     UserLyricsActions(
@@ -2954,30 +3046,52 @@ private fun LyricsContent(
                                 LayoutDirection.Ltr
                             },
                         ) {
+                        // Highlight fades (150ms) between lines
+                        // instead of snapping; auto-scroll unchanged.
+                        val lineBackground by animateColorAsState(
+                            targetValue = if (isActive) {
+                                NavoraIdentity.LiveRed.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.background
+                                    .copy(alpha = 0f)
+                            },
+                            animationSpec = tween(150),
+                            label = "lyricLineHighlight",
+                        )
+                        val lineTextColor by animateColorAsState(
+                            targetValue = if (isActive) {
+                                NavoraIdentity.LiveRed
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = tween(150),
+                            label = "lyricLineColor",
+                        )
+                        val barAlpha by animateFloatAsState(
+                            targetValue = if (isActive) 1f else 0f,
+                            animationSpec = tween(150),
+                            label = "lyricLineBar",
+                        )
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(
-                                    if (isActive) {
-                                        NavoraIdentity.LiveRed.copy(alpha = 0.14f)
-                                    } else {
-                                        MaterialTheme.colorScheme.background
-                                            .copy(alpha = 0f)
-                                    },
-                                )
+                                .background(lineBackground)
                                 .clickable(enabled = line.timeMs != null) {
                                     line.timeMs?.let(onSeek)
                                 }
                                 .padding(horizontal = 20.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (isActive) {
+                            Box(
+                                Modifier
+                                    .size(width = 13.dp, height = 22.dp)
+                                    .graphicsLayer { alpha = barAlpha },
+                            ) {
                                 Box(
                                     Modifier
                                         .size(width = 3.dp, height = 22.dp)
                                         .background(NavoraIdentity.LiveRed),
                                 )
-                                Spacer(Modifier.size(10.dp))
                             }
                             Column(Modifier.weight(1f)) {
                             if (showOriginal) {
@@ -3016,11 +3130,7 @@ private fun LyricsContent(
                                     } else {
                                         FontWeight.Normal
                                     },
-                                    color = if (isActive) {
-                                        NavoraIdentity.LiveRed
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                    color = lineTextColor,
                                 )
                             }
                             }
@@ -3127,36 +3237,47 @@ private fun LyricsTranslationEditor(
         LyricsTranslationAligner.align(original, text, shift)
     }
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = {
-                Text(stringResource(R.string.lyrics_translation_delete))
-            },
-            text = {
-                Text(
+        NavoraDialog(
+    onDismiss = { confirmDelete = false },
+    title = stringResource(R.string.lyrics_translation_delete),
+    confirmText = stringResource(R.string.lyrics_translation_delete),
+    onConfirm = onDelete,
+    dismissText = stringResource(R.string.lyrics_save_cancel),
+    onDismissButton = { confirmDelete = false },
+) {
+Text(
                     stringResource(
                         R.string.lyrics_translation_delete_confirm,
                     ),
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = onDelete) {
-                    Text(stringResource(R.string.lyrics_translation_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
-                    Text(stringResource(R.string.lyrics_save_cancel))
-                }
-            },
-        )
+}
         return
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.lyrics_translation_title)) },
-        text = {
-            Column(
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.lyrics_translation_title),
+    extraActions = {
+    if (hasExisting) {
+                        TextButton(onClick = { confirmDelete = true }) {
+                            Text(
+                                stringResource(R.string.lyrics_translation_delete),
+                                color = NavoraIdentity.LiveRed,
+                            )
+                        }
+                    }
+    },
+    confirmText = stringResource(R.string.lyrics_translation_save),
+    onConfirm = {
+                        if (text.isBlank() && hasExisting) {
+                            confirmDelete = true
+                        } else {
+                            onSave(text, shift)
+                        }
+                    },
+    dismissText = stringResource(R.string.lyrics_save_cancel),
+    onDismissButton = onDismiss,
+) {
+Column(
                 Modifier.verticalScroll(
                     androidx.compose.foundation.rememberScrollState(),
                 ),
@@ -3257,36 +3378,7 @@ private fun LyricsTranslationEditor(
                         )
                     }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (text.isBlank() && hasExisting) {
-                        confirmDelete = true
-                    } else {
-                        onSave(text, shift)
-                    }
-                },
-            ) {
-                Text(stringResource(R.string.lyrics_translation_save))
-            }
-        },
-        dismissButton = {
-            Row {
-                if (hasExisting) {
-                    TextButton(onClick = { confirmDelete = true }) {
-                        Text(
-                            stringResource(R.string.lyrics_translation_delete),
-                            color = NavoraIdentity.LiveRed,
-                        )
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.lyrics_save_cancel))
-                }
-            }
-        },
-    )
+}
 }
 
 @Composable

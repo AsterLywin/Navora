@@ -1,6 +1,13 @@
 package io.github.asterlywin.navora.feature.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -63,7 +70,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,6 +91,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
@@ -125,8 +133,10 @@ import io.github.asterlywin.navora.core.settingsschema.effectiveStartAction
 import io.github.asterlywin.navora.core.settingsschema.ThemeMode
 import io.github.asterlywin.navora.core.settingsschema.UserAgentChoice
 import io.github.asterlywin.navora.core.ui.CrackDivider
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.MaskEmblem
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 
 // ---------------------------------------------------------------------------
 // Settings tree model (W5): pages hold groups (subsection headers) of leaves.
@@ -2637,7 +2647,30 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp),
     ) {
         Spacer(Modifier.size(16.dp))
-        if (currentPage == null) {
+        // Subpage navigation: directional slide+fade by depth
+        // (mirrored in RTL), header inside the transition.
+        val settingsReducedMotion = rememberReducedMotion()
+        val settingsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        AnimatedContent(
+            targetState = path,
+            modifier = Modifier.weight(1f),
+            transitionSpec = {
+                if (settingsReducedMotion) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                    val forward = targetState.size > initialState.size
+                    val dir = if (forward xor settingsRtl) 1 else -1
+                    (slideInHorizontally(tween(220)) { dir * it / 6 } +
+                        fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(220)) { -dir * it / 6 } +
+                            fadeOut(tween(170)))
+                }
+            },
+            label = "settingsPath",
+        ) { shownPath ->
+        val shownPage = shownPath.lastOrNull()?.let { pagesById[it] }
+        Column(Modifier.fillMaxSize()) {
+        if (shownPage == null) {
             Text(
                 text = settingsTitle,
                 style = MaterialTheme.typography.headlineSmall,
@@ -2686,19 +2719,19 @@ fun SettingsScreen(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = currentPage.titleText,
+                        text = shownPage.titleText,
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
-                        text = (listOf(settingsTitle) + path.mapNotNull {
+                        text = (listOf(settingsTitle) + shownPath.mapNotNull {
                             pagesById[it]?.titleText
                         }).joinToString(separator),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    if (currentPage.descText.isNotBlank()) {
+                    if (shownPage.descText.isNotBlank()) {
                         Text(
-                            text = currentPage.descText,
+                            text = shownPage.descText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2718,14 +2751,14 @@ fun SettingsScreen(
         }
         Box(Modifier.weight(1f)) {
             when {
-                currentPage != null -> LazyColumn(
+                shownPage != null -> LazyColumn(
                     state = pageListState,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     // Lazy groups: off-screen sections (and their slider
                     // rows) do not compose on every settings tick.
                     items(
-                        currentPage.groups,
+                        shownPage.groups,
                         contentType = { "settings-group" },
                         key = { group ->
                             (group.titleRes?.toString() ?: "group") + ":" +
@@ -2929,6 +2962,8 @@ fun SettingsScreen(
                         Spacer(Modifier.size(24.dp))
                     }
                 }
+        }
+        }
             }
         }
     }
@@ -2938,11 +2973,13 @@ fun SettingsScreen(
         registry.firstOrNull { it.leaf.id == id }?.leaf as? ChoiceLeaf
     }
     if (choiceLeaf != null) {
-        AlertDialog(
-            onDismissRequest = { choiceLeafId = null },
-            title = { Text(choiceLeaf.titleText) },
-            text = {
-                // Long option lists (gesture actions) overflowed short
+        NavoraDialog(
+    onDismiss = { choiceLeafId = null },
+    title = choiceLeaf.titleText,
+    confirmText = stringResource(R.string.theme_cancel),
+    onConfirm = { choiceLeafId = null },
+) {
+// Long option lists (gesture actions) overflowed short
                 // screens with no height cap.
                 Column(
                     Modifier
@@ -3001,13 +3038,7 @@ fun SettingsScreen(
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { choiceLeafId = null }) {
-                    Text(stringResource(R.string.theme_cancel))
-                }
-            },
-        )
+}
     }
 }
 
@@ -3095,11 +3126,18 @@ private fun FileThemesBlock(
             Spacer(Modifier.size(8.dp))
         }
         previewTheme?.let { theme ->
-            AlertDialog(
-                onDismissRequest = { previewThemeId = null },
-                title = { Text(theme.name) },
-                text = {
-                    Column {
+            NavoraDialog(
+    onDismiss = { previewThemeId = null },
+    title = theme.name,
+    confirmText = stringResource(R.string.theme_apply),
+    onConfirm = {
+                                onSettingsChange(settings.copy(activeFileThemeId = theme.id))
+                                previewThemeId = null
+                            },
+    dismissText = stringResource(R.string.theme_cancel),
+    onDismissButton = { previewThemeId = null },
+) {
+Column {
                         // Preview on the theme's own colors before applying.
                         Box(
                             Modifier
@@ -3156,21 +3194,7 @@ private fun FileThemesBlock(
                             )
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            onSettingsChange(settings.copy(activeFileThemeId = theme.id))
-                            previewThemeId = null
-                        },
-                    ) { Text(stringResource(R.string.theme_apply)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { previewThemeId = null }) {
-                        Text(stringResource(R.string.theme_cancel))
-                    }
-                },
-            )
+}
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onImportTheme, modifier = Modifier.weight(1f)) {

@@ -140,6 +140,21 @@ class PlayerSheetTest {
     }
 
     @Test
+    fun `prepareOpen arms sheet off-screen before composition`() {
+        val state = PlayerSheetState()
+        // Unknown height (first open): sentinel keeps it off-screen.
+        state.prepareOpen()
+        assertTrue(state.offsetPx.value > 0f)
+        // Known height: exactly one full height below rest, so
+        // progress is 1 and the mini-player starts visible.
+        state.onHeightChanged(2000)
+        state.prepareOpen()
+        assertEquals(2000f, state.offsetPx.value, 0.001f)
+        assertEquals(1f, state.progress, 0.001f)
+        assertEquals(0f, state.offsetXPx.value, 0.001f)
+    }
+
+    @Test
     fun `horizontal close threshold fling and transform`() {
         // density from fixture: threshold 110dp.
         val threshold = PlayerSheetMotion.H_CLOSE_THRESHOLD_DP * density

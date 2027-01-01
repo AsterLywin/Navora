@@ -147,6 +147,7 @@ private fun ManagerHeader(
 private data class QueueManagerUiState(
     val queue: List<Track>,
     val currentTrackId: Long?,
+    val isPlaying: Boolean = false,
     val currentTitle: String?,
     val queueSuspended: Boolean,
 )
@@ -167,6 +168,7 @@ fun QueueManagerScreen(
             QueueManagerUiState(
                 queue = it.queue,
                 currentTrackId = it.currentTrack?.id,
+                isPlaying = it.isPlaying,
                 currentTitle = it.currentTrack?.title,
                 queueSuspended = it.queueSuspended,
             )
@@ -178,6 +180,7 @@ fun QueueManagerScreen(
                 QueueManagerUiState(
                     queue = it.queue,
                     currentTrackId = it.currentTrack?.id,
+                isPlaying = it.isPlaying,
                     currentTitle = it.currentTrack?.title,
                     queueSuspended = it.queueSuspended,
                 )
@@ -429,6 +432,7 @@ fun QueueManagerScreen(
                     ProfessionalTrackList(
                         tracks = state.queue,
                         currentTrackId = state.currentTrackId,
+                        isPlaying = state.isPlaying,
                         mode = mode,
                         selection = selection,
                         onModeChange = { mode = it },
@@ -685,7 +689,7 @@ fun BookmarkManagerScreen(
                                 mutableStateOf(false)
                             }
                             Row(
-                                Modifier
+                                Modifier.animateItem()
                                     .fillMaxWidth()
                                     .clickable {
                                         if (selectionMode) {

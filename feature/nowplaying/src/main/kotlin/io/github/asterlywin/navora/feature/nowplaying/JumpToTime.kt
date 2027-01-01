@@ -1,9 +1,9 @@
 package io.github.asterlywin.navora.feature.nowplaying
 
 import androidx.compose.foundation.layout.Column
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -76,11 +76,15 @@ fun JumpToTimeDialog(
             onDismiss()
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.nowplaying_jump_to_time)) },
-        text = {
-            Column {
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.nowplaying_jump_to_time),
+    confirmText = stringResource(R.string.nowplaying_jump_go),
+    onConfirm = ::confirm,
+    dismissText = stringResource(R.string.nowplaying_jump_cancel),
+    onDismissButton = onDismiss,
+) {
+Column {
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
@@ -104,16 +108,5 @@ fun JumpToTimeDialog(
                     )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = ::confirm) {
-                Text(stringResource(R.string.nowplaying_jump_go))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.nowplaying_jump_cancel))
-            }
-        },
-    )
+}
 }

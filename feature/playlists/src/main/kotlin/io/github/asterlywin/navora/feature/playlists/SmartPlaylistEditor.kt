@@ -13,7 +13,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -46,6 +45,7 @@ import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.ui.NameValidation
 import io.github.asterlywin.navora.core.ui.validateName
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 
 /**
  * Rule editor for smart playlists: conditions (field/operator/value),
@@ -95,11 +95,20 @@ fun SmartPlaylistEditor(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.smart_edit_title)) },
-        text = {
-            Column(
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.smart_edit_title),
+    confirmText = stringResource(R.string.playlists_save),
+    onConfirm = {
+                        if (nameValidation == NameValidation.OK) {
+                            onConfirm(name.trim(), rules, autoUpdate)
+                        }
+                    },
+    confirmEnabled = nameValidation == NameValidation.OK,
+    dismissText = stringResource(R.string.playlists_cancel),
+    onDismissButton = onDismiss,
+) {
+Column(
                 Modifier
                     // Cap by screen height: a fixed 520dp pushed the
                     // buttons off short landscape screens.
@@ -237,23 +246,7 @@ fun SmartPlaylistEditor(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (nameValidation == NameValidation.OK) {
-                        onConfirm(name.trim(), rules, autoUpdate)
-                    }
-                },
-                enabled = nameValidation == NameValidation.OK,
-            ) { Text(stringResource(R.string.playlists_save)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.playlists_cancel))
-            }
-        },
-    )
+}
 }
 
 @Composable

@@ -1,6 +1,7 @@
 package io.github.asterlywin.navora.feature.files
 
 import android.net.Uri
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -79,11 +79,15 @@ fun RecentDestinationsDialog(
     onPickNew: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.files_recent_destinations)) },
-        text = {
-            Column {
+    NavoraDialog(
+    onDismiss = onDismiss,
+    title = stringResource(R.string.files_recent_destinations),
+    confirmText = stringResource(R.string.files_recent_choose_another),
+    onConfirm = onPickNew,
+    dismissText = stringResource(R.string.files_recent_cancel),
+    onDismissButton = onDismiss,
+) {
+Column {
                 destinations.take(MAX_RECENT_DESTINATIONS).forEach { destination ->
                     Row(
                         Modifier
@@ -107,18 +111,7 @@ fun RecentDestinationsDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onPickNew) {
-                Text(stringResource(R.string.files_recent_choose_another))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.files_recent_cancel))
-            }
-        },
-    )
+}
 }
 
 /** True when [uriString] is a tree URI this app may still write to. */

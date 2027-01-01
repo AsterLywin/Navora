@@ -15,7 +15,6 @@ import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +33,7 @@ import io.github.asterlywin.navora.core.model.goToAlbumTarget
 import io.github.asterlywin.navora.core.model.goToArtistTarget
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.TrackActionCallbacks
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.feature.files.RecentDestinationsDialog
 import io.github.asterlywin.navora.feature.files.isRecentDestinationUsable
 import io.github.asterlywin.navora.feature.files.recentDestinationUri
@@ -267,22 +267,19 @@ fun rememberTrackActions(
     }
 
     confirmDelete?.let { tracks ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text(stringResource(R.string.delete_device_title)) },
-            text = { Text(stringResource(R.string.delete_device_body, tracks.size)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = null
-                    deleteFromDevice(tracks)
-                }) { Text(stringResource(R.string.delete_device_confirm)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = null }) {
-                    Text(stringResource(R.string.nav_library))
-                }
-            },
-        )
+        NavoraDialog(
+    onDismiss = { confirmDelete = null },
+    title = stringResource(R.string.delete_device_title),
+    confirmText = stringResource(R.string.delete_device_confirm),
+    onConfirm = {
+                        confirmDelete = null
+                        deleteFromDevice(tracks)
+                    },
+    dismissText = stringResource(R.string.nav_library),
+    onDismissButton = { confirmDelete = null },
+) {
+Text(stringResource(R.string.delete_device_body, tracks.size))
+}
     }
 
     return remember(repository, controller, recentDestinations) {

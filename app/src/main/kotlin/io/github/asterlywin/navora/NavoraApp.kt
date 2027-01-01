@@ -12,6 +12,16 @@ import android.net.Uri
 import android.util.Log
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -36,7 +46,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Button
@@ -122,6 +131,8 @@ import io.github.asterlywin.navora.core.ui.playerSheet
 import io.github.asterlywin.navora.core.ui.playerSheetMini
 import io.github.asterlywin.navora.core.ui.rememberPlayerSheetState
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
+import io.github.asterlywin.navora.core.ui.AnimatedOverlay
+import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.feature.dsp.DspScreen
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryTab
@@ -215,6 +226,23 @@ internal fun NavoraApp(
     val sheetReducedMotion = rememberReducedMotion()
     val sheetDensity = LocalDensity.current.density
     var sheetDragBasePx by remember { mutableStateOf(0f) }
+    // Open animation: arm the sheet below the screen BEFORE it
+    // enters composition, then spring up (mirror of the close).
+    // Restored-open state (process death) does not replay it:
+    // only an explicit openPlayer() call arms the animation.
+    var playerOpenPending by remember { mutableStateOf(false) }
+    fun openPlayer() {
+        if (nowPlayingOpen) return
+        if (!sheetReducedMotion) playerSheet.prepareOpen()
+        playerOpenPending = true
+        nowPlayingOpen = true
+    }
+    LaunchedEffect(playerOpenPending, nowPlayingOpen) {
+        if (playerOpenPending && nowPlayingOpen) {
+            playerSheet.animateOpen(sheetReducedMotion)
+            playerOpenPending = false
+        }
+    }
     fun closePlayerAnimated() {
         if (!nowPlayingOpen || sheetActive) return
         sheetActive = true
@@ -743,7 +771,7 @@ internal fun NavoraApp(
                 }
                 loadedSettings.importPlayImmediately -> {
                     container.controller.playQueue(queue, 0)
-                    nowPlayingOpen = true
+                    openPlayer()
                     if (importedPlaylistTracks > 0) {
                         scope.launch {
                             snackbar.showSnackbar(
@@ -808,14 +836,14 @@ internal fun NavoraApp(
                 }
                 if (tracks.isNotEmpty()) {
                     container.controller.playQueue(tracks, 0, 0L, shuffle)
-                    nowPlayingOpen = true
+                    openPlayer()
                 }
             }
             return@LaunchedEffect
         }
         when (action) {
             MainActivity.SHORTCUT_RESUME -> container.controller.play()
-            MainActivity.SHORTCUT_NOW_PLAYING -> nowPlayingOpen = true
+            MainActivity.SHORTCUT_NOW_PLAYING -> openPlayer()
             MainActivity.SHORTCUT_SHUFFLE_ALL -> {
                 val tracks = FolderExclusions.filterVisible(
                     withContext(Dispatchers.IO) {
@@ -829,7 +857,7 @@ internal fun NavoraApp(
                 )
                 if (tracks.isNotEmpty()) {
                     container.controller.playQueue(tracks, 0, 0L, shuffle = true)
-                    nowPlayingOpen = true
+                    openPlayer()
                 }
             }
             MainActivity.SHORTCUT_FAVORITES -> {
@@ -843,7 +871,7 @@ internal fun NavoraApp(
                 }
                 if (tracks.isNotEmpty()) {
                     container.controller.playQueue(tracks, 0)
-                    nowPlayingOpen = true
+                    openPlayer()
                 }
             }
         }
@@ -1003,7 +1031,7 @@ internal fun NavoraApp(
         }
         if (matches.isNotEmpty()) {
             container.controller.playQueue(matches, 0)
-            nowPlayingOpen = true
+            openPlayer()
         }
     }
 
@@ -1058,7 +1086,7 @@ internal fun NavoraApp(
         controller = container.controller,
         onFileInfo = { infoTrack = it },
         onSendToPlaylists = { addToPlaylistTracks = it },
-        onOpenQueue = { nowPlayingOpen = true },
+        onOpenQueue = { openPlayer() },
         showMessage = ::showMessage,
         recentDestinations = settings.recentDestinations,
         onRecentDestinationsChange = { updated ->
@@ -1655,9 +1683,15 @@ internal fun NavoraApp(
             // Now-playing and the managers carry their own headers; the
             // shell top bar only frames the content destinations.
             if (managerOverlay == null) {
-                if (selectionToolbar.active &&
-                    destination == Destination.LIBRARY
-                ) {
+                AnimatedContent(
+                    targetState = selectionToolbar.active &&
+                        destination == Destination.LIBRARY,
+                    transitionSpec = {
+                        fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                    },
+                    label = "selectionHeader",
+                ) { selectionActive ->
+                if (selectionActive) {
                     SelectionHeader(
                         count = selectionToolbar.count,
                         durationMs = selectionToolbar.durationMs,
@@ -1673,6 +1707,7 @@ internal fun NavoraApp(
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onTabSelected = { tab -> goLibraryTab(tab) },
                 )
+                }
                 }
             }
         },
@@ -1710,7 +1745,7 @@ internal fun NavoraApp(
                         speed = settings.speed,
                         gesturesEnabled = settings.gesturesEnabled,
                         gestureActions = settings.gestureActions,
-                        onOpen = { nowPlayingOpen = true },
+                        onOpen = { openPlayer() },
                         onGestureAction = { gestureAction(it) },
                         onVolumeSteps = { volumeSteps(it) },
                         onTempoSteps = { tempoSteps(it) },
@@ -1718,9 +1753,18 @@ internal fun NavoraApp(
                     )
                 }
                 if (toolbarVisible) {
-                    if (selectionToolbar.active &&
-                        destination == Destination.LIBRARY
-                    ) {
+                    AnimatedContent(
+                        targetState = selectionToolbar.active &&
+                            destination == Destination.LIBRARY,
+                        transitionSpec = {
+                            (expandVertically(tween(180)) +
+                                fadeIn(tween(180))) togetherWith
+                                (shrinkVertically(tween(180)) +
+                                    fadeOut(tween(150)))
+                        },
+                        label = "selectionBar",
+                    ) { selectionActive ->
+                    if (selectionActive) {
                         SelectionActionBar(
                             count = selectionToolbar.count,
                             totalCount = selectionToolbar.totalCount,
@@ -1756,6 +1800,7 @@ internal fun NavoraApp(
                         onNavigate = { navigate(it) },
                     )
                     }
+                    }
                 }
             }
         },
@@ -1763,6 +1808,12 @@ internal fun NavoraApp(
         Column(Modifier.fillMaxSize().padding(padding)) {
             // Scan status lives in a header strip above the content, never
             // floating over the search field (screenshot defect, audit G4).
+            AnimatedVisibility(
+                visible = scanning || scanFailed,
+                enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+            ) {
+            Column {
             if (scanning) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1785,10 +1836,32 @@ internal fun NavoraApp(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
+            }
+            }
             Box(Modifier.weight(1f).fillMaxSize()) {
             val saveableStateHolder = rememberSaveableStateHolder()
-            saveableStateHolder.SaveableStateProvider(destination.name) {
-            when (destination) {
+            // Destination switch: crossfade + directional slide by
+            // display order (mirrored in RTL); per-destination
+            // saveable state is preserved inside the transition.
+            AnimatedContent(
+                targetState = destination,
+                transitionSpec = {
+                    if (sheetReducedMotion) {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    } else {
+                        val forward = targetState.ordinal > initialState.ordinal
+                        val rtl = appLayoutDirection == LayoutDirection.Rtl
+                        val dir = if (forward xor rtl) 1 else -1
+                        (slideInHorizontally(tween(200)) { dir * it / 6 } +
+                            fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(tween(200)) { -dir * it / 6 } +
+                                fadeOut(tween(150)))
+                    }
+                },
+                label = "destination",
+            ) { dest ->
+            saveableStateHolder.SaveableStateProvider(dest.name) {
+            when (dest) {
                 Destination.LIBRARY -> {
                     val viewModel: LibraryViewModel = viewModel(
                         factory = LibraryViewModel.factory(
@@ -1889,7 +1962,7 @@ internal fun NavoraApp(
                         trackActions = trackActions,
                         goToRequest = goToRequest,
                         onGoToHandled = { goToRequest = null },
-                        onTrackPlayed = { nowPlayingOpen = true },
+                        onTrackPlayed = { openPlayer() },
                         refreshing = scanning,
                         onRefresh = { rescanNow() },
                         requestedTab = requestedTab,
@@ -1911,7 +1984,7 @@ internal fun NavoraApp(
                     trackActions = trackActions,
                     askPlaylistName = settings.askPlaylistName,
                     showNumbers = settings.playlistShowNumbers,
-                    onTrackPlayed = { nowPlayingOpen = true },
+                    onTrackPlayed = { openPlayer() },
                     // W7 manager sort is a persisted settings field
                     // (playlistManagerSort, backup map round-trips it).
                     managerSort = settings.playlistManagerSort,
@@ -2006,7 +2079,7 @@ internal fun NavoraApp(
                     skipShortTracksSeconds = settings.skipShortTracksSeconds,
                     userAgent = settings.userAgent.headerValue(),
                     proxyProvider = container.proxyProvider,
-                    onTrackPlayed = { nowPlayingOpen = true },
+                    onTrackPlayed = { openPlayer() },
                     scanSubfolders = settings.scanSubfolders,
                     fileSort = settings.fileBrowserSort,
                     fileSortAscending = settings.fileBrowserSortAscending,
@@ -2299,11 +2372,12 @@ internal fun NavoraApp(
                 }
             }
             }
+            }
             // W7 managers as a layer over the content (opened from
             // Playlists); system back closes the layer first.
-            if (managerOverlay != null) {
+            AnimatedOverlay(target = managerOverlay, modifier = Modifier.fillMaxSize()) { overlay ->
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    when (managerOverlay) {
+                    when (overlay) {
                         "QUEUE" -> QueueManagerScreen(
                             controller = container.controller,
                             repository = container.repository,
@@ -2494,29 +2568,15 @@ internal fun NavoraApp(
             languagePromptCode = null
             languagePromptMessage = null
         }
-        AlertDialog(
-            onDismissRequest = { if (!languagePromptBusy) dismissPrompt() },
-            title = {
-                Text(stringResource(R.string.language_prompt_title))
+        NavoraDialog(
+            onDismiss = { if (!languagePromptBusy) dismissPrompt() },
+            title = stringResource(R.string.language_prompt_title),
+            confirmText = if (languagePromptMessage == null) {
+                stringResource(R.string.language_prompt_download, nativeName)
+            } else {
+                null
             },
-            text = {
-                Column {
-                    Text(
-                        languagePromptMessage ?: stringResource(
-                            R.string.language_prompt_body, nativeName,
-                        ),
-                    )
-                    if (languagePromptBusy) {
-                        Spacer(Modifier.size(12.dp))
-                        CircularProgressIndicator(Modifier.size(20.dp))
-                    }
-                }
-            },
-            confirmButton = {
-                if (languagePromptMessage == null) {
-                    TextButton(
-                        enabled = !languagePromptBusy,
-                        onClick = {
+            onConfirm = {
                             languagePromptBusy = true
                             scope.launch {
                                 val downloader = LanguagePackDownloader(
@@ -2571,20 +2631,10 @@ internal fun NavoraApp(
                                 }
                             }
                         },
-                    ) {
-                        Text(
-                            stringResource(
-                                R.string.language_prompt_download,
-                                nativeName,
-                            ),
-                        )
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !languagePromptBusy,
-                    onClick = {
+            confirmEnabled = !languagePromptBusy,
+            dismissText = stringResource(R.string.language_prompt_english),
+            onDismissButton = {
+                if (!languagePromptBusy) {
                         if (languagePromptMessage == null) {
                             container.settingsStore.update {
                                 it.copy(language = AppLanguage.ENGLISH)
@@ -2594,16 +2644,21 @@ internal fun NavoraApp(
                         } else {
                             dismissPrompt()
                         }
-                    },
-                ) {
-                    Text(
-                        stringResource(
-                            R.string.language_prompt_english,
-                        ),
-                    )
                 }
             },
-        )
+        ) {
+                Column {
+                    Text(
+                        languagePromptMessage ?: stringResource(
+                            R.string.language_prompt_body, nativeName,
+                        ),
+                    )
+                    if (languagePromptBusy) {
+                        Spacer(Modifier.size(12.dp))
+                        CircularProgressIndicator(Modifier.size(20.dp))
+                    }
+                }
+        }
     }
 
     pendingRestore?.let { backup ->
@@ -2616,11 +2671,114 @@ internal fun NavoraApp(
         var mergeMode by remember(backup.createdAtMs) {
             mutableStateOf(false)
         }
-        AlertDialog(
-            onDismissRequest = { pendingRestore = null },
-            title = { Text(stringResource(R.string.restore_confirm_title)) },
-            text = {
-                Column(
+        NavoraDialog(
+    onDismiss = { pendingRestore = null },
+    title = stringResource(R.string.restore_confirm_title),
+    confirmText = stringResource(R.string.restore_confirm_action),
+    onConfirm = {
+                            val options = BackupRestoreOptions(
+                                sections = selectedSections,
+                                mode = if (mergeMode) {
+                                    BackupRestoreMode.MERGE
+                                } else {
+                                    BackupRestoreMode.REPLACE
+                                },
+                            )
+                            pendingRestore = null
+                            scope.launch {
+                                // Database first (one transaction), then the
+                                // migration sections (themes before settings,
+                                // so the active file theme resolves), settings
+                                // last: a database failure leaves data untouched.
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val report = container.repository
+                                            .restoreBackupData(backup, options)
+                                        val applied = BackupMigration.apply(
+                                            context, backup,
+                                            container.networkStore,
+                                            container.themeStore,
+                                            container.proxyStore,
+                                            options,
+                                        )
+                                        report to applied
+                                    }
+                                }
+                                result.onSuccess { (report, applied) ->
+                                    val applySettings = options.includes(
+                                        BackupSection.SETTINGS,
+                                    )
+                                    val restoredSettings =
+                                        io.github.asterlywin.navora.core.settingsschema
+                                            .NavoraSettings.fromMap(backup.settings)
+                                    val languageChanged = applySettings &&
+                                        restoredSettings.language != settings.language
+                                    if (applySettings) {
+                                        container.settingsStore.update {
+                                            restoredSettings
+                                        }
+                                    }
+                                    proxyConfig = container.proxyStore.current()
+                                    proxyHasPassword = container.proxyStore.hasPassword()
+                                    scope.launch {
+                                        installedThemes = withContext(Dispatchers.IO) {
+                                            container.themeStore.list()
+                                        }
+                                    }
+                                    val message = buildString {
+                                        append(
+                                            resources.getString(
+                                                R.string.restore_done,
+                                                report.playlistsRestored,
+                                                report.bookmarksRestored,
+                                            ),
+                                        )
+                                        if (report.playlistsMerged > 0) {
+                                            append('\n').append(
+                                                resources.getString(
+                                                    R.string.restore_merged_note,
+                                                    report.playlistsMerged,
+                                                ),
+                                            )
+                                        }
+                                        if (applied.sourcesNeedingPassword > 0) {
+                                            append('\n').append(
+                                                resources.getString(
+                                                    R.string.restore_passwords_needed,
+                                                    applied.sourcesNeedingPassword,
+                                                ),
+                                            )
+                                        }
+                                        if (applied.proxyNeedsPassword) {
+                                            append('\n').append(
+                                                resources.getString(
+                                                    R.string.restore_proxy_password_needed,
+                                                ),
+                                            )
+                                        }
+                                        if (applySettings &&
+                                            restoredSettings.safRoots.isNotEmpty()
+                                        ) {
+                                            append('\n').append(
+                                                resources.getString(
+                                                    R.string.restore_saf_regrant,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    showMessage(message)
+                                    if (languageChanged) onLanguageChanged()
+                                }.onFailure { error ->
+                                    Log.e("NavoraApp", "Restore failed", error)
+                                    showMessage(resources.getString(R.string.restore_failed))
+                                }
+                            }
+                        },
+    confirmEnabled = selectedSections.isNotEmpty(),
+    dismissText = stringResource(R.string.restore_cancel),
+    onDismissButton = { pendingRestore = null },
+) {
+Column(
                     Modifier
                         .heightIn(max = 480.dp)
                         .verticalScroll(rememberScrollState()),
@@ -2676,119 +2834,7 @@ internal fun NavoraApp(
                     Spacer(Modifier.size(8.dp))
                     Text(stringResource(R.string.backup_transfer_note))
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = selectedSections.isNotEmpty(),
-                    onClick = {
-                        val options = BackupRestoreOptions(
-                            sections = selectedSections,
-                            mode = if (mergeMode) {
-                                BackupRestoreMode.MERGE
-                            } else {
-                                BackupRestoreMode.REPLACE
-                            },
-                        )
-                        pendingRestore = null
-                        scope.launch {
-                            // Database first (one transaction), then the
-                            // migration sections (themes before settings,
-                            // so the active file theme resolves), settings
-                            // last: a database failure leaves data untouched.
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val report = container.repository
-                                        .restoreBackupData(backup, options)
-                                    val applied = BackupMigration.apply(
-                                        context, backup,
-                                        container.networkStore,
-                                        container.themeStore,
-                                        container.proxyStore,
-                                        options,
-                                    )
-                                    report to applied
-                                }
-                            }
-                            result.onSuccess { (report, applied) ->
-                                val applySettings = options.includes(
-                                    BackupSection.SETTINGS,
-                                )
-                                val restoredSettings =
-                                    io.github.asterlywin.navora.core.settingsschema
-                                        .NavoraSettings.fromMap(backup.settings)
-                                val languageChanged = applySettings &&
-                                    restoredSettings.language != settings.language
-                                if (applySettings) {
-                                    container.settingsStore.update {
-                                        restoredSettings
-                                    }
-                                }
-                                proxyConfig = container.proxyStore.current()
-                                proxyHasPassword = container.proxyStore.hasPassword()
-                                scope.launch {
-                                    installedThemes = withContext(Dispatchers.IO) {
-                                        container.themeStore.list()
-                                    }
-                                }
-                                val message = buildString {
-                                    append(
-                                        resources.getString(
-                                            R.string.restore_done,
-                                            report.playlistsRestored,
-                                            report.bookmarksRestored,
-                                        ),
-                                    )
-                                    if (report.playlistsMerged > 0) {
-                                        append('\n').append(
-                                            resources.getString(
-                                                R.string.restore_merged_note,
-                                                report.playlistsMerged,
-                                            ),
-                                        )
-                                    }
-                                    if (applied.sourcesNeedingPassword > 0) {
-                                        append('\n').append(
-                                            resources.getString(
-                                                R.string.restore_passwords_needed,
-                                                applied.sourcesNeedingPassword,
-                                            ),
-                                        )
-                                    }
-                                    if (applied.proxyNeedsPassword) {
-                                        append('\n').append(
-                                            resources.getString(
-                                                R.string.restore_proxy_password_needed,
-                                            ),
-                                        )
-                                    }
-                                    if (applySettings &&
-                                        restoredSettings.safRoots.isNotEmpty()
-                                    ) {
-                                        append('\n').append(
-                                            resources.getString(
-                                                R.string.restore_saf_regrant,
-                                            ),
-                                        )
-                                    }
-                                }
-                                showMessage(message)
-                                if (languageChanged) onLanguageChanged()
-                            }.onFailure { error ->
-                                Log.e("NavoraApp", "Restore failed", error)
-                                showMessage(resources.getString(R.string.restore_failed))
-                            }
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.restore_confirm_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRestore = null }) {
-                    Text(stringResource(R.string.restore_cancel))
-                }
-            },
-        )
+}
     }
 
     infoTrack?.let { track ->

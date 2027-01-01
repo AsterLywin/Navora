@@ -291,6 +291,49 @@ class PlayerSheetState {
         offsetPx.floatValue = 0f
         offsetXPx.floatValue = 0f
     }
+
+    /**
+     * Arm the open animation BEFORE the sheet enters composition:
+     * the offset starts a full height below rest so the first
+     * drawn frame is already off-screen (no one-frame flash of
+     * the settled player). Height may be unknown on the very
+     * first open; a large sentinel keeps it off-screen and
+     * [animateOpen] clamps it to the measured height.
+     */
+    fun prepareOpen() {
+        settleGeneration++
+        offsetXPx.floatValue = 0f
+        offsetPx.floatValue = if (heightPx > 0f) heightPx else OFFSCREEN_PX
+    }
+
+    /** Spring from the prepared off-screen offset up to rest,
+     *  same spring family as the close settle. */
+    suspend fun animateOpen(reducedMotion: Boolean) {
+        if (reducedMotion) {
+            offsetPx.floatValue = 0f
+            return
+        }
+        if (heightPx > 0f && offsetPx.floatValue > heightPx) {
+            offsetPx.floatValue = heightPx
+        }
+        val generation = ++settleGeneration
+        animate(
+            initialValue = offsetPx.floatValue,
+            targetValue = 0f,
+            animationSpec = spring(
+                dampingRatio = TransportMotion.DAMPING_RATIO,
+                stiffness = PlayerSheetMotion.SPRING_STIFFNESS,
+            ),
+        ) { value, _ ->
+            if (generation == settleGeneration) {
+                offsetPx.floatValue = value
+            }
+        }
+    }
+
+    private companion object {
+        const val OFFSCREEN_PX = 100_000f
+    }
 }
 
 @Composable

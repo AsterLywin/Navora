@@ -1,5 +1,8 @@
 package io.github.asterlywin.navora.core.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -44,6 +47,7 @@ import android.content.Context
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import androidx.compose.ui.platform.LocalContext
 import io.github.asterlywin.navora.core.media.ArtworkReloadSignal
 import io.github.asterlywin.navora.core.model.Track
@@ -105,15 +109,20 @@ fun Artwork(
     requestSizePx: Int = 256,
     /** Corner radius; layout skins shape the player cover with it. */
     cornerDp: Float = 6f,
+    /** Coil crossfade on load; grid/large cards only, never
+     *  scrolling rows (per-row fade cost on weak GPUs). */
+    crossfade: Boolean = false,
 ) {
     // Keyed by URI so a recycled row never inherits the last track's state.
-    var loaded by remember(artworkUri, requestSizePx) { mutableStateOf(false) }
     var failed by remember(artworkUri, requestSizePx) { mutableStateOf(false) }
     val context = LocalContext.current
-    val request = remember(artworkUri, requestSizePx, context) {
+    val reducedMotion = rememberReducedMotion()
+    val request = remember(artworkUri, requestSizePx, context, crossfade, reducedMotion) {
         artworkUri?.let {
             ImageRequest.Builder(context).data(it)
-                .size(requestSizePx.coerceAtLeast(1)).build()
+                .size(requestSizePx.coerceAtLeast(1))
+                .crossfade(if (crossfade && !reducedMotion) 150 else 0)
+                .build()
         }
     }
     Box(
@@ -157,7 +166,6 @@ fun Artwork(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
-                onSuccess = { loaded = true },
                 onError = { failed = true },
             )
         }
@@ -184,25 +192,27 @@ fun TrackRow(
     selected: Boolean? = null,
     queueNumber: Int? = null,
     dragHandle: (@Composable () -> Unit)? = null,
+    /** Current track is actually playing (equalizer bars move). */
+    isPlaying: Boolean = false,
 ) {
     val skin = LocalLayoutSkinSpec.current
+    // Highlight fades between rows on track change (200ms)
+    // instead of jumping.
+    val rowBackground by animateColorAsState(
+        targetValue = when {
+            isCurrent -> NavoraIdentity.LiveRed.copy(alpha = 0.22f)
+            selected == true -> NavoraIdentity.LiveRed.copy(alpha = 0.10f)
+            else -> MaterialTheme.colorScheme.background
+        },
+        animationSpec = tween(200),
+        label = "trackRowHighlight",
+    )
     Column(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(skin.libraryRowHeightDp.dp)
-                .background(
-                    when {
-                        // Full-bleed identity tint for the playing track
-                        // (the reference player highlight, Navora red instead of orange);
-                        // text stays onSurface so it remains readable.
-                        // Current wins over selected: the checkbox already
-                        // carries the selection state.
-                        isCurrent -> NavoraIdentity.LiveRed.copy(alpha = 0.22f)
-                        selected == true -> NavoraIdentity.LiveRed.copy(alpha = 0.10f)
-                        else -> MaterialTheme.colorScheme.background
-                    },
-                )
+                .background(rowBackground)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -213,6 +223,11 @@ fun TrackRow(
                         .width(3.dp)
                         .height((skin.libraryRowHeightDp - 13.3f).dp)
                         .background(NavoraIdentity.LiveRed),
+                )
+                Spacer(Modifier.width(6.dp))
+                EqualizerIndicator(
+                    isPlaying = isPlaying,
+                    color = NavoraIdentity.LiveRed,
                 )
                 Spacer(Modifier.width(6.dp))
             }
@@ -338,14 +353,30 @@ fun TrackRow(
                     }
                 }
             }
-            if (track.isFavorite) {
-                Icon(
-                    imageVector = Icons.Filled.Favorite,
-                    contentDescription = stringResource(R.string.core_ui_favorite),
-                    tint = NavoraIdentity.LiveRed,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(Modifier.width(6.dp))
+            // Favourite heart: width slot animates and the icon
+            // pulses on toggle; always composed so the pulse has
+            // a previous state to animate from.
+            val favoriteSlot by animateDpAsState(
+                targetValue = if (track.isFavorite) 21.dp else 0.dp,
+                animationSpec = tween(180),
+                label = "favoriteSlot",
+            )
+            Box(
+                Modifier.width(favoriteSlot),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (track.isFavorite) {
+                    Icon(
+                        imageVector = Icons.Filled.Favorite,
+                        contentDescription = stringResource(
+                            R.string.core_ui_favorite,
+                        ),
+                        tint = NavoraIdentity.LiveRed,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .pulseOnChange(track.isFavorite),
+                    )
+                }
             }
             if (track.durationMs > 0) {
                 Text(

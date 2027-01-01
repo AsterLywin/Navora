@@ -10,6 +10,12 @@ import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -66,6 +72,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -82,6 +89,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
@@ -112,6 +121,7 @@ import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.model.sortPlaylistsForManager
 import io.github.asterlywin.navora.core.ui.NavoraChoiceDialog
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
 import io.github.asterlywin.navora.core.ui.NavoraConfirmDialog
 import io.github.asterlywin.navora.core.ui.NavoraDialog
@@ -431,28 +441,17 @@ fun PlaylistsScreen(
     }
 
     val current = playlists.firstOrNull { it.id == openPlaylistId }
-    if (current != null) {
-        PlaylistDetail(
-            playlist = current,
-            repository = repository,
-            controller = controller,
-            currentTrackId = currentTrackId,
-            onBack = { openPlaylistId = null },
-            trackActions = trackActions,
-            showNumbers = showNumbers,
-            onTrackPlayed = onTrackPlayed,
-            sortTemplate = playlistSortTemplate,
-            sortReverse = playlistSortReverse,
-            onSortChange = onPlaylistSortChange,
-            onPlayOrigin = { resumeOrigin = it },
-            goToCallbacks = goToCallbacks,
-            modifier = modifier,
-        )
-        return
-    }
-
+    // Detail slides in over the list (directional, RTL-mirrored)
+    // and reverses on back; the list stays composed underneath so
+    // its scroll position survives. Last playlist retained for exit.
+    val retainedPlaylist = remember { mutableStateOf(current) }
+    if (current != null) retainedPlaylist.value = current
+    val playlistsReducedMotion = rememberReducedMotion()
+    val playlistsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Box(modifier.fillMaxSize()) {
+    if (current == null) {
     Scaffold(
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
             Box {
@@ -750,6 +749,7 @@ fun PlaylistsScreen(
                             }
                         },
                     ) { row ->
+                      Box(Modifier.animateItem()) {
                       when (row) {
                         is PlaylistListRow.Header -> {
                             val groupName = row.groupName
@@ -1183,6 +1183,7 @@ fun PlaylistsScreen(
                         )
                         }
                       }
+                      }
                     }
                 }
             }
@@ -1483,6 +1484,41 @@ fun PlaylistsScreen(
                 )
             }
         }
+    }
+    }
+    AnimatedVisibility(
+        visible = current != null,
+        modifier = Modifier.fillMaxSize(),
+        enter = if (playlistsReducedMotion) fadeIn(tween(0)) else
+            slideInHorizontally(tween(220)) {
+                if (playlistsRtl) -it / 3 else it / 3
+            } + fadeIn(tween(200)),
+        exit = if (playlistsReducedMotion) fadeOut(tween(0)) else
+            slideOutHorizontally(tween(220)) {
+                if (playlistsRtl) -it / 3 else it / 3
+            } + fadeOut(tween(170)),
+    ) {
+        retainedPlaylist.value?.let { shownPlaylist ->
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        PlaylistDetail(
+            playlist = shownPlaylist,
+            repository = repository,
+            controller = controller,
+            currentTrackId = currentTrackId,
+            onBack = { openPlaylistId = null },
+            trackActions = trackActions,
+            showNumbers = showNumbers,
+            onTrackPlayed = onTrackPlayed,
+            sortTemplate = playlistSortTemplate,
+            sortReverse = playlistSortReverse,
+            onSortChange = onPlaylistSortChange,
+            onPlayOrigin = { resumeOrigin = it },
+            goToCallbacks = goToCallbacks,
+            modifier = Modifier.fillMaxSize(),
+        )
+        }
+        }
+    }
     }
 }
 
@@ -2190,10 +2226,15 @@ private fun PlaylistDetail(
             }
         } else {
             Box(Modifier.fillMaxSize()) {
+                val isPlaying by remember(controller) {
+                    controller.state.map { it.isPlaying }
+                        .distinctUntilChanged()
+                }.collectAsStateWithLifecycle(initialValue = false)
                 ProfessionalTrackList(
                     tracks = shown,
                     showQueueNumbers = showNumbers,
                     currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
                     mode = mode,
                     selection = selection,
                     onModeChange = { setMode(it) },

@@ -2,6 +2,16 @@ package io.github.asterlywin.navora
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -121,10 +131,22 @@ internal fun MiniPlayerHost(
             )
         }
     }
-    if (playback.currentTrack == null) return
+    // Whole bar expands/fades in when the first track arrives and
+    // collapses when playback clears, instead of the bottom bar
+    // height jumping. Last playback is retained for the exit.
+    val retainedPlayback = remember { mutableStateOf(playback) }
+    if (playback.currentTrack != null) retainedPlayback.value = playback
+    val hostReducedMotion = rememberReducedMotion()
+    AnimatedVisibility(
+        visible = playback.currentTrack != null,
+        enter = if (hostReducedMotion) fadeIn(tween(0)) else
+            expandVertically(tween(220)) + fadeIn(tween(200)),
+        exit = if (hostReducedMotion) fadeOut(tween(0)) else
+            shrinkVertically(tween(220)) + fadeOut(tween(180)),
+    ) {
     MiniPlayer(
         positionSampleState = positionSampleState,
-        playback = playback,
+        playback = retainedPlayback.value,
         onOpen = onOpen,
         onTogglePlayPause = { container.controller.togglePlayPause() },
         onPrevious = { container.controller.previous() },
@@ -138,6 +160,7 @@ internal fun MiniPlayerHost(
         onTempoSteps = onTempoSteps,
         gestureFeedback = gestureFeedback,
     )
+    }
 }
 
 @Composable
@@ -230,8 +253,35 @@ internal fun MiniPlayer(
                 .padding(horizontal = 5.3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Track change: cover+title crossfade with a small
+            // horizontal slide (same family as the player cover
+            // carousel), instead of an abrupt swap.
+            val previousTrack = remember { mutableStateOf(track) }
+            val shownTrack = track
+            AnimatedContent(
+                targetState = track.id,
+                modifier = Modifier.weight(1f),
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    } else {
+                        (slideInHorizontally(tween(200)) { it / 8 } +
+                            fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(tween(200)) { -it / 8 } +
+                                fadeOut(tween(150)))
+                    }
+                },
+                label = "miniTrack",
+            ) { trackId ->
+            val displayTrack = if (trackId == shownTrack.id) {
+                shownTrack
+            } else {
+                previousTrack.value
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
             Artwork(
-                track.artworkUri, null, Modifier.size(skin.miniCoverDp.dp),
+                displayTrack.artworkUri, null,
+                Modifier.size(skin.miniCoverDp.dp),
                 requestSizePx = 160,
                 cornerDp = skin.cornerDp.coerceAtMost(6f),
             )
@@ -241,7 +291,7 @@ internal fun MiniPlayer(
                     .padding(horizontal = 10.dp),
             ) {
                 Text(
-                    text = track.title,
+                    text = displayTrack.title,
                     fontSize = skin.miniTitleSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -250,24 +300,30 @@ internal fun MiniPlayer(
                 // mini-player); a blank field drops its line instead of
                 // showing a placeholder. Position lives on the seek bar
                 // above and in now-playing.
-                if (skin.miniShowArtistLine && track.artistDisplay.isNotBlank()) {
+                if (skin.miniShowArtistLine && displayTrack.artistDisplay.isNotBlank()) {
                     Text(
-                        text = track.artistDisplay,
+                        text = displayTrack.artistDisplay,
                         fontSize = skin.miniSubtitleSp.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (skin.miniShowAlbumLine && track.album.isNotBlank()) {
+                if (skin.miniShowAlbumLine && displayTrack.album.isNotBlank()) {
                     Text(
-                        text = track.album,
+                        text = displayTrack.album,
                         fontSize = skin.miniSubtitleSp.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            }
+            }
+            LaunchedEffect(shownTrack.id) {
+                kotlinx.coroutines.delay(240)
+                previousTrack.value = shownTrack
             }
             // Physical transport order in every language (RTL-safe).
             androidx.compose.runtime.CompositionLocalProvider(

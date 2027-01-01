@@ -892,6 +892,7 @@ fun ProfessionalTrackList(
      */
     layout: LibraryLayout = LibraryLayout.ROWS,
     gridColumns: Int = 3,
+    isPlaying: Boolean = false,
 ) {
     BackHandler(enabled = mode == TrackListMode.SELECTION || mode == TrackListMode.SORTING) {
         selection.clear()
@@ -985,8 +986,19 @@ fun ProfessionalTrackList(
                         }
                     }
                 }
+                val reducedMotion = rememberReducedMotion()
                 Box(
                     Modifier
+                        // Item placement/fade animation; the dragged
+                        // row is excluded so manual reorder stays 1:1
+                        // with the finger.
+                        .then(
+                            if (isDragging || reducedMotion) {
+                                Modifier
+                            } else {
+                                Modifier.animateItem()
+                            },
+                        )
                         .zIndex(if (isDragging) 1f else 0f)
                         .graphicsLayer {
                             translationY = if (isDragging) dragOffsetPx else 0f
@@ -996,6 +1008,7 @@ fun ProfessionalTrackList(
                     TrackRow(
                         track = track,
                         isCurrent = track.id == currentTrackId,
+                        isPlaying = isPlaying && track.id == currentTrackId,
                         queueNumber = if (showQueueNumbers) index + 1 else null,
                         selected = if (mode == TrackListMode.SELECTION) {
                             selection.isSelected(index, track.id)
@@ -1160,6 +1173,7 @@ private fun TrackCardGrid(
                 }
             }
             item(key = itemKey, contentType = "track-card") {
+                Box(Modifier.animateItem()) {
                 val isCurrent = track.id == currentTrackId
                 val selected = if (mode == TrackListMode.SELECTION) {
                     selection.isSelected(index, track.id)
@@ -1212,6 +1226,7 @@ private fun TrackCardGrid(
                                 Modifier.fillMaxWidth().aspectRatio(1f),
                                 requestSizePx = if (compact) 256 else 512,
                                 cornerDp = skin.cornerDp.coerceAtMost(6f),
+                                crossfade = true,
                             )
                             if (selected == true) {
                                 Box(
@@ -1286,6 +1301,7 @@ private fun TrackCardGrid(
                             onDismiss = { menuKey = null },
                         )
                     }
+                }
                 }
             }
         }

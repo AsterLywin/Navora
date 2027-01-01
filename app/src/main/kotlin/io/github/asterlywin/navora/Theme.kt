@@ -1,5 +1,7 @@
 package io.github.asterlywin.navora
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +42,7 @@ import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.NightBoundary
 import io.github.asterlywin.navora.core.ui.rememberNightBoundaryTick
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import java.time.LocalDateTime
 
 /**
@@ -238,60 +241,99 @@ fun NavoraTheme(
     } else {
         basePalette
     }
-    val primary = tint?.let { Color(it) }
+    val rawPrimary = tint?.let { Color(it) }
         ?: activeFileTheme?.let { Color(it.accent) }
         ?: Color(accent.argb)
+    // Theme/skin/accent/cover-tint changes crossfade the palette
+    // (250ms) instead of snapping every surface at once.
+    val themeReducedMotion = rememberReducedMotion()
+    val paletteSpec = tween<Color>(
+        if (themeReducedMotion) 0 else 250,
+    )
+    val animatedBackground by animateColorAsState(
+        palette.background, paletteSpec, label = "themeBackground",
+    )
+    val animatedCard by animateColorAsState(
+        palette.card, paletteSpec, label = "themeCard",
+    )
+    val animatedBorder by animateColorAsState(
+        palette.border, paletteSpec, label = "themeBorder",
+    )
+    val animatedText by animateColorAsState(
+        palette.text, paletteSpec, label = "themeText",
+    )
+    val animatedTextSecondary by animateColorAsState(
+        palette.textSecondary, paletteSpec, label = "themeTextSecondary",
+    )
+    val animatedSilver by animateColorAsState(
+        palette.silver, paletteSpec, label = "themeSilver",
+    )
+    val animatedLive by animateColorAsState(
+        palette.live, paletteSpec, label = "themeLive",
+    )
+    val animatedPalette = Palette(
+        background = animatedBackground,
+        card = animatedCard,
+        border = animatedBorder,
+        text = animatedText,
+        textSecondary = animatedTextSecondary,
+        silver = animatedSilver,
+        live = animatedLive,
+    )
+    val primary by animateColorAsState(
+        rawPrimary, paletteSpec, label = "themePrimary",
+    )
     val scheme = if (dark) {
         darkColorScheme(
             primary = primary,
-            onPrimary = palette.background,
-            primaryContainer = palette.card,
-            onPrimaryContainer = palette.text,
-            secondary = palette.silver,
-            secondaryContainer = palette.border,
-            onSecondaryContainer = palette.text,
-            tertiary = palette.silver,
-            tertiaryContainer = palette.card,
-            onTertiaryContainer = palette.text,
-            onSecondary = palette.background,
-            background = palette.background,
-            onBackground = palette.text,
-            surface = palette.card,
-            onSurface = palette.text,
-            surfaceVariant = palette.card,
-            onSurfaceVariant = palette.textSecondary,
-            surfaceContainer = palette.card,
-            surfaceContainerLow = palette.background,
-            surfaceContainerHigh = palette.card,
-            outline = palette.border,
-            outlineVariant = palette.border,
-            error = palette.live,
+            onPrimary = animatedPalette.background,
+            primaryContainer = animatedPalette.card,
+            onPrimaryContainer = animatedPalette.text,
+            secondary = animatedPalette.silver,
+            secondaryContainer = animatedPalette.border,
+            onSecondaryContainer = animatedPalette.text,
+            tertiary = animatedPalette.silver,
+            tertiaryContainer = animatedPalette.card,
+            onTertiaryContainer = animatedPalette.text,
+            onSecondary = animatedPalette.background,
+            background = animatedPalette.background,
+            onBackground = animatedPalette.text,
+            surface = animatedPalette.card,
+            onSurface = animatedPalette.text,
+            surfaceVariant = animatedPalette.card,
+            onSurfaceVariant = animatedPalette.textSecondary,
+            surfaceContainer = animatedPalette.card,
+            surfaceContainerLow = animatedPalette.background,
+            surfaceContainerHigh = animatedPalette.card,
+            outline = animatedPalette.border,
+            outlineVariant = animatedPalette.border,
+            error = animatedPalette.live,
         )
     } else {
         lightColorScheme(
-            primary = if (accent == AccentColor.SILVER) palette.silver else primary,
+            primary = if (accent == AccentColor.SILVER) animatedPalette.silver else primary,
             onPrimary = Color.White,
-            primaryContainer = palette.card,
-            onPrimaryContainer = palette.text,
-            secondary = palette.silver,
-            secondaryContainer = palette.border,
-            onSecondaryContainer = palette.text,
-            tertiary = palette.silver,
-            tertiaryContainer = palette.card,
-            onTertiaryContainer = palette.text,
+            primaryContainer = animatedPalette.card,
+            onPrimaryContainer = animatedPalette.text,
+            secondary = animatedPalette.silver,
+            secondaryContainer = animatedPalette.border,
+            onSecondaryContainer = animatedPalette.text,
+            tertiary = animatedPalette.silver,
+            tertiaryContainer = animatedPalette.card,
+            onTertiaryContainer = animatedPalette.text,
             onSecondary = Color.White,
-            background = palette.background,
-            onBackground = palette.text,
-            surface = palette.card,
-            onSurface = palette.text,
-            surfaceVariant = palette.card,
-            onSurfaceVariant = palette.textSecondary,
-            surfaceContainer = palette.card,
-            surfaceContainerLow = palette.background,
-            surfaceContainerHigh = palette.card,
-            outline = palette.border,
-            outlineVariant = palette.border,
-            error = palette.live,
+            background = animatedPalette.background,
+            onBackground = animatedPalette.text,
+            surface = animatedPalette.card,
+            onSurface = animatedPalette.text,
+            surfaceVariant = animatedPalette.card,
+            onSurfaceVariant = animatedPalette.textSecondary,
+            surfaceContainer = animatedPalette.card,
+            surfaceContainerLow = animatedPalette.background,
+            surfaceContainerHigh = animatedPalette.card,
+            outline = animatedPalette.border,
+            outlineVariant = animatedPalette.border,
+            error = animatedPalette.live,
         )
     }
     // Sharp, low-radius corners everywhere — nothing soft or round. A file
