@@ -51,7 +51,7 @@ dependencies {
     // as a runtime dependency, so it is not on this module's compile
     // classpath without declaring it; 1.7.0 is the version media3 1.11.1
     // itself requires.
-    implementation("androidx.media:media:1.7.0")
+    implementation("androidx.media:media:1.8.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.service)
     // The service reads persisted settings itself on a cold start
