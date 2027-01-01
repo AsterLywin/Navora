@@ -26,6 +26,8 @@ internal data class DrawerTarget(
     val settingsLeaf: String? = null,
     /** Manager overlay name ("QUEUE" / "BOOKMARKS"). */
     val manager: String? = null,
+    /** Specific playlist to open in detail (sidebar playlist row). */
+    val playlistId: Long? = null,
 )
 
 internal object DrawerTargets {
@@ -66,4 +68,15 @@ internal object DrawerTargets {
     )
 
     fun target(entry: DrawerEntry): DrawerTarget = all.getValue(entry)
+
+    /**
+     * A specific sidebar playlist: lands on Playlists with that
+     * playlist's detail open, not on the playlists list. The id is
+     * carried through so the host can deep-link the detail; a
+     * playlist deleted in the meantime simply leaves the list.
+     */
+    fun playlist(playlistId: Long): DrawerTarget = DrawerTarget(
+        Destination.PLAYLISTS,
+        playlistId = playlistId,
+    )
 }

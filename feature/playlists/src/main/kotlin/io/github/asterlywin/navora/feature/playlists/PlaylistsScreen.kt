@@ -121,6 +121,7 @@ import io.github.asterlywin.navora.core.model.TrackSort
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.model.sortPlaylistsForManager
 import io.github.asterlywin.navora.core.ui.NavoraChoiceDialog
+import io.github.asterlywin.navora.core.ui.animateItemUnlessReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
 import io.github.asterlywin.navora.core.ui.NavoraConfirmDialog
@@ -192,6 +193,15 @@ fun PlaylistsScreen(
     goToCallbacks: GoToCallbacks? = null,
     /** Host mirrors resume tracking app-wide (survives leaving this tab). */
     onResumeOriginChange: (ResumeOrigin?) -> Unit = {},
+    /**
+     * Sidebar deep link: open this playlist's detail. Applied on
+     * every [requestedPlaylistNonce] change (and on first
+     * composition, when the host navigates here with a request
+     * already set), so re-tapping the same sidebar playlist after
+     * backing out of its detail reopens it. A null id is no request.
+     */
+    requestedPlaylistId: Long? = null,
+    requestedPlaylistNonce: Int = 0,
 ) {
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -205,6 +215,11 @@ fun PlaylistsScreen(
     // values instead of a stale snapshot, and a deleted playlist closes
     // its detail instead of lingering.
     var openPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(requestedPlaylistNonce) {
+        if (requestedPlaylistId != null) {
+            openPlaylistId = requestedPlaylistId
+        }
+    }
     var createOpen by rememberSaveable { mutableStateOf(false) }
     var createMenuOpen by remember { mutableStateOf(false) }
     var smartCreateOpen by rememberSaveable { mutableStateOf(false) }
@@ -749,7 +764,7 @@ fun PlaylistsScreen(
                             }
                         },
                     ) { row ->
-                      Box(Modifier.animateItem()) {
+                      Box(animateItemUnlessReducedMotion(playlistsReducedMotion)) {
                       when (row) {
                         is PlaylistListRow.Header -> {
                             val groupName = row.groupName

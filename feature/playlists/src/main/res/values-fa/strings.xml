@@ -77,7 +77,7 @@
     <string name="sort_ascending">صعودی</string>
     <string name="sort_descending">نزولی</string>
     <string name="bookmarks_title">بوک‌مارک‌ها</string>
-    <string name="bookmarks_empty">هنوز بوک‌مارکی نیست. از پخش‌کننده یکی بگذار.</string>
+    <string name="playlists_bookmarks_empty">هنوز بوک‌مارکی نیست. از پخش‌کننده یکی بگذار.</string>
     <string name="bookmark_auto">نقطه ادامه</string>
     <string name="bookmark_delete">حذف بوک‌مارک</string>
     <string name="bookmark_resume">ادامه بده</string>

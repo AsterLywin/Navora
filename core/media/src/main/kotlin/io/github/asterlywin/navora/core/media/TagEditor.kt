@@ -135,15 +135,41 @@ class TagEditor(
             // API 29 MediaStore consent: restore if a write had begun,
             // then hand the consent sender to the caller for one retry.
             Log.w(TAG, "Tag edit needs user consent", e)
-            if (writeStarted) backup?.let { runCatching { restore(uri, it) } }
+            if (writeStarted) {
+                backup?.let {
+                    runCatching { restore(uri, it) }.onFailure { failure ->
+                        Log.w(
+                            TAG,
+                            "Restore after consent failed: " +
+                                failure.javaClass.simpleName,
+                        )
+                    }
+                }
+            }
             TagEditOutcome.NeedsConsent(e.userAction.actionIntent.intentSender)
         } catch (e: SecurityException) {
             Log.w(TAG, "Tag edit permission lost", e)
-            backup?.let { runCatching { restore(uri, it) } }
+            backup?.let {
+                runCatching { restore(uri, it) }.onFailure { failure ->
+                    Log.w(
+                        TAG,
+                        "Restore after permission loss failed: " +
+                            failure.javaClass.simpleName,
+                    )
+                }
+            }
             TagEditOutcome.PermissionLost
         } catch (e: Exception) {
             Log.e(TAG, "Tag edit failed", e)
-            backup?.let { runCatching { restore(uri, it) } }
+            backup?.let {
+                runCatching { restore(uri, it) }.onFailure { failure ->
+                    Log.w(
+                        TAG,
+                        "Restore after tag edit failure failed: " +
+                            failure.javaClass.simpleName,
+                    )
+                }
+            }
             TagEditOutcome.Failed(e.message ?: "write failed")
         } finally {
             backup?.delete()

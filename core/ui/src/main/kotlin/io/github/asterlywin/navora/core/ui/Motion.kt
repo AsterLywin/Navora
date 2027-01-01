@@ -17,6 +17,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +37,23 @@ import androidx.compose.ui.unit.dp
  * [rememberReducedMotion]: reduced motion means instant, never a
  * slower or partial animation.
  */
+
+/**
+ * Item placement/fade animation for lazy lists and grids, gated on
+ * reduced motion: when [reducedMotion] is on the item snaps into
+ * place (plain [Modifier], no placement animation at all). Callers
+ * read [rememberReducedMotion] once at list level and pass it in, so
+ * no per-item settings read happens while scrolling. The receiver is
+ * the lazy item scope, exactly like the platform `animateItem`.
+ */
+fun LazyItemScope.animateItemUnlessReducedMotion(
+    reducedMotion: Boolean,
+): Modifier = if (reducedMotion) Modifier else Modifier.animateItem()
+
+/** Grid form of [animateItemUnlessReducedMotion]. */
+fun LazyGridItemScope.animateItemUnlessReducedMotion(
+    reducedMotion: Boolean,
+): Modifier = if (reducedMotion) Modifier else Modifier.animateItem()
 
 /**
  * Fullscreen overlay layer (queue/bookmark managers): slides up

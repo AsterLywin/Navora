@@ -84,6 +84,17 @@ class DrawerTargetsTest {
                 Destination.PLAYLISTS,
                 DrawerTargets.target(entry).destination,
             )
+            // The generic entries open the list, no detail preselected.
+            assertNull(entry.name, DrawerTargets.target(entry).playlistId)
         }
+    }
+
+    @Test
+    fun `specific sidebar playlist carries its id to the detail`() {
+        val target = DrawerTargets.playlist(42L)
+        assertEquals(Destination.PLAYLISTS, target.destination)
+        assertEquals(42L, target.playlistId)
+        // A different playlist is a different target, never the list.
+        assertEquals(7L, DrawerTargets.playlist(7L).playlistId)
     }
 }

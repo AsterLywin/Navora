@@ -4,9 +4,13 @@
   data_extraction_rules.xml with the same policy).
 
   Included: settings (DataStore + bootstrap prefs), the library
-  database, widget config, network source definitions (hosts/users —
-  passwords are NOT here), backup-migration state and installed file
-  themes. Not included (explicit include list): the Keystore-encrypted credential store (its key
+  database, widget config, backup-migration state and installed file
+  themes. Network source definitions (navora_network.xml: hosts,
+  usernames, radio stations) deliberately do NOT travel either —
+  they name the user's servers, so they stay on the device and are
+  re-added after a restore; their passwords were never in any
+  backup (Keystore-encrypted store, below). Not included
+  (explicit include list): the Keystore-encrypted credential store (its key
   never leaves the device, so a restored copy would be undecryptable
   garbage) and every cache (artwork, online lyrics, updates,
   waveform peaks — all re-derivable).
@@ -17,6 +21,5 @@
     <include domain="database" path="navora.db" />
     <include domain="sharedpref" path="navora_bootstrap.xml" />
     <include domain="sharedpref" path="navora_widget.xml" />
-    <include domain="sharedpref" path="navora_network.xml" />
     <include domain="sharedpref" path="navora_backup_migration.xml" />
 </full-backup-content>

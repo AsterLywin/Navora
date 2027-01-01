@@ -74,4 +74,5 @@
     <string name="gesture_feedback_tempo">تمپو</string>
     <string name="menu_go_to_album">برو به آلبوم</string>
     <string name="menu_go_to_artist">برو به هنرمند</string>
+    <string name="core_ui_now_playing">در حال پخش</string>
 </resources>

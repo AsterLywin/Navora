@@ -110,7 +110,7 @@
     <string name="delete_device_title">Remove from device?</string>
     <string name="delete_device_body">%1$d file(s) will be deleted from the device. This cannot be undone.</string>
     <string name="delete_device_confirm">Delete</string>
-    <string name="bookmark_added">Bookmark added</string>
+    <string name="bookmark_added_plain">Bookmark added</string>
     <string name="external_added_to_library">Added to library</string>
     <string name="external_playlist_imported">Playlist imported: %1$d track(s)</string>
     <string name="external_open_failed">Could not open that file.</string>
@@ -198,4 +198,9 @@
   <string name="language_prompt_not_available">%1$s is not available yet. You can request it or help translate Navora from Settings, Language.</string>
   <string name="language_prompt_failed">The download did not finish. Continuing in English; you can retry from Settings, Language.</string>
   <string name="language_pack_recovered">The downloaded language pack was damaged, so it was removed and Navora switched back to the built-in language. You can download it again from Settings, Language.</string>
+  <string name="diagnostic_report">Diagnostic report</string>
+  <string name="diagnostic_report_share_title">Share diagnostic report</string>
+  <string name="diagnostic_report_subject">Navora diagnostic report</string>
+  <string name="diagnostic_report_failed">Could not create the diagnostic report. Please try again.</string>
+  <string name="bookmark_save_failed">Could not save the bookmark. Please try again.</string>
 </resources>

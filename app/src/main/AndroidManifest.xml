@@ -22,6 +22,18 @@
     <!-- Repaint the widget reconciled (never stale pause) after boot/update. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Cleartext is required and cannot be scoped to fixed
+         domains: the user adds arbitrary internet-radio stream
+         URLs (http:// stations are accepted, NetworkModels
+         .isStreamUrl) and arbitrary WebDAV servers with TLS
+         off (NetworkClients builds http:// URLs when useTls is
+         false; plain FTP is likewise user-chosen). A
+         networkSecurityConfig domain list cannot name hosts
+         the user has not added yet, so usesCleartextTraffic
+         stays true. Everything Navora itself contacts
+         (GitHub updates, LRCLIB, MusicBrainz, language packs)
+         is HTTPS-only in code. Revisit only if per-host
+         cleartext opt-in UI is added. -->
     <application
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"

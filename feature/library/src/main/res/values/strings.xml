@@ -168,4 +168,6 @@
     <string name="library_sort_section_file">File</string>
     <string name="library_view_columns">Grid columns</string>
     <string name="library_sheet_close">Close</string>
+    <string name="library_columns_decrease">Fewer grid columns</string>
+    <string name="library_columns_increase">More grid columns</string>
 </resources>

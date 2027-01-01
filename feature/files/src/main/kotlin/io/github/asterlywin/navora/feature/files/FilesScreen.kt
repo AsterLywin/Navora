@@ -148,6 +148,7 @@ import io.github.asterlywin.navora.core.model.ProxyConfig
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.TrackSource
 import io.github.asterlywin.navora.core.ui.Artwork
+import io.github.asterlywin.navora.core.ui.animateItemUnlessReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.ArtworkPlaceholder
 import io.github.asterlywin.navora.core.ui.CrackDivider
@@ -876,7 +877,7 @@ fun FilesScreen(
                         val hasPermission = rootPermissions[root] ?: true
                         val count = rootCounts[root] ?: 0
                         Row(
-                            Modifier.animateItem()
+                            animateItemUnlessReducedMotion(filesReducedMotion)
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
                                 .clip(RoundedCornerShape(6.dp))
@@ -980,7 +981,7 @@ fun FilesScreen(
                         itemsIndexed(visibleEntries, key = { _, it -> it.uri }) { _, entry ->
                             val selected = entry.uri in selectedUris
                             Row(
-                                Modifier.animateItem()
+                                animateItemUnlessReducedMotion(filesReducedMotion)
                                     .fillMaxWidth()
                                     .background(
                                         if (selected) {

@@ -11,6 +11,14 @@ after a decision; open questions stay out until decided.
 - Windows version rewritten in Rust. Decided 2026-12-27: Android stays
   Kotlin; the Rust Windows architecture is designed separately later,
   after Android is stable.
+- Release line: take the current beta (0.7.0 test builds) to a
+  signed public release — release signing, store/listing basics
+  and the stability bar for calling it stable. Planned; no date
+  decided.
+- Language packs completion: grow the seeded starter packs
+  (ar/de/es/fr/ru/tr) toward full coverage with real translations
+  and keep the template in sync as strings change. Planned; no
+  date decided, and no machine-translated filler.
 
 ## Done
 

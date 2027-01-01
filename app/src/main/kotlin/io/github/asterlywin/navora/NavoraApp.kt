@@ -349,8 +349,15 @@ internal fun NavoraApp(
     var settingsDeepLink by rememberSaveable {
         mutableStateOf(Triple<String?, String?, Int>(null, null, 0))
     }
-    fun applyDrawerTarget(entry: DrawerEntry) {
-        val target = DrawerTargets.target(entry)
+    // Sidebar playlist deep link: playlist id + nonce, re-applied
+    // on every sidebar playlist tap (like filesTabRequest). Plain
+    // remember, not saveable: PlaylistsScreen restores its own open
+    // detail after process death, and a restored request would
+    // reopen a detail the user had already backed out of.
+    var playlistDeepLink by remember {
+        mutableStateOf<Pair<Long?, Int>>(null to 0)
+    }
+    fun applyDrawerTargetResolved(target: DrawerTarget) {
         closeDrawer()
         target.manager?.let {
             openManager(it)
@@ -363,6 +370,9 @@ internal fun NavoraApp(
         // including plain Settings (page = null = root): otherwise a
         // previous Themes/About deep link stuck and Settings opened
         // inside Interface (Aster phone report).
+        target.playlistId?.let { id ->
+            playlistDeepLink = id to (playlistDeepLink.second + 1)
+        }
         if (target.destination == Destination.SETTINGS) {
             settingsDeepLink = Triple(
                 target.settingsPage,
@@ -374,6 +384,9 @@ internal fun NavoraApp(
             target.libraryTab != null -> goLibraryTab(target.libraryTab)
             target.destination != null -> navigate(target.destination)
         }
+    }
+    fun applyDrawerTarget(entry: DrawerEntry) {
+        applyDrawerTargetResolved(DrawerTargets.target(entry))
     }
     // System back: close the drawer first, then the manager layer, then
     // the now-playing layer, then pop the content stack; only at the
@@ -496,7 +509,18 @@ internal fun NavoraApp(
                 val position = controller.state.value.positionMs
                 scope.launch {
                     runCatching { container.repository.addBookmark(track.id, position) }
-                        .onFailure { Log.e("NavoraApp", "Gesture bookmark failed", it) }
+                        .onFailure {
+                            Log.e("NavoraApp", "Gesture bookmark failed", it)
+                            // Manual save: never fail silently. The
+                            // feedback pill re-flashes with the failure
+                            // text over the earlier "added" flash.
+                            showGestureFeedback(
+                                GestureAction.ADD_BOOKMARK,
+                                valueText = resources.getString(
+                                    R.string.bookmark_save_failed,
+                                ),
+                            )
+                        }
                 }
             }
             GestureAction.TOGGLE_FAVORITE -> if (track != null) {
@@ -1780,11 +1804,12 @@ internal fun NavoraApp(
                     onManagePlaylists = {
                         applyDrawerTarget(DrawerEntry.MANAGE_PLAYLISTS)
                     },
-                    // PlaylistsScreen has no initial-playlist parameter,
-                    // so a drawer playlist lands on the playlists screen
-                    // only; opening that exact playlist is not host-wired.
-                    onPlaylist = {
-                        applyDrawerTarget(DrawerEntry.PLAYLIST)
+                    // A specific sidebar playlist opens that
+                    // playlist's detail, not the playlists list.
+                    onPlaylist = { playlist ->
+                        applyDrawerTargetResolved(
+                            DrawerTargets.playlist(playlist.id),
+                        )
                     },
                     onFiles = { applyDrawerTarget(DrawerEntry.FILES) },
                     // Radio lives in FilesScreen's radio tab; the
@@ -1800,6 +1825,20 @@ internal fun NavoraApp(
                         applyDrawerTarget(DrawerEntry.SETTINGS)
                     },
                     onAbout = { applyDrawerTarget(DrawerEntry.ABOUT) },
+                    onDiagnosticReport = {
+                        closeDrawer()
+                        scope.launch {
+                            shareDiagnosticReport(
+                                context, container.repository,
+                            ).onFailure {
+                                showMessage(
+                                    resources.getString(
+                                        R.string.diagnostic_report_failed,
+                                    ),
+                                )
+                            }
+                        }
+                    },
                     onExit = {
                         // Drawer state is not saveable, so nothing leaks
                         // into the next launch; close first anyway so
@@ -2128,6 +2167,8 @@ internal fun NavoraApp(
                     controller = container.controller,
                     goToCallbacks = goToCallbacks,
                     onResumeOriginChange = { playlistResumeOrigin = it },
+                    requestedPlaylistId = playlistDeepLink.first,
+                    requestedPlaylistNonce = playlistDeepLink.second,
                     smartAutoUpdateDefault = settings.smartPlaylistAutoUpdate,
                     trackActions = trackActions,
                     askPlaylistName = settings.askPlaylistName,

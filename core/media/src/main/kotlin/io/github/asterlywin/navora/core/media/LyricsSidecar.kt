@@ -190,6 +190,11 @@ class LyricsSidecarWriter(private val contentResolver: ContentResolver) {
                 }.getOrDefault(false)
         }
     } catch (e: Exception) {
+        Log.w(
+            TAG,
+            "Sidecar write-permission check failed: " +
+                e.javaClass.simpleName,
+        )
         false
     }
 
@@ -197,6 +202,7 @@ class LyricsSidecarWriter(private val contentResolver: ContentResolver) {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null }
     } catch (e: Exception) {
+        Log.w(TAG, "Sidecar display-name read failed: " + e.javaClass.simpleName)
         null
     }
 

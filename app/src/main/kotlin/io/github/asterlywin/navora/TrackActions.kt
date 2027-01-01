@@ -76,7 +76,7 @@ fun rememberTrackActions(
     val scope = rememberCoroutineScope()
     val doneMsg = stringResource(R.string.track_action_done)
     val failedMsg = stringResource(R.string.track_action_failed)
-    val bookmarkMsg = stringResource(R.string.bookmark_added)
+    val bookmarkMsg = stringResource(R.string.bookmark_added_plain)
     val ringtoneMsg = stringResource(R.string.ringtone_set)
     val ringtonePermMsg = stringResource(R.string.ringtone_permission)
     val copyMsg = stringResource(R.string.copy_done)

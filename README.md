@@ -12,7 +12,9 @@ Your files stay on your phone.
 
 ## Status
 
-Phase 8 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadmap):
+Beta — all eight planned phases are implemented and the features below
+are in the app; polish, stability and the release line are ongoing
+(see [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md)):
 
 - Library from MediaStore: songs / albums / artists / genres / years / folders /
   favorites, full-text search, eight sort orders with direction, folder
@@ -73,15 +75,15 @@ Phase 8 of 8 (see [docs/SPEC-fa.md](docs/SPEC-fa.md) for the full spec and roadm
   strict validation and preview before applying, export the current look,
   delete; a corrupt theme file is refused and falls back to the ready theme
 
-Windows/desktop version on the shared Kotlin core (phase 8): a light pure-JVM
+Windows/desktop version on the shared Kotlin core: a light pure-JVM
 app (Swing + Java Sound + JLayer MP3 — no native code, no GPU/AVX needed, made
 for an old Core 2 Duo PC) with folder library scan, queue, playlists, and the
 same settings/backup/theme/m3u/xspf formats as Android, in Persian (RTL) and
-English. See [docs/WINDOWS-fa.md](docs/WINDOWS-fa.md). Desktop plays MP3, WAV
+English. Desktop plays MP3, WAV
 and AIFF; M4A/AAC, OGG/Opus and FLAC are Android-only for now and are refused
 explicitly on desktop.
 
-Honest boundary (phase 8 decision): exotic formats that need a native engine
+Honest boundary: exotic formats that need a native engine
 (APE, DSD, WavPack, TTA, MPC, tracker formats) are not played on Android or
 desktop; they are declared unsupported in the app instead of faked. ALAC has
 no bundled decoder either — verified in code: on Android it may play only if
@@ -125,7 +127,9 @@ GPL-3.0 — see [LICENSE](LICENSE).
 
 ### وضعیت
 
-فاز ۸ از ۸ (اسپک و نقشه‌ی راه کامل در [docs/SPEC-fa.md](docs/SPEC-fa.md)):
+بتا — هر هشت فاز برنامه‌ریزی‌شده پیاده شده و قابلیت‌های زیر داخل اپ‌اند؛
+پولیش، پایداری و مسیر ریلیز ادامه دارد (نقشه‌ی راه در
+[ROADMAP.md](ROADMAP.md) و تغییرات در [CHANGELOG.md](CHANGELOG.md)):
 
 - کتابخانه از MediaStore: آهنگ/آلبوم/هنرمند/ژانر/سال/پوشه/علاقه‌مندی،
   جستجوی تمام‌متن، هشت مرتب‌سازی با جهت، انتخاب پوشه‌های موسیقی، امتیاز ستاره‌ای
@@ -182,15 +186,15 @@ GPL-3.0 — see [LICENSE](LICENSE).
   سخت‌گیرانه و پیش‌نمایش قبل از اعمال، صادر کردن ظاهر فعلی، حذف؛ فایل تم
   خراب رد می‌شود و به تم آماده برمی‌گردد
 
-نسخه‌ی ویندوز/دسکتاپ روی هسته‌ی مشترک Kotlin (فاز ۸): اپ سبک JVM خالص
+نسخه‌ی ویندوز/دسکتاپ روی هسته‌ی مشترک Kotlin: اپ سبک JVM خالص
 (Swing + Java Sound + دیکودر MP3 جی‌لایر — بدون کد نیتیو و بدون نیاز به
 GPU/AVX، ساخته‌شده برای PC قدیمی Core 2 Duo) با اسکن پوشه، صف پخش،
 پلی‌لیست و همان قالب‌های تنظیمات/بکاپ/تم/m3u/xspf اندروید، فارسی (RTL) و
-انگلیسی. جزئیات در [docs/WINDOWS-fa.md](docs/WINDOWS-fa.md). دسکتاپ MP3 و
+انگلیسی. دسکتاپ MP3 و
 WAV و AIFF پخش می‌کند؛ M4A/AAC و OGG/Opus و FLAC فعلاً فقط اندرویدند و در
 دسکتاپ صریح رد می‌شوند.
 
-مرز صادقانه (تصمیم فاز ۸): فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و
+مرز صادقانه: فرمت‌های خاصی که موتور نیتیو می‌خواهند (APE و
 DSD و WavPack و TTA و MPC و trackerها) نه در اندروید پخش می‌شوند نه در
 دسکتاپ؛ داخل اپ شفاف «پشتیبانی نمی‌شود» اعلام شده‌اند، نه تظاهر به پخش.
 ALAC هم دیکودر همراه ندارد — در کد بررسی شد: در اندروید فقط اگر خود دستگاه

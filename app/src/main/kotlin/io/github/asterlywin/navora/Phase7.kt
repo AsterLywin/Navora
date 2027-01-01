@@ -243,6 +243,8 @@ class OnlineLyricsRepository(
         val candidate = runCatching {
             if (file.length() > MAX_RESPONSE_BYTES) return null
             LrclibCodec.parseTrack(file.readText())
+        }.onFailure {
+            Log.w(TAG, "Lyrics cache read failed: " + it.javaClass.simpleName)
         }.getOrNull() ?: return null
         val document = candidate.document() ?: return null
         return OnlineLyricsResult.Found(document, candidate, fromCache = true)
@@ -454,6 +456,11 @@ class UpdateManager(
                     PackageManager.GET_SIGNING_CERTIFICATES,
                 )
             }
+        }.onFailure {
+            Log.w(
+                TAG,
+                "Update APK parse failed: " + it.javaClass.simpleName,
+            )
         }.getOrNull() ?: return UpdateError.SIGNATURE_MISMATCH
         if (archive.packageName != context.packageName) {
             return UpdateError.SIGNATURE_MISMATCH
@@ -473,6 +480,12 @@ class UpdateManager(
                     PackageManager.GET_SIGNING_CERTIFICATES,
                 )
             }
+        }.onFailure {
+            Log.w(
+                TAG,
+                "Installed package read failed: " +
+                    it.javaClass.simpleName,
+            )
         }.getOrNull() ?: return UpdateError.SIGNATURE_MISMATCH
         val archiveVersion = if (Build.VERSION.SDK_INT >= 28) {
             archive.longVersionCode
@@ -553,6 +566,8 @@ class ThemeStore(filesDir: File) {
             }
             ?.take(ThemeFileCodec.MAX_INSTALLED)
             ?: emptyList()
+    }.onFailure {
+        Log.w(TAG, "Theme list failed: " + it.javaClass.simpleName)
     }.getOrDefault(emptyList())
 
     fun get(id: String?): FileTheme? {
@@ -597,7 +612,11 @@ class ThemeStore(filesDir: File) {
 
     fun delete(id: String): Boolean {
         if (!id.matches(Regex("[a-z0-9][a-z0-9-]*"))) return false
-        return runCatching { File(dir, "$id.json").delete() }.getOrDefault(false)
+        return runCatching { File(dir, "$id.json").delete() }
+            .onFailure {
+                Log.w(TAG, "Theme delete failed: " + it.javaClass.simpleName)
+            }
+            .getOrDefault(false)
     }
 
     companion object {

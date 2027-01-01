@@ -20,7 +20,45 @@ android {
     // (e.g. /root) otherwise auto-create a fresh debug.keystore and the APK
     // cannot install over the previous build (signature conflict, seen
     // 0.2.0 -> 0.3.0). NAVORA_DEBUG_KEYSTORE overrides the location.
+    // Release signing (optional): credentials come only from the
+    // environment or Gradle properties, never from the repo, and
+    // there are no default passwords. When no keystore file is
+    // configured (e.g. CI), the release build stays unsigned and
+    // assembleRelease still works; it just cannot be installed
+    // over a signed build. To sign a release:
+    //   NAVORA_RELEASE_KEYSTORE=/path/release.keystore \
+    //   NAVORA_RELEASE_KEYSTORE_PASSWORD=... \
+    //   NAVORA_RELEASE_KEY_ALIAS=... \
+    //   NAVORA_RELEASE_KEY_PASSWORD=... ./gradlew assembleRelease
+    // or the same values as navora.release.keystore /
+    // .keystorePassword / .keyAlias / .keyPassword in
+    // ~/.gradle/gradle.properties (outside the repo).
+    val releaseKeystorePath =
+        System.getenv("NAVORA_RELEASE_KEYSTORE")?.takeIf { it.isNotBlank() }
+            ?: providers.gradleProperty("navora.release.keystore").orNull
+    val releaseKeystoreFile = releaseKeystorePath?.let { file(it) }
+    val hasReleaseSigning = releaseKeystoreFile?.isFile == true
+
     signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = releaseKeystoreFile
+                storePassword =
+                    System.getenv("NAVORA_RELEASE_KEYSTORE_PASSWORD")
+                        ?: System.getenv("NAVORA_RELEASE_PASSWORD")
+                        ?: providers.gradleProperty(
+                            "navora.release.keystorePassword",
+                        ).orNull
+                keyAlias =
+                    System.getenv("NAVORA_RELEASE_KEY_ALIAS")
+                        ?: providers.gradleProperty("navora.release.keyAlias").orNull
+                keyPassword =
+                    System.getenv("NAVORA_RELEASE_KEY_PASSWORD")
+                        ?: providers.gradleProperty(
+                            "navora.release.keyPassword",
+                        ).orNull
+            }
+        }
         getByName("debug") {
             val pinned = System.getenv("NAVORA_DEBUG_KEYSTORE")
                 ?.takeIf { it.isNotBlank() }
@@ -37,6 +75,11 @@ android {
 
     buildTypes {
         release {
+            // Applied only when a keystore is configured (see above);
+            // otherwise the release APK/AAB is left unsigned.
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -62,7 +105,7 @@ android {
     }
     lint {
         abortOnError = true
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
     }
 }
 

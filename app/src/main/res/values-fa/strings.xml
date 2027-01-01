@@ -110,7 +110,7 @@
     <string name="delete_device_title">از دستگاه حذف شود؟</string>
     <string name="delete_device_body">%1$d فایل از دستگاه حذف می‌شود. این کار برگشت‌پذیر نیست.</string>
     <string name="delete_device_confirm">حذف</string>
-    <string name="bookmark_added">نشانک افزوده شد</string>
+    <string name="bookmark_added_plain">نشانک افزوده شد</string>
     <string name="external_added_to_library">به کتابخانه اضافه شد</string>
     <string name="external_playlist_imported">لیست پخش وارد شد: %1$d ترک</string>
     <string name="external_open_failed">آن فایل باز نشد.</string>
@@ -198,4 +198,9 @@
   <string name="language_prompt_not_available">%1$s هنوز موجود نیست. از تنظیمات، زبان می‌توانی درخواستش کنی یا در ترجمهٔ ناورا کمک کنی.</string>
   <string name="language_prompt_failed">دانلود کامل نشد. با انگلیسی ادامه می‌دهیم؛ از تنظیمات، زبان می‌توانی دوباره تلاش کنی.</string>
   <string name="language_pack_recovered">بستهٔ زبان دانلودشده آسیب دیده بود؛ حذف شد و ناورا به زبان داخلی برگشت. از تنظیمات، زبان می‌توانی دوباره دانلودش کنی.</string>
+  <string name="diagnostic_report">گزارش تشخیصی</string>
+  <string name="diagnostic_report_share_title">اشتراک‌گذاری گزارش تشخیصی</string>
+  <string name="diagnostic_report_subject">گزارش تشخیصی ناورا</string>
+  <string name="diagnostic_report_failed">گزارش تشخیصی ساخته نشد. لطفاً دوباره تلاش کنید.</string>
+  <string name="bookmark_save_failed">بوک‌مارک ذخیره نشد. لطفاً دوباره تلاش کنید.</string>
 </resources>

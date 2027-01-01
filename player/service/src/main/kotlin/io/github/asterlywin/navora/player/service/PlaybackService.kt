@@ -164,30 +164,6 @@ class PlaybackService : MediaLibraryService() {
         StreamBus.settings.value.sanitized().bufferSeconds,
     )
 
-    // One DSP chain per player: crossfade's helper must sound identical.
-    // Item 5: the chain is a single processor (EQ + gain + dynamics in
-    // one pass over the samples), not three processors converting the
-    // buffer back and forth. It only ever sits in the non-offload
-    // player; offload mode builds with no processors at all (item 1).
-    private class DspChain(
-        onLevel: (io.github.asterlywin.navora.core.dspmath.LevelReading) -> Unit,
-        hasMeterSubscribers: () -> Boolean = { false },
-    ) {
-        val processor = DspChainProcessor(onLevel, hasMeterSubscribers)
-
-        fun apply(settings: DspSettings, bypassed: Boolean) {
-            processor.apply(settings, bypassed)
-        }
-
-        fun setGain(gain: Float) {
-            processor.setGain(gain)
-        }
-
-        fun onTrackChanged(seedPeak: Float?) {
-            processor.onTrackChanged(seedPeak)
-        }
-    }
-
     private val mainChain = DspChain(
         onLevel = { reading -> DspBus.level.value = reading },
         // Meter publishes only while the DSP page actually collects it.
@@ -238,7 +214,6 @@ class PlaybackService : MediaLibraryService() {
      *  so the playWhenReady listener does not treat it as external. */
     private var applyingFadeEndAction: Boolean = false
 
-    private enum class FadeEndAction { PAUSE, STOP }
     private lateinit var outputMonitor: OutputMonitor
     private var bitPerfectState: BitPerfectState = BitPerfectState.OFF
     val queueManager = QueueManager()
@@ -296,31 +271,6 @@ class PlaybackService : MediaLibraryService() {
     /** Consecutive local-error auto-skips since the last STATE_READY. */
     private var consecutiveErrorSkips: Int = 0
 
-    /**
-     * In-place rewrite guard for the current track's file (tag/lyrics
-     * edit while playing): captured position/intent at rewrite start,
-     * and whether the player errored on the truncated file meanwhile
-     * (that error must not auto-skip; finish reopens the same track).
-     */
-    private data class RewriteGuard(
-        val trackId: Long,
-        /** Queue index at rewrite start — the restore target. Never
-         *  re-read at finish: the player can transiently report 0
-         *  during the rewrite and that reset the queue to track 1. */
-        val capturedQueueIndex: Int,
-        val capturedPositionMs: Long,
-        val wasPlaying: Boolean,
-        val startedAtElapsedMs: Long,
-        /** [queueGeneration] at rewrite start. */
-        val queueGeneration: Int,
-        var errored: Boolean = false,
-        /**
-         * The user explicitly moved (skip/seek/pick) or the track
-         * ended naturally during the rewrite: the finish handler must
-         * not restore over their new position/track.
-         */
-        var userMoved: Boolean = false,
-    )
     private var rewriteGuard: RewriteGuard? = null
     /** Serial conflated persist (see launchPersist). */
     private var persistJob: Job? = null

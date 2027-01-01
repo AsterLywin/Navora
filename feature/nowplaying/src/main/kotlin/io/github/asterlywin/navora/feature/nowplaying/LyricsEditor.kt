@@ -240,7 +240,7 @@ Column {
                                     line.timeMs?.let(onSeek)
                                 },
                                 enabled = line.timeMs != null,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                                     .semantics {
                                         contentDescription = playLabel
                                     },

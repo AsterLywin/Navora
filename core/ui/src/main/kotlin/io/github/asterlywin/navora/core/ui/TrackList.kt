@@ -993,11 +993,9 @@ fun ProfessionalTrackList(
                         // row is excluded so manual reorder stays 1:1
                         // with the finger.
                         .then(
-                            if (isDragging || reducedMotion) {
-                                Modifier
-                            } else {
-                                Modifier.animateItem()
-                            },
+                            animateItemUnlessReducedMotion(
+                                isDragging || reducedMotion,
+                            ),
                         )
                         .zIndex(if (isDragging) 1f else 0f)
                         .graphicsLayer {
@@ -1132,6 +1130,7 @@ private fun TrackCardGrid(
 ) {
     var menuKey by remember { mutableStateOf<String?>(null) }
     val skin = LocalLayoutSkinSpec.current
+    val cardGridReducedMotion = rememberReducedMotion()
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         modifier = modifier.fillMaxSize(),
@@ -1173,7 +1172,7 @@ private fun TrackCardGrid(
                 }
             }
             item(key = itemKey, contentType = "track-card") {
-                Box(Modifier.animateItem()) {
+                Box(animateItemUnlessReducedMotion(cardGridReducedMotion)) {
                 val isCurrent = track.id == currentTrackId
                 val selected = if (mode == TrackListMode.SELECTION) {
                     selection.isSelected(index, track.id)
@@ -1248,8 +1247,10 @@ private fun TrackCardGrid(
                             }
                             IconButton(
                                 onClick = { menuKey = itemKey },
+                                // 48dp minimum touch target;
+                                // the glyph stays 18dp.
                                 modifier = Modifier.align(Alignment.TopStart)
-                                    .size(32.dp),
+                                    .size(48.dp),
                             ) {
                                 Icon(
                                     Icons.Filled.MoreVert,

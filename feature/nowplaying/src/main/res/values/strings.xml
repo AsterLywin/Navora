@@ -30,6 +30,9 @@
   <string name="action_remove_bookmark">Remove bookmarks from this track</string>
   <string name="bookmark_removed">Bookmarks removed</string>
   <string name="bookmark_undo">Undo</string>
+  <string name="bookmark_save_failed">Could not save the bookmark. Please try again.</string>
+  <string name="bookmark_remove_failed">Could not remove the bookmarks. Please try again.</string>
+  <string name="bookmark_update_failed">Could not save the bookmark change. Please try again.</string>
   <string name="nowplaying_waveform_zoom">Waveform zoom</string>
   <string name="nowplaying_speed_reset">Reset playback speed</string>
   <string name="bookmarks_title">Bookmarks</string>
@@ -77,6 +80,7 @@
     <string name="queue_empty">The queue is empty.</string>
     <string name="queue_summary">%1$d tracks · %2$s</string>
     <string name="queue_saved_as_playlist">Queue saved as playlist</string>
+    <string name="queue_save_failed">Could not save the queue as a playlist. Please try again.</string>
     <string name="queue_export_done">Queue exported</string>
     <string name="queue_export_failed">Export failed</string>
     <string name="manager_back">Back</string>
@@ -215,6 +219,9 @@
   <string name="lyrics_translation_mismatch">Line counts differ — shift the pairing until the preview matches</string>
   <string name="lyrics_translation_shift">Shift</string>
   <string name="lyrics_translation_save">Save translation</string>
+  <string name="lyrics_translation_save_failed">Could not save the translation. Please try again.</string>
+  <string name="lyrics_translation_delete_failed">Could not delete the translation. Please try again.</string>
+  <string name="lyrics_user_save_failed">Could not save the lyrics. Please try again.</string>
   <string name="lyrics_translation_delete">Delete translation</string>
   <string name="lyrics_translation_delete_confirm">Delete the saved translation for this track?</string>
   <string name="lyrics_mode_original">Original</string>

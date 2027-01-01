@@ -198,16 +198,18 @@ fun TrackRow(
     val skin = LocalLayoutSkinSpec.current
     // Highlight fades between rows on track change (200ms)
     // instead of jumping.
+    val rowReducedMotion = rememberReducedMotion()
     val rowBackground by animateColorAsState(
         targetValue = when {
             isCurrent -> NavoraIdentity.LiveRed.copy(alpha = 0.22f)
             selected == true -> NavoraIdentity.LiveRed.copy(alpha = 0.10f)
             else -> MaterialTheme.colorScheme.background
         },
-        animationSpec = tween(200),
+        animationSpec = tween(if (rowReducedMotion) 0 else 200),
         label = "trackRowHighlight",
     )
     Column(modifier.fillMaxWidth()) {
+      Box(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -217,19 +219,32 @@ fun TrackRow(
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isCurrent) {
+            if (!skin.libraryShowCover) {
+                // No cover to overlay the playing indicator on
+                // (MINIMAL skin): reserve its slot in every row so
+                // the text never shifts when the current track
+                // changes. With a cover the indicator overlays the
+                // artwork instead and no slot is needed.
+                val nowPlayingDescription = if (isCurrent) {
+                    stringResource(R.string.core_ui_now_playing)
+                } else {
+                    null
+                }
                 Box(
-                    Modifier
-                        .width(3.dp)
-                        .height((skin.libraryRowHeightDp - 13.3f).dp)
-                        .background(NavoraIdentity.LiveRed),
-                )
-                Spacer(Modifier.width(6.dp))
-                EqualizerIndicator(
-                    isPlaying = isPlaying,
-                    color = NavoraIdentity.LiveRed,
-                )
-                Spacer(Modifier.width(6.dp))
+                    Modifier.width(20.dp).semantics {
+                        nowPlayingDescription?.let {
+                            contentDescription = it
+                        }
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isCurrent) {
+                        EqualizerIndicator(
+                            isPlaying = isPlaying,
+                            color = NavoraIdentity.LiveRed,
+                        )
+                    }
+                }
             }
             if (selected != null) {
                 // Reference-player multi-select: a leading sharp square per row
@@ -279,13 +294,41 @@ fun TrackRow(
                 )
             }
             if (skin.libraryShowCover) {
-                Artwork(
-                    artworkUri = track.artworkUri,
-                    contentDescription = null,
-                    modifier = Modifier.size(skin.libraryCoverDp.dp),
-                    requestSizePx = 128,
-                    cornerDp = skin.cornerDp.coerceAtMost(6f),
-                )
+                Box(Modifier.size(skin.libraryCoverDp.dp)) {
+                    Artwork(
+                        artworkUri = track.artworkUri,
+                        contentDescription = null,
+                        modifier = Modifier.matchParentSize(),
+                        requestSizePx = 128,
+                        cornerDp = skin.cornerDp.coerceAtMost(6f),
+                    )
+                    if (isCurrent) {
+                        // Overlay, never in flow: appearing or
+                        // disappearing must not move the title,
+                        // cover or any other row content.
+                        val nowPlayingDescription = stringResource(
+                            R.string.core_ui_now_playing,
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomStart)
+                                .background(
+                                    Color.Black.copy(alpha = 0.55f),
+                                    RoundedCornerShape(2.dp),
+                                )
+                                .padding(horizontal = 3.dp, vertical = 2.dp)
+                                .semantics {
+                                    contentDescription =
+                                        nowPlayingDescription
+                                },
+                        ) {
+                            EqualizerIndicator(
+                                isPlaying = isPlaying,
+                                color = NavoraIdentity.LiveRed,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.width(10.dp))
             }
             Column(Modifier.weight(1f)) {
@@ -391,7 +434,8 @@ fun TrackRow(
             if (dragHandle != null) {
                 dragHandle()
             } else if (onOverflow != null) {
-                IconButton(onClick = onOverflow, modifier = Modifier.size(40.dp)) {
+                // 48dp minimum touch target; the glyph stays 20dp.
+                IconButton(onClick = onOverflow, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Filled.MoreVert,
                         contentDescription = stringResource(R.string.core_ui_more),
@@ -400,6 +444,19 @@ fun TrackRow(
                 }
             }
         }
+        if (isCurrent) {
+            // Red edge bar as an overlay on the row's start edge:
+            // in flow it pushed every other element sideways when
+            // the current track changed.
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .width(3.dp)
+                    .height((skin.libraryRowHeightDp - 13.3f).dp)
+                    .background(NavoraIdentity.LiveRed),
+            )
+        }
+      }
     }
 }
 

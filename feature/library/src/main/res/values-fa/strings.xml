@@ -168,4 +168,6 @@
     <string name="library_sort_section_file">فایل</string>
     <string name="library_view_columns">ستون‌های شبکه</string>
     <string name="library_sheet_close">بستن</string>
+    <string name="library_columns_decrease">ستون‌های کمتر شبکه</string>
+    <string name="library_columns_increase">ستون‌های بیشتر شبکه</string>
 </resources>

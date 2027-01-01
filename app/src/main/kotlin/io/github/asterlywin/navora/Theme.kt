@@ -11,9 +11,13 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -244,11 +248,36 @@ fun NavoraTheme(
     val rawPrimary = tint?.let { Color(it) }
         ?: activeFileTheme?.let { Color(it.accent) }
         ?: Color(accent.argb)
-    // Theme/skin/accent/cover-tint changes crossfade the palette
-    // (250ms) instead of snapping every surface at once.
+    // Only a user theme/skin/accent change crossfades the palette
+    // (250ms). The adaptive cover tint re-tints on every track
+    // change; animating that kept eight color animations (and a
+    // whole-tree recomposition per frame) running on each track
+    // skip, so a tint-only change snaps. The key deliberately
+    // excludes coverTintArgb; toggling adaptive tint itself is a
+    // user change and stays in the key. Reduced motion still
+    // means instant in both cases.
     val themeReducedMotion = rememberReducedMotion()
+    val themeKey = listOf(
+        themeMode, accent, readyTheme, activeFileTheme?.id, dark,
+        separateDayNightThemes, dayReadyTheme, nightReadyTheme,
+        dayFileTheme?.id, nightFileTheme?.id, layoutSkin,
+        adaptiveCoverTint,
+    )
+    // Settled = the key the last crossfade finished for. While the
+    // current key differs, the spec animates; once settled it drops
+    // to 0 so later tint-only changes snap. Updating settled only
+    // after the crossfade duration keeps the spec at 250ms for the
+    // whole animation instead of cancelling it a frame in.
+    var settledThemeKey by remember { mutableStateOf(themeKey) }
+    LaunchedEffect(themeKey) {
+        if (settledThemeKey != themeKey) {
+            kotlinx.coroutines.delay(260)
+            settledThemeKey = themeKey
+        }
+    }
+    val crossfadeTheme = settledThemeKey != themeKey
     val paletteSpec = tween<Color>(
-        if (themeReducedMotion) 0 else 250,
+        if (themeReducedMotion || !crossfadeTheme) 0 else 250,
     )
     val animatedBackground by animateColorAsState(
         palette.background, paletteSpec, label = "themeBackground",

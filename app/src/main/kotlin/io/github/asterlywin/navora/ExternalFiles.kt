@@ -99,6 +99,13 @@ internal suspend fun importExternalPlaylist(
                     source = TrackSource.RADIO,
                 )
                 runCatching { container.repository.upsertExternal(stream) }
+                    .onFailure {
+                        Log.w(
+                            "NavoraApp",
+                            "External stream upsert failed: " +
+                                it.javaClass.simpleName,
+                        )
+                    }
                 tracks += stream
             }
             // Unmatched local path: the file is not in the library and a
@@ -209,6 +216,8 @@ internal fun readBackupText(context: Context, uri: Uri): String? = runCatching {
         }
         output.toByteArray().decodeToString()
     }
+}.onFailure {
+    Log.w("NavoraApp", "Backup file read failed: " + it.javaClass.simpleName)
 }.getOrNull()
 
 /** Maps an update failure to its fa/en settings string. */
@@ -304,6 +313,11 @@ internal fun readCappedText(context: Context, uri: Uri, maxBytes: Int): String? 
             }
             output.toByteArray().decodeToString()
         }
+    }.onFailure {
+        Log.w(
+            "NavoraApp",
+            "Capped text read failed: " + it.javaClass.simpleName,
+        )
     }.getOrNull()
 
 internal fun safFolderDisplayName(context: Context, treeUri: Uri): String {

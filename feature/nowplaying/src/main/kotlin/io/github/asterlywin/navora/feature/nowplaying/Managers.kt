@@ -74,6 +74,8 @@ import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.playlistformat.M3u
 import io.github.asterlywin.navora.core.playlistformat.Xspf
 import io.github.asterlywin.navora.core.ui.NavoraChoiceRow
+import io.github.asterlywin.navora.core.ui.animateItemUnlessReducedMotion
+import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.core.ui.NavoraConfirmDialog
 import io.github.asterlywin.navora.core.ui.NavoraDialog
 import io.github.asterlywin.navora.core.ui.NavoraDropdownMenu
@@ -202,6 +204,7 @@ fun QueueManagerScreen(
     val exportDone = stringResource(R.string.queue_export_done)
     val exportFailed = stringResource(R.string.queue_export_failed)
     val savedMessage = stringResource(R.string.queue_saved_as_playlist)
+    val saveFailedMessage = stringResource(R.string.queue_save_failed)
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
@@ -564,6 +567,14 @@ fun QueueManagerScreen(
                             repository.addToPlaylist(id, ids)
                         }
                     }.onSuccess { snackbar.showSnackbar(savedMessage) }
+                        .onFailure {
+                            Log.w(
+                                "QueueManager",
+                                "Save queue as playlist failed: " +
+                                    it.javaClass.simpleName,
+                            )
+                            snackbar.showSnackbar(saveFailedMessage)
+                        }
                 }
             },
             onDismiss = { saveOpen = false },
@@ -593,6 +604,13 @@ fun BookmarkManagerScreen(
     var deleteTarget by remember { mutableStateOf<Bookmark?>(null) }
     var deleteSelectedConfirm by remember { mutableStateOf(false) }
     val shareTextTemplate = stringResource(R.string.bookmark_share_text)
+    // Manual bookmark edits surface failures here, never silently.
+    val snackbar = remember { SnackbarHostState() }
+    val bookmarkUpdateFailedMessage =
+        stringResource(R.string.bookmark_update_failed)
+    val bookmarkRemoveFailedMessage =
+        stringResource(R.string.bookmark_remove_failed)
+    val bookmarksReducedMotion = rememberReducedMotion()
 
     // Indexed once per library emission: a linear scan per bookmark
     // row was O(bookmarks x library) on every recomposition.
@@ -689,7 +707,7 @@ fun BookmarkManagerScreen(
                                 mutableStateOf(false)
                             }
                             Row(
-                                Modifier.animateItem()
+                                animateItemUnlessReducedMotion(bookmarksReducedMotion)
                                     .fillMaxWidth()
                                     .clickable {
                                         if (selectionMode) {
@@ -924,6 +942,7 @@ fun BookmarkManagerScreen(
             }
         }
         }
+        SnackbarHost(snackbar)
     }
 
     renameTarget?.let { target ->
@@ -938,6 +957,16 @@ fun BookmarkManagerScreen(
                 renameTarget = null
                 scope.launch {
                     runCatching { repository.renameBookmark(target.id, name) }
+                        .onFailure {
+                            Log.w(
+                                "BookmarkManager",
+                                "Rename bookmark failed: " +
+                                    it.javaClass.simpleName,
+                            )
+                            snackbar.showSnackbar(
+                                bookmarkUpdateFailedMessage,
+                            )
+                        }
                 }
             },
             onDismiss = { renameTarget = null },
@@ -953,6 +982,13 @@ fun BookmarkManagerScreen(
                 scope.launch {
                     runCatching {
                         repository.setBookmarkPosition(target.id, positionMs)
+                    }.onFailure {
+                        Log.w(
+                            "BookmarkManager",
+                            "Bookmark position save failed: " +
+                                it.javaClass.simpleName,
+                        )
+                        snackbar.showSnackbar(bookmarkUpdateFailedMessage)
                     }
                 }
             },
@@ -971,6 +1007,16 @@ fun BookmarkManagerScreen(
                 deleteTarget = null
                 scope.launch {
                     runCatching { repository.deleteBookmark(target.id) }
+                        .onFailure {
+                            Log.w(
+                                "BookmarkManager",
+                                "Delete bookmark failed: " +
+                                    it.javaClass.simpleName,
+                            )
+                            snackbar.showSnackbar(
+                                bookmarkRemoveFailedMessage,
+                            )
+                        }
                 }
             },
             onDismiss = { deleteTarget = null },
@@ -989,8 +1035,20 @@ fun BookmarkManagerScreen(
                 selectedIds = emptySet()
                 selectionMode = false
                 scope.launch {
+                    var failures = 0
                     ids.forEach { id ->
                         runCatching { repository.deleteBookmark(id) }
+                            .onFailure {
+                                failures++
+                                Log.w(
+                                    "BookmarkManager",
+                                    "Delete bookmark failed: " +
+                                        it.javaClass.simpleName,
+                                )
+                            }
+                    }
+                    if (failures > 0) {
+                        snackbar.showSnackbar(bookmarkRemoveFailedMessage)
                     }
                 }
             },

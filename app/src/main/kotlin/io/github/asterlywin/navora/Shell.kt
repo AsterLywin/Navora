@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -92,6 +93,7 @@ import io.github.asterlywin.navora.core.model.playlistSections
 import io.github.asterlywin.navora.core.ui.LocalLayoutSkinSpec
 import io.github.asterlywin.navora.core.ui.NavoraIdentity
 import io.github.asterlywin.navora.core.ui.TransportMotion
+import io.github.asterlywin.navora.core.ui.animateItemUnlessReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import io.github.asterlywin.navora.feature.library.LibraryScreen
 import io.github.asterlywin.navora.feature.library.LibraryTab
@@ -450,7 +452,15 @@ internal fun ShellToolbarButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(LocalLayoutSkinSpec.current.bottomToolbarButtonDp.dp)
+            // Skin button size, floored at the 48dp minimum touch
+            // target (COMPACT/MINIMAL skins sized it 42/44dp); the
+            // glyph stays 26dp and every skin toolbar is >=48dp.
+            .size(
+                maxOf(
+                    48f,
+                    LocalLayoutSkinSpec.current.bottomToolbarButtonDp,
+                ).dp,
+            )
             .background(
                 if (highlighted) {
                     MaterialTheme.colorScheme.surface
@@ -541,6 +551,9 @@ internal fun ShellDrawer(
     onThemes: () -> Unit,
     onSettings: () -> Unit,
     onAbout: () -> Unit = onSettings,
+    // Builds a local diagnostic text file and opens the share sheet;
+    // the user shares it by hand, nothing is sent automatically.
+    onDiagnosticReport: () -> Unit = {},
     onExit: () -> Unit,
 ) {
     // Counts only: mapping to size + distinct keeps list churn (a
@@ -554,6 +567,7 @@ internal fun ShellDrawer(
     }.collectAsStateWithLifecycle(initialValue = 0)
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val drawerReducedMotion = rememberReducedMotion()
     var collapsedGroups by rememberSaveable(
         saver = listSaver<androidx.compose.runtime.MutableState<Set<String>>, String>(
             save = { it.value.toList() },
@@ -655,7 +669,7 @@ internal fun ShellDrawer(
             val sections = playlistSections(playlists)
             if (sections.isEmpty()) {
                 items(playlists, key = { it.id }) { playlist ->
-                    Box(Modifier.animateItem()) {
+                    Box(animateItemUnlessReducedMotion(drawerReducedMotion)) {
                         ShellDrawerPlaylist(playlist) { onPlaylist(playlist) }
                     }
                 }
@@ -718,7 +732,7 @@ internal fun ShellDrawer(
                     }
                     if (groupKey !in collapsedGroups) {
                         items(section.playlists, key = { it.id }) { playlist ->
-                            Box(Modifier.animateItem()) {
+                            Box(animateItemUnlessReducedMotion(drawerReducedMotion)) {
                                 ShellDrawerPlaylist(playlist) {
                                     onPlaylist(playlist)
                                 }
@@ -753,6 +767,11 @@ internal fun ShellDrawer(
                     labelRes = R.string.nav_settings,
                     selected = destination == Destination.SETTINGS,
                     onClick = onSettings,
+                )
+                ShellDrawerEntry(
+                    icon = Icons.Filled.BugReport,
+                    labelRes = R.string.diagnostic_report,
+                    onClick = onDiagnosticReport,
                 )
             }
         }

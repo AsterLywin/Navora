@@ -114,6 +114,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import io.github.asterlywin.navora.core.ui.animateItemUnlessReducedMotion
 import io.github.asterlywin.navora.core.ui.rememberReducedMotion
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -1461,7 +1462,7 @@ private fun SubViewRow(
                     Spacer(Modifier.weight(1f))
                     IconButton(
                         onClick = { menuOpen = true },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             Icons.Filled.MoreVert,
@@ -1579,6 +1580,7 @@ private fun ArtistLetterList(
         return
     }
     var collapsed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val artistListReducedMotion = rememberReducedMotion()
     val sections = remember(groups) {
         groups.groupBy { group ->
             val first = group.title.trim().firstOrNull()
@@ -1632,7 +1634,11 @@ private fun ArtistLetterList(
             }
             if (letter !in collapsed) {
                 listItems(artists, key = { it.key }, contentType = { "group-row" }) { group ->
-                    Box(Modifier.animateItem()) { GroupRow(group, actions) }
+                    Box(
+                        animateItemUnlessReducedMotion(
+                            artistListReducedMotion,
+                        ),
+                    ) { GroupRow(group, actions) }
                 }
             }
         }
@@ -1732,12 +1738,17 @@ private fun GroupList(
         EmptyLibrary(searching = false, textRes = emptyTextRes)
         return
     }
+    val groupListReducedMotion = rememberReducedMotion()
     when (layout) {
         LibraryLayout.ROWS -> LazyColumn(
             Modifier.fillMaxSize(),
         ) {
             listItems(groups, key = { it.key }, contentType = { "group-row" }) { group ->
-                Box(Modifier.animateItem()) { GroupRow(group, actions) }
+                Box(
+                    animateItemUnlessReducedMotion(
+                        groupListReducedMotion,
+                    ),
+                ) { GroupRow(group, actions) }
             }
         }
         LibraryLayout.CARDS, LibraryLayout.THUMBNAILS -> {
@@ -1760,7 +1771,7 @@ private fun GroupList(
                 ),
             ) {
                 items(groups, key = { it.key }, contentType = { "group-card" }) { group ->
-                    Box(Modifier.animateItem()) {
+                    Box(animateItemUnlessReducedMotion(groupListReducedMotion)) {
                     GroupCard(
                         group = group,
                         compact = layout == LibraryLayout.THUMBNAILS,
@@ -1892,7 +1903,7 @@ private fun GroupCard(group: GroupItem, compact: Boolean, actions: GroupActions)
                 }
                 IconButton(
                     onClick = { menuOpen = true },
-                    modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
+                    modifier = Modifier.align(Alignment.TopEnd).size(48.dp),
                 ) {
                     Icon(
                         Icons.Filled.MoreVert,
@@ -2162,7 +2173,7 @@ private fun LibrarySheet(
                     color = NavoraIdentity.LiveRed,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = stringResource(
@@ -2635,9 +2646,14 @@ fun ViewSheet(
                     IconButton(
                         onClick = { onColumns(gridColumns - 1) },
                         enabled = gridColumns > 2,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(Icons.Filled.Remove, contentDescription = null)
+                        Icon(
+                            Icons.Filled.Remove,
+                            contentDescription = stringResource(
+                                R.string.library_columns_decrease,
+                            ),
+                        )
                     }
                     Text(
                         text = gridColumns.toString(),
@@ -2648,9 +2664,14 @@ fun ViewSheet(
                     IconButton(
                         onClick = { onColumns(gridColumns + 1) },
                         enabled = gridColumns < 6,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = stringResource(
+                                R.string.library_columns_increase,
+                            ),
+                        )
                     }
                 }
             }

@@ -6,7 +6,7 @@
       "englishName": "Arabic",
       "rtl": true,
       "version": 1,
-      "completeness": 10,
+      "completeness": 9,
       "file": "ar.json",
       "sha256": "957dc56f8d56f7337a1bc68a3eeaa43ad6e1685604392abda9ad788209d00580"
     },
@@ -16,7 +16,7 @@
       "englishName": "German",
       "rtl": false,
       "version": 1,
-      "completeness": 10,
+      "completeness": 9,
       "file": "de.json",
       "sha256": "342cfc6afdc0b4325090371a1bc932b6a2f7441cb3726dfb4d7bd58d3b4476fb"
     },
@@ -26,7 +26,7 @@
       "englishName": "Spanish",
       "rtl": false,
       "version": 1,
-      "completeness": 10,
+      "completeness": 9,
       "file": "es.json",
       "sha256": "81eaae645edf3b43ee07f8d241a80f53e674dcdbf88d39a1507ff2367f8c2ca5"
     },
@@ -36,7 +36,7 @@
       "englishName": "French",
       "rtl": false,
       "version": 1,
-      "completeness": 10,
+      "completeness": 9,
       "file": "fr.json",
       "sha256": "65e944e15884d2b7a8b46a60700120d07f6b82eda73a29bbe01878c0e3607d3d"
     },
@@ -46,7 +46,7 @@
       "englishName": "Russian",
       "rtl": false,
       "version": 1,
-      "completeness": 10,
+      "completeness": 9,
       "file": "ru.json",
       "sha256": "6ff4cc7a60a064041f9cb96671758c6ca22cd46f73f8132cc8e44c6e84467f4c"
     },
@@ -56,7 +56,7 @@
       "englishName": "Turkish",
       "rtl": false,
       "version": 1,
-      "completeness": 10,
+      "completeness": 9,
       "file": "tr.json",
       "sha256": "22aa888476004e3a07da13e3768dc92776f80d8bba0c4c398516f3e1d4de4556"
     }

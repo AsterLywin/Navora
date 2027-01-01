@@ -74,4 +74,5 @@
     <string name="gesture_feedback_tempo">Tempo</string>
     <string name="menu_go_to_album">Go to album</string>
     <string name="menu_go_to_artist">Go to artist</string>
+    <string name="core_ui_now_playing">Now playing</string>
 </resources>

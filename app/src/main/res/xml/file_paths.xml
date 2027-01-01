@@ -4,4 +4,6 @@
     <cache-path name="updates" path="updates/" />
     <!-- Cover images copied to the clipboard from file info. -->
     <cache-path name="covers" path="covers/" />
+    <!-- User-shared diagnostic report text files. -->
+    <cache-path name="diagnostics" path="diagnostics/" />
 </paths>
