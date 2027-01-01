@@ -145,6 +145,7 @@ import io.github.asterlywin.navora.feature.playlists.ResumeOrigin
 import io.github.asterlywin.navora.feature.files.FileInfoDialog
 import io.github.asterlywin.navora.feature.files.FilesScreen
 import io.github.asterlywin.navora.feature.settings.SettingsScreen
+import io.github.asterlywin.navora.player.api.PlaybackBus
 import io.github.asterlywin.navora.feature.settings.ProxyTestUiState
 import io.github.asterlywin.navora.core.media.LanguagePackDownloader
 import io.github.asterlywin.navora.core.media.LanguagePackError
@@ -594,15 +595,39 @@ internal fun NavoraApp(
     // permission screen. Re-check on every resume.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, audioPermission) {
+        // Foreground-UI subscriber for the service ticker: while the
+        // Activity is started the position publishes at full rate;
+        // backgrounded, it drops to the slow cadence instead of
+        // waking every collector 2x/s for an unseen screen. The
+        // composition's own state collectors stay subscribed either
+        // way, so subscriptionCount alone cannot say "UI visible".
+        var uiSubscriberHeld = false
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasPermission = ContextCompat.checkSelfPermission(
-                    context, audioPermission,
-                ) == PackageManager.PERMISSION_GRANTED
+            when (event) {
+                Lifecycle.Event.ON_START -> if (!uiSubscriberHeld) {
+                    uiSubscriberHeld = true
+                    PlaybackBus.acquireUiSubscriber()
+                }
+                Lifecycle.Event.ON_STOP -> if (uiSubscriberHeld) {
+                    uiSubscriberHeld = false
+                    PlaybackBus.releaseUiSubscriber()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    hasPermission = ContextCompat.checkSelfPermission(
+                        context, audioPermission,
+                    ) == PackageManager.PERMISSION_GRANTED
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (uiSubscriberHeld) {
+                uiSubscriberHeld = false
+                PlaybackBus.releaseUiSubscriber()
+            }
+        }
     }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -617,7 +642,58 @@ internal fun NavoraApp(
         container.controller.ensureStarted()
     }
 
-    suspend fun rescanNow() {
+    // Playback-stability item 4: heavy automatic work defers around
+    // playback instead of competing with it. Track when playback
+    // (re)started so automatic scans can wait out the first seconds;
+    // a player already playing at first composition counts as just
+    // started. Manual scans (pull-refresh, settings, SAF folder
+    // actions) are never deferred: the user asked, it runs now.
+    var playbackStartedAtMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        var wasPlayWhenReady = false
+        var first = true
+        container.controller.state.collect { state ->
+            if (state.playWhenReady && (first || !wasPlayWhenReady)) {
+                playbackStartedAtMs =
+                    android.os.SystemClock.elapsedRealtime()
+            }
+            wasPlayWhenReady = state.playWhenReady
+            first = false
+        }
+    }
+
+    /**
+     * Wait until an automatic scan may run: not while the player is
+     * buffering, and not in the first seconds after playback
+     * (re)starts (see BackgroundWorkPolicy). The scanning indicator
+     * stays off while waiting — nothing is scanning yet.
+     */
+    suspend fun awaitScanWindow() {
+        while (true) {
+            val state = container.controller.state.value
+            val waitMs = BackgroundWorkPolicy.scanWaitMs(
+                playWhenReady = state.playWhenReady,
+                isBuffering = state.isBuffering,
+                playbackStartedAtMs = playbackStartedAtMs,
+                nowMs = android.os.SystemClock.elapsedRealtime(),
+            )
+            if (waitMs <= 0L) return
+            kotlinx.coroutines.delay(
+                minOf(waitMs, BackgroundWorkPolicy.SCAN_DEFER_POLL_MS),
+            )
+        }
+    }
+
+    // One library scan at a time: automatic triggers that pile up
+    // behind the deferral window (or behind a running scan)
+    // coalesce into the scan already under way instead of queueing
+    // repeats. The gate runs before the lock, so a manual scan is
+    // never stuck behind a deferred automatic one.
+    val scanMutex = remember { kotlinx.coroutines.sync.Mutex() }
+
+    suspend fun rescanNow(manual: Boolean = false) {
+        if (!manual) awaitScanWindow()
+        if (!scanMutex.tryLock()) return
         scanning = true
         try {
             // Scan failure is shown to the user, never a crash and never
@@ -630,14 +706,19 @@ internal fun NavoraApp(
             scanFailed = true
         } finally {
             scanning = false
+            scanMutex.unlock()
         }
     }
 
-    fun rescan() {
-        scope.launch { rescanNow() }
+    fun rescan(manual: Boolean = false) {
+        scope.launch { rescanNow(manual) }
     }
 
-    suspend fun scanSafRoot(root: String): Result<Int> {
+    suspend fun scanSafRoot(
+        root: String,
+        manual: Boolean = false,
+    ): Result<Int> {
+        if (!manual) awaitScanWindow()
         val result = container.safLibrary.scan(
             root,
             includeSubfolders = settings.scanSubfolders,
@@ -887,6 +968,7 @@ internal fun NavoraApp(
         var scrobbleKey: String? = null
         var listenedMs = 0L
         var lastPositionMs = -1L
+        var lastSampledAtMs = 0L
         var scrobbled = false
         container.controller.state.collect { state ->
             val track = state.currentTrack
@@ -895,6 +977,7 @@ internal fun NavoraApp(
                 lastTrackKey = null
                 scrobbleKey = null
                 lastPositionMs = -1L
+                lastSampledAtMs = 0L
                 return@collect
             }
             val trackKey = track.id.toString() + ":" + state.currentIndex
@@ -921,6 +1004,15 @@ internal fun NavoraApp(
                 // one at a time; the persisted gain is handed to the
                 // service, which applies it live to the current track
                 // and refreshes queued copies.
+                //
+                // Item 4: a cached result applies at once, but the
+                // decode itself (the playing file decoded a second
+                // time, up to ten minutes of audio) waits for a
+                // charging or idle/not-playing window instead of
+                // starting with the track. A track change cancels
+                // the wait, as it cancelled the decode before; the
+                // settings are re-checked after the wait, so turning
+                // analysis off while it waits still stops it.
                 analysisJob?.cancel()
                 val local = track.source == TrackSource.MEDIASTORE ||
                     track.source == TrackSource.SAF ||
@@ -931,18 +1023,16 @@ internal fun NavoraApp(
                     track.replayGainAlbumDb == null
                 ) {
                     val uri = Uri.parse(track.uri)
+                    val trackId = track.id
                     analysisJob = scope.launch {
-                        val result = runCatching {
-                            analyzer.analyze(
-                                uri, track.sizeBytes, track.durationMs,
-                            )
-                        }.getOrNull()
-                        if (result != null) {
+                        suspend fun applyResult(
+                            result: io.github.asterlywin.navora.core.dspmath.LoudnessResult,
+                        ) {
                             val persisted = runCatching {
                                 container.repository.setAnalyzedReplayGain(
-                                    track.id,
-                                    result.gainDb.toFloat(),
-                                    result.peak.toFloat(),
+                                    trackId,
+                                    result.gainDb,
+                                    result.peak,
                                 )
                             }.onFailure {
                                 Log.e(
@@ -952,12 +1042,57 @@ internal fun NavoraApp(
                             }.isSuccess
                             if (persisted) {
                                 container.controller.onAnalyzedReplayGain(
-                                    track.id,
-                                    result.gainDb.toFloat(),
-                                    result.peak.toFloat(),
+                                    trackId,
+                                    result.gainDb,
+                                    result.peak,
                                 )
                             }
                         }
+                        val cached = runCatching {
+                            analyzer.cachedResult(
+                                uri, track.sizeBytes, track.durationMs,
+                            )
+                        }.getOrNull()
+                        if (cached != null) {
+                            applyResult(cached)
+                            return@launch
+                        }
+                        while (true) {
+                            val playback = container.controller.state.value
+                            if (BackgroundWorkPolicy.replayGainMayRun(
+                                    charging = BackgroundWorkPolicy
+                                        .isCharging(context),
+                                    playWhenReady = playback.playWhenReady,
+                                    isBuffering = playback.isBuffering,
+                                )
+                            ) {
+                                break
+                            }
+                            kotlinx.coroutines.delay(
+                                BackgroundWorkPolicy.ANALYSIS_DEFER_POLL_MS,
+                            )
+                        }
+                        val settingsNow =
+                            container.settingsStore.settings.value
+                        if (!settingsNow.dsp.replayGainAnalyze ||
+                            settingsNow.dsp.replayGainMode ==
+                            ReplayGainMode.OFF ||
+                            container.controller.state.value
+                                .currentTrack?.id != trackId
+                        ) {
+                            return@launch
+                        }
+                        val result = try {
+                            analyzer.analyze(
+                                uri, track.sizeBytes, track.durationMs,
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e("NavoraApp", "RG analysis failed", e)
+                            null
+                        }
+                        if (result != null) applyResult(result)
                     }
                 }
                 if (current.scrobbleEnabled) {
@@ -969,18 +1104,31 @@ internal fun NavoraApp(
                 }
             }
             // Scrobble accumulation: position deltas while playing,
-            // seeks/pauses do not count.
+            // seeks/pauses do not count. The publish cadence drops
+            // to ~5s with no foreground UI, so a delta counts when
+            // it matches the time between the two samples (a seek
+            // moves the position by more than the elapsed time);
+            // unknown sample times keep the old tight cap.
             if (trackKey != scrobbleKey) {
                 scrobbleKey = trackKey
                 listenedMs = 0L
                 scrobbled = false
                 lastPositionMs = state.positionMs
+                lastSampledAtMs = state.positionSampledAtUptimeMs
             } else {
                 val delta = state.positionMs - lastPositionMs
-                if (state.isPlaying && delta in 1..2_500L) {
+                val sampledElapsedMs =
+                    state.positionSampledAtUptimeMs - lastSampledAtMs
+                val maxDeltaMs = if (sampledElapsedMs > 0L) {
+                    sampledElapsedMs + 1_500L
+                } else {
+                    2_500L
+                }
+                if (state.isPlaying && delta in 1..maxDeltaMs) {
                     listenedMs += delta
                 }
                 lastPositionMs = state.positionMs
+                lastSampledAtMs = state.positionSampledAtUptimeMs
                 if (!scrobbled && current.scrobbleEnabled &&
                     PlaybackStatsPolicy.countsAsPlay(
                         listenedMs,
@@ -1964,7 +2112,7 @@ internal fun NavoraApp(
                         onGoToHandled = { goToRequest = null },
                         onTrackPlayed = { openPlayer() },
                         refreshing = scanning,
-                        onRefresh = { rescanNow() },
+                        onRefresh = { rescanNow(manual = true) },
                         requestedTab = requestedTab,
                         onTabChanged = { tab ->
                             libraryTab = tab
@@ -2051,7 +2199,7 @@ internal fun NavoraApp(
                             }
                         }
                         scope.launch {
-                            runCatching { scanSafRoot(root) }
+                            runCatching { scanSafRoot(root, manual = true) }
                                 .onFailure { Log.e("NavoraApp", "SAF scan failed", it) }
                         }
                     },
@@ -2070,7 +2218,7 @@ internal fun NavoraApp(
                             }.onFailure { Log.e("NavoraApp", "SAF root removal failed", it) }
                         }
                     },
-                    onScanRoot = { root -> scanSafRoot(root) },
+                    onScanRoot = { root -> scanSafRoot(root, manual = true) },
                     requestedSourcesTab = filesTabRequest.first,
                     sourcesTabRequestNonce = filesTabRequest.second,
                     networkStore = container.networkStore,
@@ -2108,7 +2256,7 @@ internal fun NavoraApp(
                             if (languageChanged) onLanguageChanged()
                         },
                         folders = folders,
-                        onRescan = { rescan() },
+                        onRescan = { rescan(manual = true) },
                         versionName = BuildConfig.VERSION_NAME,
                         onCreateBackup = {
                             backupCreateLauncher.launch("navora-backup.json")
@@ -2262,7 +2410,7 @@ internal fun NavoraApp(
                                 }
                             }
                         },
-                        onRemoveMissing = { rescan() },
+                        onRemoveMissing = { rescan(manual = true) },
                         onFlushCoverCache = {
                             scope.launch(Dispatchers.IO) {
                                 runCatching { clearArtworkCache(context) }

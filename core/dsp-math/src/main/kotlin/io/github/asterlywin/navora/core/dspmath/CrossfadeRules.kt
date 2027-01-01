@@ -71,6 +71,27 @@ object CrossfadeRules {
     /** Positions within this many ms count as level for the swap. */
     const val IN_STEP_MS = 40L
 
+    /**
+     * Screen-off stretch after which crossfade stands down
+     * (playback-stability item 5): nobody is watching the join, and
+     * the helper player plus its watcher polling are pure battery
+     * cost. Short screen-off (a glance away, a notification) keeps
+     * the user's crossfade; a long pocket session goes gapless.
+     */
+    const val LONG_SCREEN_OFF_MS = 5L * 60 * 1_000
+
+    /**
+     * Whether crossfade must not start (playback-stability item 5):
+     * Power Save mode always restrains it — the user explicitly
+     * asked the system to save battery, and a second decoding
+     * player is exactly what that mode exists to avoid — and so
+     * does a long screen-off stretch. Restrained joins are plain
+     * gapless follows; a fade already under way finishes, since
+     * cutting it mid-swap would jump.
+     */
+    fun restrained(powerSaveMode: Boolean, screenOffForMs: Long): Boolean =
+        powerSaveMode || screenOffForMs >= LONG_SCREEN_OFF_MS
+
     /** Equal-power fade gains at [fraction] (0 = start, 1 = end): (outgoing, incoming). */
     fun equalPowerGains(fraction: Float): Pair<Float, Float> {
         val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f

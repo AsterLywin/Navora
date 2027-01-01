@@ -250,6 +250,86 @@ enum class ControlCommand {
  */
 object PlaybackBus {
     val state = MutableStateFlow(PlaybackState())
+
+    /**
+     * Foreground UI surfaces currently showing playback (the Activity
+     * between ON_START and ON_STOP). The service publishes the position
+     * at full rate only while this is non-zero; background playback
+     * publishes slowly (see [TickerPolicy]) instead of waking every
+     * collector 2x/s for a screen nobody sees. A refcount, not a flag,
+     * so overlapping surfaces/activities cannot clear each other.
+     */
+    val uiSubscriberCount = MutableStateFlow(0)
+
+    fun acquireUiSubscriber() {
+        synchronized(uiSubscriberCount) {
+            uiSubscriberCount.value += 1
+        }
+    }
+
+    fun releaseUiSubscriber() {
+        synchronized(uiSubscriberCount) {
+            uiSubscriberCount.value =
+                (uiSubscriberCount.value - 1).coerceAtLeast(0)
+        }
+    }
+}
+
+/**
+ * Background-playback cost policy (pure, unit-tested): how often the
+ * service ticker may publish state and write to the database while
+ * playing. Explicit actions (pause/seek/transition/close) always
+ * publish and persist immediately; these gates only bound the
+ * periodic work.
+ */
+object TickerPolicy {
+    /** Position publish cadence while a UI surface is visible. */
+    const val UI_PUBLISH_MS = 500L
+
+    /** Position publish cadence with no UI subscriber. */
+    const val BACKGROUND_PUBLISH_MS = 5_000L
+
+    /**
+     * Periodic queue-meta persist cadence while playing. Pause,
+     * transition and close persist immediately, so a process death
+     * loses at most this much position — the old 5s cadence bought
+     * 15s of position for ~720 database writes an hour.
+     */
+    const val PERSIST_INTERVAL_MS = 20_000L
+
+    /** Auto-bookmark rewrites only after the position moved this far. */
+    const val AUTO_BOOKMARK_MIN_MOVE_MS = 10_000L
+
+    /**
+     * Whether the ticker may publish a position-only state now.
+     * [msSinceLastPublish] is measured from the last ticker publish;
+     * a visible UI always gets the full rate.
+     */
+    fun shouldPublishPosition(
+        hasUiSubscriber: Boolean,
+        msSinceLastPublish: Long,
+    ): Boolean = hasUiSubscriber ||
+        msSinceLastPublish >= BACKGROUND_PUBLISH_MS
+
+    /** Whether the periodic (not event-driven) persist is due. */
+    fun shouldPersistPeriodically(msSinceLastPersist: Long): Boolean =
+        msSinceLastPersist >= PERSIST_INTERVAL_MS
+
+    /**
+     * Whether an auto-bookmark write is worth its delete+insert:
+     * forced writes (pause/close), a different track, or a position
+     * that moved at least [AUTO_BOOKMARK_MIN_MOVE_MS] since the last
+     * saved one. A null [lastTrackId] means nothing saved yet.
+     */
+    fun shouldSaveAutoBookmark(
+        lastTrackId: Long?,
+        lastPositionMs: Long,
+        trackId: Long,
+        positionMs: Long,
+        force: Boolean,
+    ): Boolean = force || lastTrackId != trackId ||
+        kotlin.math.abs(positionMs - lastPositionMs) >=
+        AUTO_BOOKMARK_MIN_MOVE_MS
 }
 
 /** Phase 5 control behaviour, mirrored from settings into the service. */

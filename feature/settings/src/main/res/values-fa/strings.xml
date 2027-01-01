@@ -336,6 +336,11 @@
   <string name="settings_permissions_desc">تنظیمات مجوزهای سیستم باز شود</string>
   <string name="settings_battery_settings">پخش پس‌زمینه</string>
   <string name="settings_battery_settings_desc">تنظیمات باتری برای پخش بدون قطع</string>
+  <string name="settings_battery_status_exempt">وضعیت فعلی: ناورا از بهینه‌سازی باتری معاف است؛ پس پخش پس‌زمینه نباید برای صرفه‌جویی در باتری متوقف شود.</string>
+  <string name="settings_battery_status_restricted">وضعیت فعلی: بهینه‌سازی باتری برای ناورا فعال است و ممکن است پخش پس‌زمینه را متوقف کند.</string>
+  <string name="settings_battery_guide">اگر پخش در پس‌زمینه قطع می‌شود، در تنظیمات باتری گزینه‌ی «بدون محدودیت» یا «بهینه‌سازی نشود» را برای ناورا انتخاب کنید.</string>
+  <string name="settings_battery_guide_miui">در گوشی‌های شیائومی (MIUI و HyperOS) این مسیر را هم بررسی کنید: تنظیمات ← برنامه‌ها ← مدیریت برنامه‌ها ← ناورا؛ «شروع خودکار» را روشن کنید و در بخش «صرفه‌جویی باتری» گزینه‌ی «بدون محدودیت» را برگزینید.</string>
+  <string name="settings_battery_open">باز کردن تنظیمات باتری</string>
   <string name="settings_search_no_results">چیزی پیدا نشد</string>
   <string name="settings_search_results">%1$d نتیجه</string>
   <string name="settings_root_equalizer">اکولایزر: %1$s</string>

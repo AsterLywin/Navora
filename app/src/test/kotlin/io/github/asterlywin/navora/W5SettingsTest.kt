@@ -105,6 +105,41 @@ class W5SettingsTest {
     }
 
     @Test
+    fun `battery card shows real status MIUI guide and opens settings`() {
+        var batteryOpens = 0
+        compose.setContent {
+            NavoraTheme(ThemeMode.DARK, AccentColor.SILVER) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    SettingsScreen(
+                        settings = settings,
+                        onSettingsChange = { settings = it },
+                        folders = listOf("Music/Rock"),
+                        onRescan = {},
+                        versionName = "0.3.0",
+                        onOpenBatterySettings = { batteryOpens++ },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Integration").performScrollTo().performClick()
+        compose.waitForIdle()
+        // Real exemption status (either state), general + MIUI guidance.
+        compose.onNodeWithTag("settings_battery_status")
+            .performScrollTo().assertExists()
+        compose.onNodeWithText(
+            "On Xiaomi phones (MIUI and HyperOS), also check this path: " +
+                "Settings → Apps → Manage apps → Navora; turn on " +
+                "“Autostart”, and under “Battery saver” choose " +
+                "“No restrictions”.",
+        ).performScrollTo().assertExists()
+        compose.onNodeWithTag("settings_battery_open")
+            .performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(1, batteryOpens)
+    }
+
+    @Test
     fun `search finds leaf across tree and navigates to its page`() {
         setScreen()
         compose.onNodeWithTag("settings_search").performTextInput("mono")

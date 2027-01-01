@@ -11,8 +11,9 @@ import io.github.asterlywin.navora.core.dspmath.LoudnessResult
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
@@ -29,6 +30,12 @@ import kotlin.coroutines.coroutineContext
  * The estimate is ReplayGain-2.0-style (-18 LUFS reference, K-weighted
  * gated loudness), close enough to sit beside tagged gains; it is not
  * written back into the user's file.
+ *
+ * Playback-stability item 4: decoding runs on a dedicated
+ * low-priority thread (background scheduling class, minimum Java
+ * priority, one analysis at a time), and the caller defers the
+ * decode itself to charging/idle windows — [cachedResult] is the
+ * cheap path that may run any time.
  */
 class ReplayGainAnalyzer(context: Context) {
 
@@ -36,16 +43,31 @@ class ReplayGainAnalyzer(context: Context) {
     private val cacheDir = File(appContext.cacheDir, "replaygain-analysis")
 
     /**
+     * The cached result for this file, or null when it was never
+     * analyzed. A small file read only — no decoding — so callers
+     * may apply it immediately even mid-playback, and defer only
+     * the decode (see [analyze]) to a charging/idle window.
+     */
+    suspend fun cachedResult(
+        uri: Uri,
+        sizeBytes: Long,
+        durationMs: Long,
+    ): LoudnessResult? = withContext(analysisDispatcher) {
+        readCache(cacheKey(uri, sizeBytes, durationMs))
+    }
+
+    /**
      * Cached or freshly analyzed loudness for [uri], or null when the
      * file cannot be decoded / is silence / is not local. [sizeBytes]
      * and [durationMs] are part of the cache key: a replaced file with
      * the same URI re-analyzes instead of reusing a stale gain.
+     * Decoding: call only in a charging/idle window (item 4).
      */
     suspend fun analyze(
         uri: Uri,
         sizeBytes: Long,
         durationMs: Long,
-    ): LoudnessResult? = withContext(Dispatchers.IO) {
+    ): LoudnessResult? = withContext(analysisDispatcher) {
         val key = cacheKey(uri, sizeBytes, durationMs)
         readCache(key)?.let { return@withContext it }
         val result = try {
@@ -61,6 +83,13 @@ class ReplayGainAnalyzer(context: Context) {
     }
 
     private suspend fun decodeAndMeasure(uri: Uri): LoudnessResult? {
+        // Belt and braces with the dispatcher's thread priority:
+        // the Android scheduling class is what the kernel sees.
+        runCatching {
+            android.os.Process.setThreadPriority(
+                android.os.Process.THREAD_PRIORITY_BACKGROUND,
+            )
+        }
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -291,5 +320,18 @@ class ReplayGainAnalyzer(context: Context) {
         /** Decode at most 10 minutes for one gain estimate. */
         const val MAX_ANALYZE_MS = 10L * 60 * 1_000
         const val MAX_CACHE_FILES = 2_000
+
+        /**
+         * One low-priority thread for every analysis: decoding a
+         * file for a gain estimate must never outrank the player,
+         * and two analyses never decode at once. Daemon, so it
+         * cannot keep the process alive.
+         */
+        private val analysisDispatcher = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "navora-replaygain").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+            }
+        }.asCoroutineDispatcher()
     }
 }

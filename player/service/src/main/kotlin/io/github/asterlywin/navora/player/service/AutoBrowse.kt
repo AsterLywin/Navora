@@ -76,13 +76,28 @@ object AutoBrowse {
                 (showFolders && track.folderPath.isNotBlank())
     }
 
+    /** Controllers that are the Android Auto surface itself. */
+    private val AUTO_CONTROLLER_PACKAGES = setOf(
+        "com.google.android.projection.gearhead",
+    )
+
     /**
-     * Playback resumption (the car's "resume" entry) is part of the
-     * Auto surface: with every category hidden it must not hand back
-     * a queue either. Any visible category keeps resumption working —
-     * it is the user's own last queue, not library browsing.
+     * Playback resumption after process death. An explicit play press
+     * ([isForPlayback]: headset/Bluetooth/notification/system media
+     * controls) always resumes the saved queue — the Auto category
+     * switches govern browsing, not whether the user's own last queue
+     * may play again. A display-only resumption request
+     * ([isForPlayback] false, a surface asking what to show) from the
+     * Auto surface still honours the switches: with every category
+     * hidden the car must not surface the queue either. Other
+     * surfaces (SystemUI's media controls) always may.
      */
-    fun canResume(visibility: Visibility): Boolean = visibility.anyVisible
+    fun canResume(
+        visibility: Visibility,
+        isForPlayback: Boolean,
+        controllerPackage: String?,
+    ): Boolean = isForPlayback || visibility.anyVisible ||
+        controllerPackage !in AUTO_CONTROLLER_PACKAGES
 
     /** True for ids this tree minted (vs an explicit external item). */
     fun isBrowseId(mediaId: String): Boolean =

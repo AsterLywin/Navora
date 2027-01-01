@@ -191,6 +191,33 @@ class Phase3DspTest {
     }
 
     @Test
+    fun `crossfade restraint in power save and long screen off`() {
+        // Item 5: Power Save always restrains, whatever the screen.
+        assertTrue(CrossfadeRules.restrained(powerSaveMode = true, screenOffForMs = 0))
+        assertTrue(
+            CrossfadeRules.restrained(
+                powerSaveMode = true,
+                screenOffForMs = CrossfadeRules.LONG_SCREEN_OFF_MS,
+            ),
+        )
+        // Screen on / short screen-off keeps the user's crossfade.
+        assertFalse(CrossfadeRules.restrained(powerSaveMode = false, screenOffForMs = 0))
+        assertFalse(
+            CrossfadeRules.restrained(
+                powerSaveMode = false,
+                screenOffForMs = CrossfadeRules.LONG_SCREEN_OFF_MS - 1,
+            ),
+        )
+        // At the long threshold it stands down (gapless joins).
+        assertTrue(
+            CrossfadeRules.restrained(
+                powerSaveMode = false,
+                screenOffForMs = CrossfadeRules.LONG_SCREEN_OFF_MS,
+            ),
+        )
+    }
+
+    @Test
     fun `level meter peak and rms`() {
         val meter = LevelMeter()
         repeat(100) { meter.add(0.5f) }

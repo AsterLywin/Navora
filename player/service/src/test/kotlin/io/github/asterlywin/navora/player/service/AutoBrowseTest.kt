@@ -203,9 +203,22 @@ class AutoBrowseTest {
 
     @Test
     fun `resumption is gated when every category is hidden`() {
-        assertTrue(!AutoBrowse.canResume(allHidden))
-        assertTrue(AutoBrowse.canResume(favoritesOnly))
-        assertTrue(AutoBrowse.canResume(AutoBrowse.Visibility()))
+        val auto = "com.google.android.projection.gearhead"
+        // Display-only request from the car: hidden categories hide
+        // the resume entry too.
+        assertTrue(!AutoBrowse.canResume(allHidden, false, auto))
+        assertTrue(AutoBrowse.canResume(favoritesOnly, false, auto))
+        assertTrue(AutoBrowse.canResume(AutoBrowse.Visibility(), false, auto))
+        // An explicit play press (headset/Bluetooth/system controls
+        // after process death) always resumes the saved queue — the
+        // category switches govern browsing, not playback.
+        assertTrue(AutoBrowse.canResume(allHidden, true, auto))
+        assertTrue(AutoBrowse.canResume(allHidden, true, null))
+        // SystemUI's media controls may always show the resume entry.
+        assertTrue(
+            AutoBrowse.canResume(allHidden, false, "com.android.systemui"),
+        )
+        assertTrue(AutoBrowse.canResume(allHidden, false, null))
     }
 
     @Test

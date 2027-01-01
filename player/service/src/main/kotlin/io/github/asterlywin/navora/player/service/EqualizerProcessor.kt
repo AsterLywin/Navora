@@ -29,26 +29,18 @@ import kotlin.math.pow
  */
 class EqualizerProcessor : BaseAudioProcessor() {
 
-    @Volatile private var settings: EqualizerSettings = EqualizerSettings()
-    @Volatile private var bypassed: Boolean = false
-    // Audio-thread confined: update() only publishes settings; filters
-    // are (re)built in queueInput/onConfigure. Building them on the
-    // caller's thread raced queueInput over the shared state arrays and
-    // read sampleRate/channels with no happens-before edge.
-    private var filters: Filters? = null
-    private var appliedSettings: EqualizerSettings? = null
-    private var sampleRate = 0
+    private val stage = EqStage()
     private var channels = 0
     private var encoding = C.ENCODING_INVALID
 
     /** Called from any thread; the next buffer is shaped by it. */
     fun update(settings: EqualizerSettings) {
-        this.settings = settings
+        stage.update(settings)
     }
 
     /** Bit-perfect: samples pass through exactly as decoded. */
     fun setBypassed(bypassed: Boolean) {
-        this.bypassed = bypassed
+        stage.setBypassed(bypassed)
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -57,24 +49,18 @@ class EqualizerProcessor : BaseAudioProcessor() {
         ) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        sampleRate = inputAudioFormat.sampleRate
         channels = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
-        appliedSettings = settings
-        filters = Filters.of(settings, sampleRate, channels, previous = null)
+        stage.configure(inputAudioFormat.sampleRate, channels)
         return inputAudioFormat
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
-        if (sampleRate > 0 && appliedSettings != settings) {
-            appliedSettings = settings
-            filters = Filters.of(settings, sampleRate, channels, previous = filters)
-        }
+        val shape = stage.prepareBuffer()
         val out = replaceOutputBuffer(bytes)
-        val shape = if (bypassed) null else filters?.takeIf { settings.isAudible }
-        if (channels <= 0 || sampleRate <= 0 || shape == null) {
+        if (channels <= 0 || stage.sampleRate <= 0 || shape == null) {
             out.put(inputBuffer)
             out.flip()
             return
@@ -99,13 +85,11 @@ class EqualizerProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        filters?.clearState()
+        stage.flush()
     }
 
     override fun onReset() {
-        filters = null
-        appliedSettings = null
-        sampleRate = 0
+        stage.reset()
         channels = 0
         encoding = C.ENCODING_INVALID
     }
@@ -230,5 +214,73 @@ class EqualizerProcessor : BaseAudioProcessor() {
                 )
             }
         }
+    }
+}
+
+/**
+ * The equalizer stage without byte IO, shared by [EqualizerProcessor]
+ * and the single-pass [DspChainProcessor] so both shape samples with
+ * exactly the same filters and state. Audio-thread confined apart
+ * from the published settings/bypass flag: update() only publishes;
+ * filters are (re)built in prepareBuffer()/configure(). Building them
+ * on the caller's thread raced the audio loop over the shared state
+ * arrays and read sampleRate/channels with no happens-before edge.
+ */
+internal class EqStage {
+
+    @Volatile private var settings: EqualizerSettings = EqualizerSettings()
+    @Volatile private var bypassed: Boolean = false
+    private var filters: EqualizerProcessor.Filters? = null
+    private var appliedSettings: EqualizerSettings? = null
+
+    var sampleRate: Int = 0
+        private set
+    private var channels = 0
+
+    fun update(settings: EqualizerSettings) {
+        this.settings = settings
+    }
+
+    fun setBypassed(bypassed: Boolean) {
+        this.bypassed = bypassed
+    }
+
+    fun configure(sampleRate: Int, channels: Int) {
+        this.sampleRate = sampleRate
+        this.channels = channels
+        appliedSettings = settings
+        filters = EqualizerProcessor.Filters.of(
+            settings, sampleRate, channels, previous = null,
+        )
+    }
+
+    /**
+     * Audio-thread, once per buffer: rebuild filters if the settings
+     * moved (even while bypassed, as before), then return the filters
+     * to shape with, or null for byte-identical passthrough.
+     */
+    fun prepareBuffer(): EqualizerProcessor.Filters? {
+        if (sampleRate > 0 && appliedSettings != settings) {
+            appliedSettings = settings
+            filters = EqualizerProcessor.Filters.of(
+                settings, sampleRate, channels, previous = filters,
+            )
+        }
+        return if (bypassed) {
+            null
+        } else {
+            filters?.takeIf { settings.isAudible }
+        }
+    }
+
+    fun flush() {
+        filters?.clearState()
+    }
+
+    fun reset() {
+        filters = null
+        appliedSettings = null
+        sampleRate = 0
+        channels = 0
     }
 }

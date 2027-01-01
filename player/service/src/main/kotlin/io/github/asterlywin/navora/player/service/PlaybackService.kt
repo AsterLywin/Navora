@@ -21,6 +21,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.PowerManager
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
@@ -35,6 +36,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Rating
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -58,6 +60,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.asterlywin.navora.core.database.LibraryRepository
 import io.github.asterlywin.navora.core.domain.PlaybackStatsPolicy
 import io.github.asterlywin.navora.core.database.NavoraDatabase
+import io.github.asterlywin.navora.core.dspmath.CrossfadeRules
 import io.github.asterlywin.navora.core.dspmath.DspSettings
 import io.github.asterlywin.navora.core.dspmath.ReplayGainMath
 import io.github.asterlywin.navora.core.model.Track
@@ -87,6 +90,7 @@ import io.github.asterlywin.navora.player.api.PlaybackState
 import io.github.asterlywin.navora.player.api.QueueManager
 import io.github.asterlywin.navora.player.api.rewriteRestorePlan
 import io.github.asterlywin.navora.player.api.StreamBus
+import io.github.asterlywin.navora.player.api.TickerPolicy
 import io.github.asterlywin.navora.sources.network.CredentialStore
 import io.github.asterlywin.navora.sources.network.HlsStream
 import io.github.asterlywin.navora.sources.network.NetworkDataSource
@@ -161,20 +165,26 @@ class PlaybackService : MediaLibraryService() {
     )
 
     // One DSP chain per player: crossfade's helper must sound identical.
+    // Item 5: the chain is a single processor (EQ + gain + dynamics in
+    // one pass over the samples), not three processors converting the
+    // buffer back and forth. It only ever sits in the non-offload
+    // player; offload mode builds with no processors at all (item 1).
     private class DspChain(
         onLevel: (io.github.asterlywin.navora.core.dspmath.LevelReading) -> Unit,
         hasMeterSubscribers: () -> Boolean = { false },
     ) {
-        val equalizer = EqualizerProcessor()
-        val gain = GainProcessor()
-        val dynamics = DynamicsProcessor(onLevel, hasMeterSubscribers)
+        val processor = DspChainProcessor(onLevel, hasMeterSubscribers)
 
         fun apply(settings: DspSettings, bypassed: Boolean) {
-            equalizer.update(settings.equalizer)
-            equalizer.setBypassed(bypassed)
-            gain.setBypassed(bypassed)
-            dynamics.update(settings)
-            dynamics.setBypassed(bypassed)
+            processor.apply(settings, bypassed)
+        }
+
+        fun setGain(gain: Float) {
+            processor.setGain(gain)
+        }
+
+        fun onTrackChanged(seedPeak: Float?) {
+            processor.onTrackChanged(seedPeak)
         }
     }
 
@@ -185,6 +195,34 @@ class PlaybackService : MediaLibraryService() {
     )
     private val helperChain = DspChain(onLevel = { /* meter follows main */ })
     private var crossfader: Crossfader? = null
+
+    // Crossfade restraint (playback-stability item 5): Power Save
+    // mode and the current screen-off stretch, tracked by the device
+    // receiver below. While restrained the crossfader starts no
+    // fade and joins are gapless; see CrossfadeRules.restrained.
+    private var powerSaveMode: Boolean = false
+    private var screenOffSinceMs: Long = 0L
+
+    private fun crossfadeRestrained(): Boolean = CrossfadeRules.restrained(
+        powerSaveMode = powerSaveMode,
+        screenOffForMs = if (screenOffSinceMs > 0L) {
+            android.os.SystemClock.elapsedRealtime() - screenOffSinceMs
+        } else {
+            0L
+        },
+    )
+
+    // Hardware audio offload (playback-stability item 1): while every
+    // DSP stage is off/flat the player is built WITHOUT the processor
+    // chain and with offload preferences enabled, so the compressed
+    // stream can go straight to the audio DSP. Enabling any effect,
+    // speed/pitch or crossfade rebuilds the player with the chain
+    // (see reconcilePlayerMode/swapPlayer). [playerOffloadMode] is
+    // the mode the current [player] was built in;
+    // [offloadFallbackLatched] stops retrying offload after a
+    // scheduling failure until the DSP settings change away and back.
+    private var playerOffloadMode: Boolean = false
+    private var offloadFallbackLatched: Boolean = false
 
     // Play/pause fade: one multiplier composed with the crossfade gain
     // (player volume = fadeGain x crossfadeGain; the DSP gain stage is
@@ -333,6 +371,15 @@ class PlaybackService : MediaLibraryService() {
     var autoBookmarkEnabled: Boolean = true
 
     /**
+     * Last auto-bookmark actually written (track + position), so the
+     * periodic save can skip its delete+insert until the position
+     * moved [TickerPolicy.AUTO_BOOKMARK_MIN_MOVE_MS] (see
+     * [saveAutoBookmark]). Null track = nothing written this session.
+     */
+    private var lastAutoBookmarkTrackId: Long? = null
+    private var lastAutoBookmarkPositionMs: Long = 0L
+
+    /**
      * Data source chain: http/https streams (radio, stream URLs) through
      * OkHttp with the user's User-Agent + proxy, navora-net:// locators
      * resolved (with Keystore credentials) by the network module, and
@@ -378,28 +425,9 @@ class PlaybackService : MediaLibraryService() {
         return liveLoadControl
     }
 
-    override fun onCreate() {
-        super.onCreate()
-        // Cold start (audit item 1): load persisted settings ourselves
-        // before anything decides from them. A widget/headset/Auto
-        // start in a fresh process must not run on defaults until an
-        // Activity opens; the collectors below apply the loaded
-        // values live, and restore/browse/headset paths await the
-        // loaded gate before deciding.
-        PersistedSettings.ensureLoaded(applicationContext)
-        repository = LibraryRepository(NavoraDatabase.get(this))
-        // Excluded folders apply to this repository too (Auto browse,
-        // smart playlists): it is a separate instance from the app's,
-        // and without this wiring a cold service leaked excluded
-        // tracks into Auto/search. Reads the persisted-settings
-        // mirror, so it is live once the cold load lands and follows
-        // every later settings edit.
-        repository.excludedFoldersProvider = {
-            PersistedSettings.settings.value?.excludedFolders ?: emptySet()
-        }
-        outputMonitor = OutputMonitor(this)
-
-        fun renderersFactory(chain: DspChain) = object : DefaultRenderersFactory(this) {
+    /** Renderers whose audio sink carries [chain]'s single DSP processor. */
+    private fun dspRenderersFactory(chain: DspChain) =
+        object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: android.content.Context,
                 enableFloatOutput: Boolean,
@@ -408,13 +436,33 @@ class PlaybackService : MediaLibraryService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setAudioProcessors(
-                        arrayOf(chain.equalizer, chain.gain, chain.dynamics),
+                        arrayOf(chain.processor),
                     )
                     .build()
             }
         }
 
-        player = ExoPlayer.Builder(this, renderersFactory(mainChain))
+    /**
+     * Build the main player in one of its two modes. Offload mode has
+     * NO audio processors (plain renderers factory) and offload
+     * preferences ENABLED — not REQUIRED, so a format the audio DSP
+     * cannot take is simply decoded in this same player instead of
+     * failing. Gapless support is required, so an album join never
+     * gains a gap for the sake of offload; speed-change support is
+     * not, because eligibility already guarantees speed 1 (changing
+     * speed rebuilds with the DSP chain). DSP mode is the player as
+     * before, with offload explicitly disabled. Everything else —
+     * media source factory, the shared live load control (buffer
+     * setting), audio attributes/focus, becoming-noisy, wake mode —
+     * is identical in both modes.
+     */
+    private fun buildPlayer(offload: Boolean): ExoPlayer {
+        val renderersFactory = if (offload) {
+            DefaultRenderersFactory(this)
+        } else {
+            dspRenderersFactory(mainChain)
+        }
+        val built = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory())
             .setLoadControl(loadControl())
             .setAudioAttributes(
@@ -432,19 +480,39 @@ class PlaybackService : MediaLibraryService() {
             )
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+        built.trackSelectionParameters = built.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(
+                TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(
+                        if (offload) {
+                            TrackSelectionParameters.AudioOffloadPreferences
+                                .AUDIO_OFFLOAD_MODE_ENABLED
+                        } else {
+                            TrackSelectionParameters.AudioOffloadPreferences
+                                .AUDIO_OFFLOAD_MODE_DISABLED
+                        },
+                    )
+                    .setIsGaplessSupportRequired(offload)
+                    .setIsSpeedChangeSupportRequired(false)
+                    .build(),
+            )
+            .build()
+        return built
+    }
 
-        player.addListener(playerListener)
-        // MusicFX target: the real session id, kept current by the
-        // listener's onAudioSessionIdChanged below.
-        DspBus.audioSessionId.value = player.audioSessionId
-
-        // The session gets a forwarding player so external surfaces
-        // (notification, Bluetooth, Android Auto, lock screen) go
-        // through the same play/pause/stop paths as the UI instead of
-        // calling the raw player: that is what makes the play/pause
-        // fade, restore-if-empty and stop-notification behaviour apply
-        // there too. Everything else delegates untouched.
-        val sessionPlayer = object : ForwardingPlayer(player) {
+    /**
+     * The forwarding player the session sees for [delegate]: external
+     * surfaces (notification, Bluetooth, Android Auto, lock screen)
+     * go through the same play/pause/stop/next/previous paths as the
+     * UI instead of calling the raw player, so the play/pause fade,
+     * restore-if-empty, manual crossfade, pause-between-tracks and
+     * stop-notification behaviour apply there too. Everything else
+     * delegates untouched. A fresh wrapper per player build; the
+     * session is re-pointed at it on a mode swap.
+     */
+    private fun sessionPlayerFor(delegate: ExoPlayer): ForwardingPlayer =
+        object : ForwardingPlayer(delegate) {
             override fun play() {
                 this@PlaybackService.play()
             }
@@ -473,7 +541,7 @@ class PlaybackService : MediaLibraryService() {
             override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
                 // A same-item seek fires no transition to cancel a fade;
                 // a different item is handled by the transition listener.
-                if (mediaItemIndex == player.currentMediaItemIndex) {
+                if (mediaItemIndex == delegate.currentMediaItemIndex) {
                     interruptFadeForSeek()
                 }
                 super.seekTo(mediaItemIndex, positionMs)
@@ -499,6 +567,261 @@ class PlaybackService : MediaLibraryService() {
                 this@PlaybackService.previous()
             }
         }
+
+    /**
+     * Crossfade's silent second player bound to the current main
+     * [player]: same DSP, no audio focus. Recreated on every mode
+     * swap (it holds the main player), with the fade lengths restored
+     * from the current settings. It only ever runs while a crossfade
+     * is enabled, which already keeps the main player in DSP mode.
+     */
+    private fun createCrossfader(): Crossfader {
+        val created = Crossfader(
+            main = player,
+            newHelper = {
+                ExoPlayer.Builder(this, dspRenderersFactory(helperChain))
+                    .setMediaSourceFactory(mediaSourceFactory())
+                    .setLoadControl(loadControl(helper = true))
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                            .build(),
+                        /* handleAudioFocus = */ false,
+                    )
+                    .setWakeMode(C.WAKE_MODE_LOCAL)
+                    .build()
+                    .also { applyDsp(DspBus.settings.value) }
+            },
+            trackAt = { index -> queueManager.queue.getOrNull(index) },
+            scope = scope,
+            userParameters = {
+                val dsp = DspBus.settings.value
+                if (bitPerfectState == BitPerfectState.ACTIVE) {
+                    PlaybackParameters.DEFAULT
+                } else {
+                    PlaybackParameters(dsp.speed, dsp.pitchRatio)
+                }
+            },
+            onHelperStart = {
+                // Helper chain is synced here, not on every DSP tick.
+                helperChain.apply(
+                    DspBus.settings.value.sanitized(),
+                    bitPerfectState == BitPerfectState.ACTIVE,
+                )
+                applyReplayGain()
+            },
+            // Play/pause fade composes with the crossfade gains.
+            externalGain = { fadeGain },
+            // Power Save / long screen-off: gapless joins (item 5).
+            restrained = { crossfadeRestrained() },
+            // Manual skip whose helper never levelled: plain seek.
+            onManualSkipAborted = { target ->
+                if (target in queueManager.queue.indices) {
+                    player.seekTo(target, 0L)
+                    if (needsPrepare()) player.prepare()
+                    publishState()
+                }
+            },
+        )
+        // Bit-perfect has room for one stream: crossfade stands down.
+        val bypassed = bitPerfectState == BitPerfectState.ACTIVE
+        val control = ControlBus.settings.value.sanitized()
+        created.manualFadeMs =
+            if (bypassed || !control.manualCrossfadeEnabled) {
+                0L
+            } else {
+                control.manualCrossfadeMs
+            }
+        created.fadeMs =
+            if (bypassed) 0L else DspBus.settings.value.sanitized().crossfadeMs
+        return created
+    }
+
+    /** Offload eligibility for [dsp] under the current control settings. */
+    private fun offloadEligible(dsp: DspSettings): Boolean {
+        val control = ControlBus.settings.value.sanitized()
+        return AudioOffloadPolicy.isEligible(
+            dsp = dsp,
+            manualCrossfadeEnabled = control.manualCrossfadeEnabled,
+            manualCrossfadeMs = control.manualCrossfadeMs,
+            fallbackLatched = offloadFallbackLatched,
+        )
+    }
+
+    /**
+     * Rebuild the player when the settings now demand the other mode
+     * (DSP chain vs offload). Called from applyDsp and from the
+     * control-settings collector (manual crossfade lives there).
+     * A settings change that makes offload ineligible also clears
+     * the fallback latch, so returning to flat DSP retries offload
+     * once instead of staying latched for the service's life.
+     */
+    private fun reconcilePlayerMode(dsp: DspSettings) {
+        if (!::player.isInitialized) return
+        val control = ControlBus.settings.value.sanitized()
+        val eligibleIgnoringLatch = AudioOffloadPolicy.isEligible(
+            dsp = dsp,
+            manualCrossfadeEnabled = control.manualCrossfadeEnabled,
+            manualCrossfadeMs = control.manualCrossfadeMs,
+            fallbackLatched = false,
+        )
+        if (!eligibleIgnoringLatch) offloadFallbackLatched = false
+        val desiredOffload = eligibleIgnoringLatch && !offloadFallbackLatched
+        if (desiredOffload != playerOffloadMode) {
+            swapPlayer(offload = desiredOffload)
+        }
+    }
+
+    /**
+     * Replace [player] with a fresh build in the other mode,
+     * preserving the exact playlist as loaded (full queue or the
+     * trimmed single track), index, position, playWhenReady,
+     * repeat/shuffle, playback parameters and volume. The session
+     * is re-pointed at a forwarding wrapper for the new player, so
+     * notification/controllers keep working; the crossfader is
+     * recreated against the new main player. QueueManager, sleep
+     * timer, A-B repeat, fade state and stats all live outside the
+     * player and are untouched. The audible cost is one rebuffer at
+     * the same position while the new player prepares.
+     *
+     * Ordering matters: listeners come off the old player before
+     * anything mutates it, the new player is configured and prepared
+     * before it gets listeners (its playlist-change events must not
+     * run against the old player field), and the old player is
+     * released only after the session points at the new one.
+     * [forcePrepare] is the offload-failure fallback: the old player
+     * sits in STATE_IDLE with an error, and playback must resume
+     * instead of landing stopped.
+     */
+    private fun swapPlayer(offload: Boolean, forcePrepare: Boolean = false) {
+        val old = player
+        val items = (0 until old.mediaItemCount).map { old.getMediaItemAt(it) }
+        val index = old.currentMediaItemIndex
+        val positionMs = old.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = old.playWhenReady
+        val wasIdle = old.playbackState == Player.STATE_IDLE
+        val repeatMode = old.repeatMode
+        val shuffleModeEnabled = old.shuffleModeEnabled
+        val parameters = old.playbackParameters
+        old.removeListener(playerListener)
+        old.removeAudioOffloadListener(offloadListener)
+        // Ends any fade and normalizes the main volume to the fade
+        // gain alone, which is what the new player must start at.
+        // (A swap cannot land mid-crossfade: crossfade on already
+        // forces DSP mode, and turning it off stops the fade first.)
+        crossfader?.release()
+        crossfader = null
+        val volume = old.volume
+
+        val newPlayer = buildPlayer(offload = offload)
+        newPlayer.volume = volume
+        newPlayer.playbackParameters = parameters
+        newPlayer.repeatMode = repeatMode
+        newPlayer.shuffleModeEnabled = shuffleModeEnabled
+        if (items.isNotEmpty()) {
+            newPlayer.setMediaItems(
+                items,
+                index.coerceIn(0, items.lastIndex),
+                positionMs,
+            )
+        }
+        // A stopped (STATE_IDLE) player stays stopped across the
+        // swap: no prepare, so the idle notification behaviour and
+        // needsPrepare() on the next play() are unchanged.
+        val shouldPrepare = items.isNotEmpty() && (!wasIdle || forcePrepare)
+        if (shouldPrepare) newPlayer.prepare()
+
+        player = newPlayer
+        playerOffloadMode = offload
+        mediaSession?.setPlayer(sessionPlayerFor(newPlayer))
+        old.release()
+
+        crossfader = createCrossfader()
+        newPlayer.addListener(playerListener)
+        newPlayer.addAudioOffloadListener(offloadListener)
+        // MusicFX target follows the new player's session id; the
+        // listener keeps it current from here.
+        DspBus.audioSessionId.value = newPlayer.audioSessionId
+        updateWakeMode()
+        if (shouldPrepare) newPlayer.playWhenReady = playWhenReady
+        applyFadeGain()
+        if (pendingFadeIn && newPlayer.isPlaying) startPendingFadeIn()
+        refreshShakeRegistration()
+        publishState()
+        runCatching { triggerNotificationUpdate() }
+            .onFailure { Log.e(TAG, "Notification update failed", it) }
+        Log.i(
+            TAG,
+            "Player rebuilt in ${if (offload) "offload" else "DSP"} mode " +
+                "(items=${items.size}, index=$index, positionMs=$positionMs, " +
+                "playWhenReady=$playWhenReady)",
+        )
+    }
+
+    /** Offload engagement is device/format dependent; log it, nothing more. */
+    private val offloadListener = object : ExoPlayer.AudioOffloadListener {
+        override fun onOffloadedPlayback(offloadedPlayback: Boolean) {
+            Log.i(TAG, "Offloaded playback: $offloadedPlayback")
+        }
+
+        override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
+            Log.i(TAG, "Sleeping for offload: $sleepingForOffload")
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Cold start (audit item 1): load persisted settings ourselves
+        // before anything decides from them. A widget/headset/Auto
+        // start in a fresh process must not run on defaults until an
+        // Activity opens; the collectors below apply the loaded
+        // values live, and restore/browse/headset paths await the
+        // loaded gate before deciding.
+        PersistedSettings.ensureLoaded(applicationContext)
+        repository = LibraryRepository(NavoraDatabase.get(this))
+        // Excluded folders apply to this repository too (Auto browse,
+        // smart playlists): it is a separate instance from the app's,
+        // and without this wiring a cold service leaked excluded
+        // tracks into Auto/search. Reads the persisted-settings
+        // mirror, so it is live once the cold load lands and follows
+        // every later settings edit.
+        repository.excludedFoldersProvider = {
+            PersistedSettings.settings.value?.excludedFolders ?: emptySet()
+        }
+        outputMonitor = OutputMonitor(this)
+        // Crossfade restraint starting state (item 5); the device
+        // receiver keeps both values current from here. A service
+        // started screen-off (headset/widget) counts the stretch
+        // from now, so restraint lands after the long threshold,
+        // not immediately.
+        runCatching {
+            val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            powerSaveMode = power?.isPowerSaveMode == true
+            if (power?.isInteractive == false) {
+                screenOffSinceMs = android.os.SystemClock.elapsedRealtime()
+            }
+        }.onFailure { Log.e(TAG, "Power state read failed", it) }
+
+        // Built in whichever mode the current settings dictate
+        // (defaults on a cold start = offload); the collectors below
+        // reconcile the mode when the persisted settings land.
+        playerOffloadMode = offloadEligible(DspBus.settings.value)
+        player = buildPlayer(offload = playerOffloadMode)
+
+        player.addListener(playerListener)
+        player.addAudioOffloadListener(offloadListener)
+        // MusicFX target: the real session id, kept current by the
+        // listener's onAudioSessionIdChanged below.
+        DspBus.audioSessionId.value = player.audioSessionId
+
+        // The session gets a forwarding player so external surfaces
+        // (notification, Bluetooth, Android Auto, lock screen) go
+        // through the same play/pause/stop paths as the UI instead of
+        // calling the raw player: that is what makes the play/pause
+        // fade, restore-if-empty and stop-notification behaviour apply
+        // there too. Everything else delegates untouched.
+        val sessionPlayer = sessionPlayerFor(player)
 
         mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
             .apply { nowPlayingContentIntent()?.let { setSessionActivity(it) } }
@@ -558,53 +881,7 @@ class PlaybackService : MediaLibraryService() {
         // registered sessions, so it was a no-op too.
         mediaSession?.let { addSession(it) }
 
-        // Crossfade's silent second player: same DSP, no audio focus.
-        crossfader = Crossfader(
-            main = player,
-            newHelper = {
-                ExoPlayer.Builder(this, renderersFactory(helperChain))
-                    .setMediaSourceFactory(mediaSourceFactory())
-                    .setLoadControl(loadControl(helper = true))
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(C.USAGE_MEDIA)
-                            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                            .build(),
-                        /* handleAudioFocus = */ false,
-                    )
-                    .setWakeMode(C.WAKE_MODE_LOCAL)
-                    .build()
-                    .also { applyDsp(DspBus.settings.value) }
-            },
-            trackAt = { index -> queueManager.queue.getOrNull(index) },
-            scope = scope,
-            userParameters = {
-                val dsp = DspBus.settings.value
-                if (bitPerfectState == BitPerfectState.ACTIVE) {
-                    PlaybackParameters.DEFAULT
-                } else {
-                    PlaybackParameters(dsp.speed, dsp.pitchRatio)
-                }
-            },
-            onHelperStart = {
-                // Helper chain is synced here, not on every DSP tick.
-                helperChain.apply(
-                    DspBus.settings.value.sanitized(),
-                    bitPerfectState == BitPerfectState.ACTIVE,
-                )
-                applyReplayGain()
-            },
-            // Play/pause fade composes with the crossfade gains.
-            externalGain = { fadeGain },
-            // Manual skip whose helper never levelled: plain seek.
-            onManualSkipAborted = { target ->
-                if (target in queueManager.queue.indices) {
-                    player.seekTo(target, 0L)
-                    if (needsPrepare()) player.prepare()
-                    publishState()
-                }
-            },
-        )
+        crossfader = createCrossfader()
 
         // Live DSP settings from the UI, coalesced: a slider drag emits per
         // frame and each apply rebuilds EQ coefficients (measured ~0.2-0.35
@@ -640,17 +917,29 @@ class PlaybackService : MediaLibraryService() {
         // paused/empty it must not publish a fresh state 2x/s forever
         // (allocation + StateFlow emission + widget signature string on
         // Main, waking every collector): it polls slowly and publishes
-        // only when something visible actually changed. Explicit actions
-        // (seek/pause/transition) still publish immediately.
+        // only when something visible actually changed. While playing
+        // with no foreground UI subscriber the position publish drops
+        // to [TickerPolicy.BACKGROUND_PUBLISH_MS] — the notification is
+        // Media3's own (it reads the player, not this state) and the
+        // widget interpolates from the sampled position, so neither
+        // goes stale; only collectors nobody sees stop waking 2x/s.
+        // The loop itself stays at 500ms: A-B repeat, listened-time
+        // accounting and stuck-stream detection need it. Explicit
+        // actions (seek/pause/transition) still publish immediately.
         scope.launch {
             var ticks = 0
             var lastIdleKey: String? = null
+            var lastTickerPublishAtMs = 0L
+            var lastPeriodicPersistAtMs =
+                android.os.SystemClock.elapsedRealtime()
+            var wasPlaying = false
             while (true) {
                 val active = ::player.isInitialized &&
                     (player.isPlaying || player.playWhenReady)
-                delay(if (active) 500L else 2_000L)
+                delay(if (active) TickerPolicy.UI_PUBLISH_MS else 2_000L)
                 if (::player.isInitialized) {
                     val now = System.currentTimeMillis()
+                    val elapsedNow = android.os.SystemClock.elapsedRealtime()
                     if (player.isPlaying && lastTickAtMs > 0) {
                         listenedMsForItem += (now - lastTickAtMs).coerceIn(0L, 2_000L)
                     }
@@ -665,7 +954,16 @@ class PlaybackService : MediaLibraryService() {
                     }
                     if (player.isPlaying || player.playWhenReady) {
                         lastIdleKey = null
-                        publishState()
+                        if (TickerPolicy.shouldPublishPosition(
+                                hasUiSubscriber =
+                                    PlaybackBus.uiSubscriberCount.value > 0,
+                                msSinceLastPublish =
+                                    elapsedNow - lastTickerPublishAtMs,
+                            )
+                        ) {
+                            lastTickerPublishAtMs = elapsedNow
+                            publishState()
+                        }
                     } else {
                         val key = listOf(
                             player.currentMediaItemIndex,
@@ -701,7 +999,23 @@ class PlaybackService : MediaLibraryService() {
                     }
                     checkIdleAutoClose(now)
                     ticks++
-                    if (player.isPlaying && ticks % 10 == 0) {
+                    // Periodic persist: every
+                    // [TickerPolicy.PERSIST_INTERVAL_MS] of playing,
+                    // not every 5s. Pause/transition/close persist
+                    // immediately on their own paths, so this only
+                    // bounds what a process death can lose. The
+                    // interval restarts when playback (re)starts, so
+                    // a resume does not write at once.
+                    if (player.isPlaying && !wasPlaying) {
+                        lastPeriodicPersistAtMs = elapsedNow
+                    }
+                    wasPlaying = player.isPlaying
+                    if (player.isPlaying &&
+                        TickerPolicy.shouldPersistPeriodically(
+                            elapsedNow - lastPeriodicPersistAtMs,
+                        )
+                    ) {
+                        lastPeriodicPersistAtMs = elapsedNow
                         // Position tick: meta row only, never a queue rewrite.
                         persistQueueMeta()
                         saveAutoBookmark()
@@ -739,6 +1053,8 @@ class PlaybackService : MediaLibraryService() {
                 // Manual crossfade length/enable, live.
                 crossfader?.manualFadeMs =
                     if (safe.manualCrossfadeEnabled) safe.manualCrossfadeMs else 0L
+                // Manual crossfade also gates hardware offload.
+                reconcilePlayerMode(DspBus.settings.value)
                 // Pause-between-tracks holds advance by trimming;
                 // toggling it reconciles the player playlist.
                 refreshPlayerTrim()
@@ -834,6 +1150,19 @@ class PlaybackService : MediaLibraryService() {
                     if (settings.pauseOnBluetoothDisconnect && wasPlayingBeforeDisconnect) {
                         pause()
                     }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    // Crossfade restraint clock (item 5).
+                    screenOffSinceMs =
+                        android.os.SystemClock.elapsedRealtime()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOffSinceMs = 0L
+                }
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    powerSaveMode = (context.getSystemService(
+                        Context.POWER_SERVICE,
+                    ) as? PowerManager)?.isPowerSaveMode == true
                 }
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
                     // Handled by ExoPlayer itself: handleAudioBecomingNoisy
@@ -958,7 +1287,7 @@ class PlaybackService : MediaLibraryService() {
     private fun closeAppForIdle() {
         idleSinceMs = 0L
         flushItemStats(completed = false)
-        saveAutoBookmark()
+        saveAutoBookmark(force = true)
         persistQueueBlocking()
         broadcastFinalSurfaceState()
         // Finish the Activity first (if one exists) so "close"
@@ -1120,6 +1449,11 @@ class PlaybackService : MediaLibraryService() {
                 addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                // Crossfade restraint (item 5). Screen on/off and
+                // Power Save changes are dynamic-registration only.
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             }
             registerReceiver(deviceReceiver, filter)
         }.onFailure { Log.e(TAG, "Device receiver registration failed", it) }
@@ -1278,7 +1612,11 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         flushItemStats(completed = false)
-        saveAutoBookmark()
+        saveAutoBookmark(force = true)
+        // The task going away is a close: persist the exact position
+        // now instead of waiting for the periodic tick, even though
+        // playback itself keeps going in the background.
+        persistQueueMeta()
         // Keep playing in the background; stop only when paused with an empty queue.
         if (::player.isInitialized && !player.isPlaying && queueManager.isEmpty) stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -1310,6 +1648,7 @@ class PlaybackService : MediaLibraryService() {
         // the scope is about to be cancelled, so an async persist here
         // would simply never run.
         broadcastFinalSurfaceState()
+        saveAutoBookmarkBlocking()
         persistQueueBlocking()
         PlaybackBus.state.value = PlaybackState()
         instance.value = null
@@ -2537,7 +2876,7 @@ class PlaybackService : MediaLibraryService() {
 
     fun stopAndClear() {
         flushItemStats(completed = false)
-        saveAutoBookmark()
+        saveAutoBookmark(force = true)
         clearQueue()
         publishState()
     }
@@ -3009,27 +3348,86 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Automatic resume point for the current track (audiobooks). */
-    private fun saveAutoBookmark() {
-        if (!autoBookmarkEnabled || !::player.isInitialized) return
-        val track = queueManager.current ?: return
+    /**
+     * Automatic resume point for the current track (audiobooks).
+     * Periodic saves ([force] false) skip the delete+insert until the
+     * position moved [TickerPolicy.AUTO_BOOKMARK_MIN_MOVE_MS] since
+     * the last written bookmark; pause/close saves force, so the
+     * resume point is exact where it matters. Clearing a finished
+     * track's bookmark is never gated.
+     */
+    private fun saveAutoBookmark(force: Boolean = false) {
+        val work = autoBookmarkWork(force) ?: return
+        scope.launch {
+            runCatching { work() }
+                .onFailure {
+                    Log.e(TAG, "Auto bookmark failed", it)
+                    // Let the next periodic save retry instead of
+                    // treating the failed write as saved.
+                    if (lastAutoBookmarkTrackId != null) {
+                        lastAutoBookmarkTrackId = null
+                    }
+                }
+        }
+    }
+
+    /**
+     * [saveAutoBookmark] for onDestroy, where the service scope is
+     * about to be cancelled and an async save would never run:
+     * bounded runBlocking, same budget as [persistQueueBlocking].
+     */
+    private fun saveAutoBookmarkBlocking() {
+        val work = autoBookmarkWork(force = true) ?: return
+        runCatching {
+            runBlocking {
+                withTimeoutOrNull(PERSIST_BLOCKING_TIMEOUT_MS) { work() }
+            }
+        }.onFailure { Log.e(TAG, "Blocking auto bookmark failed", it) }
+    }
+
+    /**
+     * Decide the auto-bookmark write for the current position, or
+     * null when there is nothing worth writing. The decision (and
+     * the last-written bookkeeping) happens synchronously on the
+     * caller thread; only the database write is deferred.
+     */
+    private fun autoBookmarkWork(
+        force: Boolean,
+    ): (suspend () -> Unit)? {
+        if (!autoBookmarkEnabled || !::player.isInitialized) return null
+        val track = queueManager.current ?: return null
         val position = player.currentPosition.coerceAtLeast(0L)
         val duration = player.duration.takeIf { it > 0 } ?: track.durationMs
         val thresholdMs =
             ControlBus.settings.value.sanitized().autoBookmarkThresholdSeconds * 1_000L
-        scope.launch {
-            runCatching {
-                // W5: only tracks longer than the threshold get a bookmark
-                // (threshold 0 keeps the old every-track behaviour).
-                val longEnough = thresholdMs == 0L || duration > thresholdMs
-                if (longEnough &&
-                    PlaybackStatsPolicy.shouldKeepAutoBookmark(position, duration)
+        // W5: only tracks longer than the threshold get a bookmark
+        // (threshold 0 keeps the old every-track behaviour).
+        val longEnough = thresholdMs == 0L || duration > thresholdMs
+        return when {
+            longEnough &&
+                PlaybackStatsPolicy.shouldKeepAutoBookmark(position, duration) -> {
+                if (!TickerPolicy.shouldSaveAutoBookmark(
+                        lastTrackId = lastAutoBookmarkTrackId,
+                        lastPositionMs = lastAutoBookmarkPositionMs,
+                        trackId = track.id,
+                        positionMs = position,
+                        force = force,
+                    )
                 ) {
-                    repository.saveAutoBookmark(track.id, position)
-                } else if (duration > 0 && position >= duration - 10_000L) {
-                    repository.clearAutoBookmark(track.id)
+                    null
+                } else {
+                    lastAutoBookmarkTrackId = track.id
+                    lastAutoBookmarkPositionMs = position
+                    suspend { repository.saveAutoBookmark(track.id, position) }
                 }
-            }.onFailure { Log.e(TAG, "Auto bookmark failed", it) }
+            }
+            duration > 0 && position >= duration - 10_000L -> {
+                if (lastAutoBookmarkTrackId == track.id) {
+                    lastAutoBookmarkTrackId = null
+                }
+                suspend { repository.clearAutoBookmark(track.id) }
+            }
+            else -> null
         }
     }
 
@@ -3172,6 +3570,10 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 control.manualCrossfadeMs
             }
+            // Offload vs DSP-chain player: rebuild when this settings
+            // change flipped eligibility (the parameters above ride
+            // across the swap; chains are already synced for DSP mode).
+            reconcilePlayerMode(settings)
             publishOutput(force = bitPerfectState != previousBitPerfect)
         }
         applyReplayGain()
@@ -3205,8 +3607,8 @@ class PlaybackService : MediaLibraryService() {
                 preventClipping = dsp.replayGainPreventClipping,
             )
         }
-        mainChain.gain.setGain(linear)
-        helperChain.gain.setGain(linear)
+        mainChain.setGain(linear)
+        helperChain.setGain(linear)
     }
 
     private fun publishState(error: String? = _state.value.errorMessage) {
@@ -3481,7 +3883,8 @@ class PlaybackService : MediaLibraryService() {
             publishState()
             if (!isPlaying) {
                 flushItemStats(completed = false)
-                saveAutoBookmark()
+                // Pause: exact resume point + position, ungated.
+                saveAutoBookmark(force = true)
                 persistQueueMeta()
             }
             refreshIdleCloseTimer()
@@ -3570,8 +3973,8 @@ class PlaybackService : MediaLibraryService() {
             val seedPeak = queueManager.queue
                 .getOrNull(player.currentMediaItemIndex)
                 ?.let { it.replayGainTrackPeak ?: it.replayGainAlbumPeak }
-            mainChain.dynamics.onTrackChanged(seedPeak)
-            helperChain.dynamics.onTrackChanged(seedPeak)
+            mainChain.onTrackChanged(seedPeak)
+            helperChain.onTrackChanged(seedPeak)
             publishOutput(force = true)
             updateWakeMode()
             publishState()
@@ -3664,6 +4067,20 @@ class PlaybackService : MediaLibraryService() {
             ) {
                 guard.errored = true
                 Log.w(TAG, "Player error during file rewrite; holding track", error)
+                publishState(error = null)
+                return
+            }
+            // Offload scheduling failed on this device/format: latch
+            // offload off and rebuild with the DSP chain at the same
+            // index/position instead of skipping or stopping. An
+            // incompatible format never reaches here (offload mode
+            // ENABLED decodes it in the same player).
+            if (playerOffloadMode &&
+                AudioOffloadPolicy.shouldFallback(error.errorCode)
+            ) {
+                Log.w(TAG, "Offload failed; falling back to DSP player", error)
+                offloadFallbackLatched = true
+                swapPlayer(offload = false, forcePrepare = true)
                 publishState(error = null)
                 return
             }
@@ -4289,8 +4706,20 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = future {
-            PersistedSettings.awaitLoaded(applicationContext)
-            if (!AutoBrowse.canResume(autoVisibility())) {
+            // Playback resumption after process death (MIUI killing
+            // the app in the background is the common case): the
+            // system/headset/Bluetooth play press lands here with an
+            // empty player, and the saved queue + position are what
+            // resume. Reuses the same persisted queue restoreQueue()
+            // reads on a plain service start.
+            val loadedSettings =
+                PersistedSettings.awaitLoaded(applicationContext)
+            if (!AutoBrowse.canResume(
+                    autoVisibility(),
+                    isForPlayback = isForPlayback,
+                    controllerPackage = controller.packageName,
+                )
+            ) {
                 throw UnsupportedOperationException(
                     "Android Auto categories are hidden",
                 )
@@ -4313,13 +4742,35 @@ class PlaybackService : MediaLibraryService() {
                 shuffle = persisted.shuffle,
                 repeat = runCatching { RepeatMode.valueOf(persisted.repeat) }
                     .getOrDefault(RepeatMode.OFF),
+                suspended = persisted.suspended,
             )
-            queueManager.applySmartShufflePreference(persisted.smartShuffle)
-            MediaSession.MediaItemsWithStartPosition(
-                persisted.tracks.map { it.toMediaItem() },
-                persisted.currentIndex.coerceIn(0, persisted.tracks.lastIndex),
-                persisted.positionMs.coerceAtLeast(0L),
+            // Same preference order as restoreQueue: the setting
+            // wins, the persisted queue value is the fallback.
+            queueManager.applySmartShufflePreference(
+                loadedSettings?.smartShuffle ?: persisted.smartShuffle,
             )
+            // A suspended (or pause-between) queue must not advance
+            // on its own: hand the session only the current track,
+            // exactly what loadQueueIntoPlayer would load trimmed.
+            playerTrimmed = wantsTrim()
+            if (::player.isInitialized) {
+                player.repeatMode = playerRepeatMode()
+            }
+            val currentIndex =
+                persisted.currentIndex.coerceIn(0, persisted.tracks.lastIndex)
+            if (playerTrimmed) {
+                MediaSession.MediaItemsWithStartPosition(
+                    listOf(persisted.tracks[currentIndex].toMediaItem()),
+                    0,
+                    persisted.positionMs.coerceAtLeast(0L),
+                )
+            } else {
+                MediaSession.MediaItemsWithStartPosition(
+                    persisted.tracks.map { it.toMediaItem() },
+                    currentIndex,
+                    persisted.positionMs.coerceAtLeast(0L),
+                )
+            }
         }
 
         private suspend fun resolveForPlayback(

@@ -244,6 +244,25 @@ object WidgetLogic {
     }
 
     /**
+     * Wall-clock time a live snapshot's position was sampled, from the
+     * state's uptime sample stamp. The service publishes the position
+     * only every ~5s with no foreground UI, so stamping the snapshot
+     * "now" would make [effectivePositionMs] under-report by up to
+     * that staleness; back-dating by the sample age keeps the widget
+     * exact at any publish cadence. Unknown stamp (0) = now.
+     */
+    fun snapshotSavedAtMs(
+        nowMs: Long,
+        positionSampledAtUptimeMs: Long,
+        nowUptimeMs: Long,
+    ): Long {
+        if (positionSampledAtUptimeMs <= 0L) return nowMs
+        val ageMs = (nowUptimeMs - positionSampledAtUptimeMs)
+            .coerceAtLeast(0L)
+        return nowMs - ageMs
+    }
+
+    /**
      * Position to paint: the snapshot plus the time elapsed since it was
      * saved while playing, clamped to the track. A paused or dead-process
      * snapshot never advances.
@@ -879,7 +898,12 @@ object WidgetPrefs {
                 durationMs = state.durationMs,
                 queueIndex = state.currentIndex,
                 queueCount = state.queue.size,
-                savedAtMs = System.currentTimeMillis(),
+                savedAtMs = WidgetLogic.snapshotSavedAtMs(
+                    nowMs = System.currentTimeMillis(),
+                    positionSampledAtUptimeMs =
+                        state.positionSampledAtUptimeMs,
+                    nowUptimeMs = android.os.SystemClock.uptimeMillis(),
+                ),
             )
         } else {
             null

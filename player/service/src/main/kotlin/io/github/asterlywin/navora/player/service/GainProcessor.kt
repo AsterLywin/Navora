@@ -17,20 +17,17 @@ import java.nio.ByteOrder
  */
 class GainProcessor : BaseAudioProcessor() {
 
-    @Volatile private var targetGain: Float = 1f
-    @Volatile private var bypassed: Boolean = false
-    private var currentGain: Float = 1f
+    private val stage = GainStage()
     private var channels = 0
     private var encoding = C.ENCODING_INVALID
-    private var rampStep: Float = 0f
 
     /** Bit-perfect: samples pass through exactly as decoded. */
     fun setBypassed(bypassed: Boolean) {
-        this.bypassed = bypassed
+        stage.setBypassed(bypassed)
     }
 
     fun setGain(gain: Float) {
-        targetGain = if (gain.isFinite()) gain.coerceIn(0f, 4f) else 1f
+        stage.setGain(gain)
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -41,8 +38,7 @@ class GainProcessor : BaseAudioProcessor() {
         }
         channels = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
-        // Ramp across roughly 50 ms of audio.
-        rampStep = 1f / (inputAudioFormat.sampleRate * 0.05f).coerceAtLeast(1f)
+        stage.configure(inputAudioFormat.sampleRate)
         return inputAudioFormat
     }
 
@@ -56,7 +52,7 @@ class GainProcessor : BaseAudioProcessor() {
             return
         }
         val out = replaceOutputBuffer(bytes)
-        if (bypassed || (targetGain == 1f && currentGain == 1f)) {
+        if (!stage.active) {
             out.put(inputBuffer)
             out.flip()
             return
@@ -64,20 +60,20 @@ class GainProcessor : BaseAudioProcessor() {
         val input = inputBuffer.order(ByteOrder.nativeOrder())
         if (encoding == C.ENCODING_PCM_16BIT) {
             while (input.remaining() >= 2 * channels) {
-                stepGain()
+                stage.stepFrame()
                 for (ch in 0 until channels) {
-                    val y = input.getShort() / 32768f * currentGain
+                    val y = input.getShort() / 32768f * stage.currentGain
                     out.putShort((y * 32767f).coerceIn(-32768f, 32767f).toInt().toShort())
                 }
             }
         } else {
             while (input.remaining() >= 4 * channels) {
-                stepGain()
+                stage.stepFrame()
                 for (ch in 0 until channels) {
                     val sample = input.getFloat()
                     out.putFloat(
                         if (sample.isFinite()) {
-                            (sample * currentGain).coerceIn(-1f, 1f)
+                            (sample * stage.currentGain).coerceIn(-1f, 1f)
                         } else {
                             0f
                         },
@@ -89,7 +85,48 @@ class GainProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    private fun stepGain() {
+    override fun onReset() {
+        channels = 0
+        encoding = C.ENCODING_INVALID
+        stage.reset()
+    }
+}
+
+/**
+ * The gain stage without byte IO, shared by [GainProcessor] and the
+ * single-pass [DspChainProcessor]. The ramp advances once per frame
+ * and only while the stage is active: bypassed (or settled at 1.0)
+ * buffers leave [currentGain] where it was, exactly as the separate
+ * processor did.
+ */
+internal class GainStage {
+
+    @Volatile private var targetGain: Float = 1f
+    @Volatile private var bypassed: Boolean = false
+
+    var currentGain: Float = 1f
+        private set
+    private var rampStep: Float = 0f
+
+    fun setBypassed(bypassed: Boolean) {
+        this.bypassed = bypassed
+    }
+
+    fun setGain(gain: Float) {
+        targetGain = if (gain.isFinite()) gain.coerceIn(0f, 4f) else 1f
+    }
+
+    fun configure(sampleRate: Int) {
+        // Ramp across roughly 50 ms of audio.
+        rampStep = 1f / (sampleRate * 0.05f).coerceAtLeast(1f)
+    }
+
+    /** False = byte-identical passthrough (bypassed, or settled at 1.0). */
+    val active: Boolean
+        get() = !bypassed && !(targetGain == 1f && currentGain == 1f)
+
+    /** Advance the ramp by one frame; call before shaping the frame. */
+    fun stepFrame() {
         val diff = targetGain - currentGain
         currentGain = when {
             diff > rampStep -> currentGain + rampStep
@@ -98,9 +135,7 @@ class GainProcessor : BaseAudioProcessor() {
         }
     }
 
-    override fun onReset() {
-        channels = 0
-        encoding = C.ENCODING_INVALID
+    fun reset() {
         currentGain = targetGain
     }
 }

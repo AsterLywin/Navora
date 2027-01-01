@@ -29,7 +29,14 @@ import kotlinx.coroutines.launch
  *    slower or faster (silent, so the pitch change is never heard).
  * 2. At the overlap the same audio swaps to the helper; the main player
  *    moves to the next song silent, queue and session moving with it.
- * 3. Helper fades out, main fades in, equal-power; then the helper stops.
+ * 3. Helper fades out, main fades in, equal-power; then the helper
+ *    is released outright (item 5) and recreated by the next fade's
+ *    prepare-ahead, instead of sitting allocated between fades.
+ *
+ * Restraint (item 5): while [restrained] — Power Save mode or a long
+ * screen-off stretch, decided by the service — no fade starts and a
+ * levelling helper stands down; joins are plain gapless follows. A
+ * fade already under way finishes: cutting it mid-swap would jump.
  *
  * Rules (core:dsp-math): never into a gapless album continuation, never on
  * short tracks, at most 12 s. Pause/skip/seek ends it at once. When it
@@ -59,6 +66,8 @@ internal class Crossfader(
      * delayed at most [MANUAL_LEVEL_TIMEOUT_MS], never lost.
      */
     private val onManualSkipAborted: (Int) -> Unit = {},
+    /** Power Save / long screen-off: crossfade stands down (item 5). */
+    private val restrained: () -> Boolean = { false },
 ) {
     /** Automatic track-end fade length; 0 = gapless. */
     var fadeMs: Long = 0L
@@ -164,6 +173,9 @@ internal class Crossfader(
      * levelling times out.
      */
     fun tryManualSkip(targetIndex: Int, lengthMs: Long): Boolean {
+        // Restrained (Power Save / long screen-off): the caller cuts
+        // instantly, exactly as if manual crossfade were off.
+        if (restrained()) return false
         if (lengthMs < MIN_FADE_MS || phase != Phase.IDLE) return false
         if (!main.isPlaying || !main.playWhenReady) return false
         if (targetIndex == C.INDEX_UNSET ||
@@ -202,6 +214,11 @@ internal class Crossfader(
         when (phase) {
             Phase.IDLE -> {
                 if (fadeMs <= 0L) return IDLE_POLL_MS
+                // Restrained: gapless join, helper never created.
+                // The 1 s idle poll notices restraint lifting (Power
+                // Save off, screen on) well inside the prepare-ahead
+                // window, so the next fade still prepares in time.
+                if (restrained()) return IDLE_POLL_MS
                 val remaining = remainingMs() ?: return IDLE_POLL_MS
                 if (remaining > fadeMs + PREPARE_AHEAD_MS + IDLE_POLL_MS) {
                     return IDLE_POLL_MS
@@ -213,6 +230,18 @@ internal class Crossfader(
                 startLevelling()
             }
             Phase.LEVELLING, Phase.LEVEL -> {
+                // Restraint began while levelling (Power Save turned
+                // on, screen off past the long stretch): stand down
+                // before the swap. A manual skip is handed back for
+                // a plain seek so it is never lost.
+                if (restrained()) {
+                    if (manualTargetIndex != C.INDEX_UNSET) {
+                        abortManualSkip()
+                    } else {
+                        stop()
+                    }
+                    return IDLE_POLL_MS
+                }
                 val h = helper ?: run { stop(); return ACTIVE_POLL_MS }
                 val manual = manualTargetIndex != C.INDEX_UNSET
                 if (h.playerError != null) {
@@ -368,21 +397,39 @@ internal class Crossfader(
     }
 
     private fun finish() {
-        helper?.let {
-            it.playWhenReady = false
-            it.stop()
-            it.clearMediaItems()
-        }
         setHelperGain(0f)
         phase = Phase.IDLE
         // Back to the external (fade) gain alone, exactly.
         setMainGain(1f)
+        releaseHelper()
     }
 
-    /** End anything under way: helper silent, main at the fade gain. */
+    /**
+     * Release the helper player outright (item 5): between fades it
+     * held a decoder, an audio track and buffers for nothing. The
+     * next fade recreates it in startLevelling, still a full
+     * prepare-ahead window before the overlap, and onHelperStart
+     * re-syncs its DSP chain and ReplayGain on that fresh player.
+     */
+    private fun releaseHelper() {
+        val h = helper ?: return
+        helper = null
+        h.playWhenReady = false
+        h.stop()
+        h.clearMediaItems()
+        h.release()
+    }
+
+    /** End anything under way: helper released, main at the fade gain. */
     fun stop() {
         manualTargetIndex = C.INDEX_UNSET
-        if (phase != Phase.IDLE) finish()
+        if (phase != Phase.IDLE) {
+            finish()
+        } else {
+            // Idle but a helper somehow exists (defensive: finish
+            // already releases): never leave it allocated.
+            releaseHelper()
+        }
         setMainGain(1f)
     }
 
@@ -390,8 +437,6 @@ internal class Crossfader(
         stop()
         watcher?.cancel()
         watcher = null
-        helper?.release()
-        helper = null
     }
 
     private companion object {

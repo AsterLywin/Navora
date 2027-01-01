@@ -1,5 +1,7 @@
 package io.github.asterlywin.navora.feature.settings
 
+import android.content.Context
+import android.os.PowerManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -64,9 +66,14 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -1733,9 +1740,9 @@ fun SettingsScreen(
                         "permissions", R.string.settings_permissions,
                         R.string.settings_permissions_desc, onOpenPermissions,
                     ),
-                    action(
+                    custom(
                         "battery_settings", R.string.settings_battery_settings,
-                        R.string.settings_battery_settings_desc, onOpenBatterySettings,
+                        R.string.settings_battery_settings_desc,
                     ),
                 ),
             ),
@@ -2488,6 +2495,9 @@ fun SettingsScreen(
                         onExportTheme = onExportTheme,
                         onDeleteTheme = onDeleteTheme,
                     )
+                    "battery_settings" -> BatteryBlock(
+                        onOpenBatterySettings = onOpenBatterySettings,
+                    )
                     "proxy" -> ProxyBlock(
                         proxyConfig = proxyConfig,
                         proxyHasPassword = proxyHasPassword,
@@ -3230,6 +3240,75 @@ sealed interface ProxyTestUiState {
  * password field keeps the saved one (clearing the username clears it).
  * Test uses the form values as typed, saved or not.
  */
+/**
+ * Background-playback battery card: the real exemption status
+ * (PowerManager.isIgnoringBatteryOptimizations), guidance for the
+ * general case and for Xiaomi's MIUI/HyperOS autostart + battery
+ * saver switches, and a link to the system battery settings. The
+ * status re-reads on every resume, so returning from the system
+ * settings shows the new state without reopening the page. No
+ * direct exemption request is fired: that intent needs a manifest
+ * permission Navora deliberately does not declare — the user picks
+ * Navora in the system list themselves.
+ */
+@Composable
+private fun BatteryBlock(onOpenBatterySettings: () -> Unit) {
+    val context = LocalContext.current
+    fun readExempt(): Boolean = runCatching {
+        val powerManager =
+            context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        powerManager?.isIgnoringBatteryOptimizations(
+            context.packageName,
+        ) == true
+    }.getOrDefault(false)
+    var exempt by remember { mutableStateOf(readExempt()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) exempt = readExempt()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    Column {
+        Text(
+            text = stringResource(
+                if (exempt) {
+                    R.string.settings_battery_status_exempt
+                } else {
+                    R.string.settings_battery_status_restricted
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (exempt) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.error
+            },
+            modifier = Modifier.testTag("settings_battery_status"),
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = stringResource(R.string.settings_battery_guide),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = stringResource(R.string.settings_battery_guide_miui),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.size(12.dp))
+        Button(
+            onClick = onOpenBatterySettings,
+            modifier = Modifier.testTag("settings_battery_open"),
+        ) {
+            Text(stringResource(R.string.settings_battery_open))
+        }
+    }
+}
+
 @Composable
 private fun ProxyBlock(
     proxyConfig: ProxyConfig,

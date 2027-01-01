@@ -102,6 +102,39 @@ class WidgetExpansionTest {
             ),
         )
         assertEquals(0L, WidgetLogic.effectivePositionMs(-5L, 0L, false, 0L, 0L))
+        // Live snapshot back-dating: a position sampled 5s ago (the
+        // background publish cadence) interpolates to the real
+        // position instead of lagging by the staleness.
+        assertEquals(
+            95_000L,
+            WidgetLogic.snapshotSavedAtMs(
+                nowMs = 100_000L,
+                positionSampledAtUptimeMs = 50_000L,
+                nowUptimeMs = 55_000L,
+            ),
+        )
+        assertEquals(
+            65_000L,
+            WidgetLogic.effectivePositionMs(
+                positionMs = 60_000L, durationMs = 200_000L,
+                playing = true,
+                savedAtMs = WidgetLogic.snapshotSavedAtMs(
+                    nowMs = 100_000L,
+                    positionSampledAtUptimeMs = 50_000L,
+                    nowUptimeMs = 55_000L,
+                ),
+                nowMs = 100_000L,
+            ),
+        )
+        // Unknown sample stamp: stamp now, never the future.
+        assertEquals(
+            100_000L,
+            WidgetLogic.snapshotSavedAtMs(100_000L, 0L, 55_000L),
+        )
+        assertEquals(
+            100_000L,
+            WidgetLogic.snapshotSavedAtMs(100_000L, 60_000L, 55_000L),
+        )
         assertEquals(500, WidgetLogic.progressPermille(100_000L, 200_000L))
         assertEquals(0, WidgetLogic.progressPermille(100_000L, 0L))
         assertEquals(1000, WidgetLogic.progressPermille(300_000L, 200_000L))
