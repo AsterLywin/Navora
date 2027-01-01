@@ -194,10 +194,10 @@ fun LibraryScreen(
     var viewSheetOpen by remember { mutableStateOf(false) }
     // Last sort-sheet row picked: several the reference player rows map to one TrackSort
     // chain (album vs album/track), so the sheet remembers the exact row.
-    var sortSheetChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortSheetChoice by rememberSaveable(key = "navora.library.LibraryScreen.sortSheetChoice") { mutableStateOf<String?>(null) }
     // Search field is collapsed (the reference player keeps search in the bottom toolbar);
     // it expands on the shell "search" action or while a query is present.
-    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable(key = "navora.library.LibraryScreen.searchExpanded") { mutableStateOf(false) }
     var searchFocusPending by remember { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
     // Monotonic counter handed to the visible track list: a bump enters
@@ -209,12 +209,12 @@ fun LibraryScreen(
     var trackSelecting by remember { mutableStateOf(false) }
     // Songs tab landing is the sub-view row list; tapping a row opens its
     // track list, back returns to the rows.
-    var songsListOpen by rememberSaveable { mutableStateOf(false) }
-    var detailIsFolder by rememberSaveable { mutableStateOf(false) }
-    var detailTitle by rememberSaveable { mutableStateOf<String?>(null) }
-    var detailSubtitle by rememberSaveable { mutableStateOf("") }
-    var detailArtwork by rememberSaveable { mutableStateOf<String?>(null) }
-    var detailIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
+    var songsListOpen by rememberSaveable(key = "navora.library.LibraryScreen.songsListOpen") { mutableStateOf(false) }
+    var detailIsFolder by rememberSaveable(key = "navora.library.LibraryScreen.detailIsFolder") { mutableStateOf(false) }
+    var detailTitle by rememberSaveable(key = "navora.library.LibraryScreen.detailTitle") { mutableStateOf<String?>(null) }
+    var detailSubtitle by rememberSaveable(key = "navora.library.LibraryScreen.detailSubtitle") { mutableStateOf("") }
+    var detailArtwork by rememberSaveable(key = "navora.library.LibraryScreen.detailArtwork") { mutableStateOf<String?>(null) }
+    var detailIds by rememberSaveable(key = "navora.library.LibraryScreen.detailIds") { mutableStateOf<List<Long>>(emptyList()) }
     val detailTracks = remember(detailIds, state.allTracks) {
         if (detailIds.isEmpty()) {
             emptyList()
@@ -730,6 +730,7 @@ fun LibraryScreen(
                 EmptyLibrary(searching = false)
             } else {
                 TrackList(
+                    saveableKey = "navora.library.trackList.detail",
                     tracks = detailTracks,
                     currentTrackId = currentTrackId,
                     controller = controller,
@@ -1129,6 +1130,7 @@ fun LibraryScreen(
                                 )
                             } else {
                                 TrackList(
+                                    saveableKey = "navora.library.trackList.songs",
                                     tracks = state.tracks,
                                     currentTrackId = currentTrackId,
                                     controller = controller,
@@ -1161,6 +1163,7 @@ fun LibraryScreen(
                     EmptyLibrary(searching = false, favorites = true)
                 } else {
                     TrackList(
+                        saveableKey = "navora.library.trackList.favorites",
                         tracks = state.favorites,
                         currentTrackId = currentTrackId,
                         controller = controller,

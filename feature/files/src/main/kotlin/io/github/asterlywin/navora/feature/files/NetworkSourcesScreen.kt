@@ -132,7 +132,7 @@ fun RadioContent(
     val importDoneText = stringResource(R.string.radio_import_done, 0)
     val importEmptyText = stringResource(R.string.radio_import_empty)
     val hlsDetectedText = stringResource(R.string.radio_hls_detected)
-    var addOpen by rememberSaveable { mutableStateOf(false) }
+    var addOpen by rememberSaveable(key = "navora.files.NetworkSourcesScreen.addOpen") { mutableStateOf(false) }
     var importOpen by rememberSaveable { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
 
@@ -213,8 +213,8 @@ fun RadioContent(
     }
 
     if (addOpen) {
-        var name by rememberSaveable { mutableStateOf("") }
-        var url by rememberSaveable { mutableStateOf("") }
+        var name by rememberSaveable(key = "navora.files.NetworkSourcesScreen.name") { mutableStateOf("") }
+        var url by rememberSaveable(key = "navora.files.NetworkSourcesScreen.url") { mutableStateOf("") }
         NavoraDialog(
     onDismiss = { addOpen = false },
     title = stringResource(R.string.radio_add_station),
@@ -275,7 +275,7 @@ Column {
     }
 
     if (importOpen) {
-        var url by rememberSaveable { mutableStateOf("") }
+        var url by rememberSaveable(key = "navora.files.NetworkSourcesScreen.url2") { mutableStateOf("") }
         NavoraDialog(
     onDismiss = { importOpen = false },
     title = stringResource(R.string.radio_import_playlist),
@@ -375,10 +375,10 @@ fun NetworkContent(
     val scanDoneText = stringResource(R.string.network_scan_done, 0)
     // By id + saveable: rotation keeps the browse position/form, the
     // config shown is the live one, and a deleted source closes cleanly.
-    var formSourceId by rememberSaveable { mutableStateOf<String?>(null) }
-    var formOpen by rememberSaveable { mutableStateOf(false) }
-    var browsingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var stack by rememberSaveable(
+    var formSourceId by rememberSaveable(key = "navora.files.NetworkSourcesScreen.formSourceId") { mutableStateOf<String?>(null) }
+    var formOpen by rememberSaveable(key = "navora.files.NetworkSourcesScreen.formOpen") { mutableStateOf(false) }
+    var browsingId by rememberSaveable(key = "navora.files.NetworkSourcesScreen.browsingId") { mutableStateOf<String?>(null) }
+    var stack by rememberSaveable(key = "navora.files.NetworkSourcesScreen.stack",
         stateSaver = listSaver<List<NetBrowseLevel>, String>(
             save = { levels -> levels.flatMap { listOf(it.path, it.title) } },
             restore = { flat ->
@@ -724,25 +724,25 @@ private fun SourceFormDialog(
     ) -> Unit = { _, _, _ -> },
     showMessage: (String) -> Unit,
 ) {
-    var kindName by rememberSaveable(initial?.id) {
+    var kindName by rememberSaveable(initial?.id, key = "navora.files.NetworkSourcesScreen.kindName:${initial?.id}") {
         mutableStateOf((initial?.kind ?: NetworkKind.SMB).name)
     }
     val kind = NetworkKind.entries.firstOrNull { it.name == kindName }
         ?: NetworkKind.SMB
-    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name ?: "") }
-    var host by rememberSaveable(initial?.id) { mutableStateOf(initial?.host ?: "") }
-    var port by rememberSaveable(initial?.id) {
+    var name by rememberSaveable(initial?.id, key = "navora.files.NetworkSourcesScreen.name2:${initial?.id}") { mutableStateOf(initial?.name ?: "") }
+    var host by rememberSaveable(initial?.id, key = "navora.files.NetworkSourcesScreen.host:${initial?.id}") { mutableStateOf(initial?.host ?: "") }
+    var port by rememberSaveable(initial?.id, key = "navora.files.NetworkSourcesScreen.port:${initial?.id}") {
         mutableStateOf((initial?.port ?: NetworkKind.SMB.defaultPort).toString())
     }
-    var username by rememberSaveable(initial?.id) {
+    var username by rememberSaveable(initial?.id, key = "navora.files.NetworkSourcesScreen.username:${initial?.id}") {
         mutableStateOf(initial?.username ?: "")
     }
     // Password stays plain remember: never written to saved state.
     var password by remember { mutableStateOf("") }
-    var basePath by rememberSaveable(initial?.id) {
+    var basePath by rememberSaveable(initial?.id, key = "navora.files.NetworkSourcesScreen.basePath:${initial?.id}") {
         mutableStateOf(initial?.basePath ?: "")
     }
-    var useTls by rememberSaveable(initial?.id) {
+    var useTls by rememberSaveable(initial?.id, key = "navora.files.NetworkSourcesScreen.useTls:${initial?.id}") {
         mutableStateOf(initial?.useTls ?: false)
     }
     val invalidText = stringResource(R.string.network_invalid_source)

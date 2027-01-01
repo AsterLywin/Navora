@@ -123,7 +123,7 @@ class WidgetConfigActivity : ComponentActivity() {
                     Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    var draft by rememberSaveable(
+                    var draft by rememberSaveable(key = "navora.app.WidgetConfig.draft",
                         stateSaver = androidx.compose.runtime.saveable.listSaver(
                             save = { d: WidgetConfigDraft ->
                                 listOf(
@@ -262,7 +262,7 @@ fun WidgetConfigScreen(
     onConfirm: () -> Unit = {},
 ) {
     // Which color slot the picker panel edits: 0 bg, 1 main, 2 secondary.
-    var pickerSlot by rememberSaveable { mutableIntStateOf(-1) }
+    var pickerSlot by rememberSaveable(key = "navora.app.WidgetConfig.pickerSlot") { mutableIntStateOf(-1) }
     val autoColors = remember(draft.autoColor, coverBitmap) {
         if (draft.autoColor && coverBitmap != null) {
             val scaled = if (coverBitmap.width > 48 || coverBitmap.height > 48) {

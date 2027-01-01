@@ -127,7 +127,7 @@ fun FileInfoDialog(
     val scope = rememberCoroutineScope()
     var tags by remember(track.uri) { mutableStateOf<AudioTags?>(null) }
     var loadFailed by remember(track.uri) { mutableStateOf(false) }
-    var editing by rememberSaveable(track.uri) { mutableStateOf(false) }
+    var editing by rememberSaveable(track.uri, key = "navora.files.FilesInfoDialog.editing:${track.uri}") { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     // Online lookup for empty fields: explicit tap only, suggestions

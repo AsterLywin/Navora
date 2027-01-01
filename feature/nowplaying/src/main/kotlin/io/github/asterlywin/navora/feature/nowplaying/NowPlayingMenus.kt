@@ -386,7 +386,7 @@ internal fun LyricsContent(
         repository?.observeLyricsTranslation(track.id)
             ?: kotlinx.coroutines.flow.flowOf(null)
     }.collectAsStateWithLifecycle(initialValue = null)
-    var displayMode by rememberSaveable(track.id) {
+    var displayMode by rememberSaveable(track.id, key = "navora.nowplaying.NowPlayingMenus.displayMode:${track.id}") {
         mutableStateOf(LyricsDisplayMode.BOTH)
     }
     var translationEditorOpen by remember(track.id) { mutableStateOf(false) }
@@ -1083,7 +1083,7 @@ Text(
                     }
                 }
                 val active = gate.activeIndex
-                val listState = rememberLazyListState()
+                val listState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver, key = "navora.nowplaying.lyricsScroll") { androidx.compose.foundation.lazy.LazyListState() }
                 // Auto-scroll must not fight the user: a manual scroll
                 // pauses following for a few seconds (the animate below
                 // also reports scroll-in-progress, hence the flag).

@@ -109,7 +109,7 @@ internal fun NavoraApp(
     val scope = rememberCoroutineScope()
     // Back stack + destination survive rotation/process death: plain
     // remember reset the user to Library on every config change.
-    val backStack = rememberSaveable(
+    val backStack = rememberSaveable(key = "navora.app.NavoraApp.backStack",
         saver = listSaver<NavBackStack, String>(
             save = { it.snapshot().map { dest -> dest.name } },
             restore = { names ->
@@ -121,7 +121,7 @@ internal fun NavoraApp(
             },
         ),
     ) { NavBackStack() }
-    var destination by rememberSaveable { mutableStateOf(backStack.current) }
+    var destination by rememberSaveable(key = "navora.app.NavoraApp.destination") { mutableStateOf(backStack.current) }
     // classic-structure shell state: modal drawer, the library tab mirrored
     // for the top-bar tabs / drawer selection, a one-shot tab request for
     // LibraryScreen, and a one-shot bottom-toolbar action for it
@@ -134,7 +134,7 @@ internal fun NavoraApp(
     // with gestures disabled). A fresh launch always starts closed;
     // rotation is a configChange here, so the state still survives it.
     val drawerState = remember { DrawerState(DrawerValue.Closed) }
-    val libraryTabState = rememberSaveable { mutableStateOf(LibraryTab.SONGS) }
+    val libraryTabState = rememberSaveable(key = "navora.app.NavoraApp.libraryTabState") { mutableStateOf(LibraryTab.SONGS) }
     var libraryTab by libraryTabState
     val requestedTabState = remember { mutableStateOf<LibraryTab?>(null) }
     var requestedTab by requestedTabState
@@ -145,7 +145,7 @@ internal fun NavoraApp(
     // becomes the selection header and the bottom toolbar becomes
     // the selection toolbar (the reference player), mini-player untouched between.
     val selectionToolbar = remember { SelectionToolbarState() }
-    var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    var nowPlayingOpen by rememberSaveable(key = "navora.app.NavoraApp.nowPlayingOpen") { mutableStateOf(false) }
     // Swipe-down-to-close sheet: offset lives in an Animatable read
     // only in graphicsLayer lambdas, so dragging recomposes nothing.
     // sheetActive (dragging/settling) is the only composition state
@@ -243,12 +243,12 @@ internal fun NavoraApp(
     // W7 dedicated managers opened from Playlists (audit G12): a layer over
     // the content like now-playing, not a peer destination. "QUEUE" /
     // "BOOKMARKS", null = closed; survives rotation like nowPlayingOpen.
-    val managerOverlayState = rememberSaveable { mutableStateOf<String?>(null) }
+    val managerOverlayState = rememberSaveable(key = "navora.app.NavoraApp.managerOverlayState") { mutableStateOf<String?>(null) }
     var managerOverlay by managerOverlayState
     // Mirrored as Compose state: reading backStack.canGoBack alone would not
     // recompose this scope (destination is only read in Scaffold lambdas),
     // leaving BackHandler disabled.
-    var canGoBack by rememberSaveable { mutableStateOf(backStack.canGoBack) }
+    var canGoBack by rememberSaveable(key = "navora.app.NavoraApp.canGoBack") { mutableStateOf(backStack.canGoBack) }
     fun navigate(dest: Destination) {
         nowPlayingOpen = false
         managerOverlay = null
@@ -272,10 +272,10 @@ internal fun NavoraApp(
     }
     // Drawer deep links: Files tab (Radio) + Settings page/leaf
     // (Themes, About). Nonces re-apply on every drawer tap.
-    var filesTabRequest by rememberSaveable {
+    var filesTabRequest by rememberSaveable(key = "navora.app.NavoraApp.filesTabRequest") {
         mutableStateOf(0 to 0)
     }
-    var settingsDeepLink by rememberSaveable {
+    var settingsDeepLink by rememberSaveable(key = "navora.app.NavoraApp.settingsDeepLink") {
         mutableStateOf(Triple<String?, String?, Int>(null, null, 0))
     }
     // Sidebar playlist deep link: playlist id + nonce, re-applied

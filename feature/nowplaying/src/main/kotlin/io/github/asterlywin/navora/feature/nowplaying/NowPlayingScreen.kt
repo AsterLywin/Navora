@@ -338,13 +338,13 @@ fun NowPlayingScreen(
     // Layout skin dimensions (CLASSIC = the shipped classic-structure
     // player). Gestures/swipe-close below are skin-independent.
     val skin = LocalLayoutSkinSpec.current
-    var queueOpen by rememberSaveable { mutableStateOf(false) }
-    var tabName by rememberSaveable { mutableStateOf(NowPlayingTab.INFO.name) }
+    var queueOpen by rememberSaveable(key = "navora.nowplaying.NowPlayingScreen.queueOpen") { mutableStateOf(false) }
+    var tabName by rememberSaveable(key = "navora.nowplaying.NowPlayingScreen.tabName") { mutableStateOf(NowPlayingTab.INFO.name) }
     // classic-style inline lyrics: single tap on the pill swaps the
     // title block for the current lines in place; only long-press
     // opens the full lyrics section (Aster: no double-tap). Persists
     // across track changes and process death (saveable), like tab.
-    var inlineLyrics by rememberSaveable { mutableStateOf(false) }
+    var inlineLyrics by rememberSaveable(key = "navora.nowplaying.NowPlayingScreen.inlineLyrics") { mutableStateOf(false) }
     // Cover/root bounds for close-drag arbitration: a drag starting
     // on the cover belongs to the cover (volume/carousel), never to
     // either close mode. Plain vars: read only in gesture callbacks.
@@ -357,7 +357,7 @@ fun NowPlayingScreen(
     val pillTapGuard = remember { mutableStateOf(false) }
     val tab = NowPlayingTab.entries.firstOrNull { it.name == tabName }
         ?: NowPlayingTab.INFO
-    var bookmarksOpen by rememberSaveable { mutableStateOf(false) }
+    var bookmarksOpen by rememberSaveable(key = "navora.nowplaying.NowPlayingScreen.bookmarksOpen") { mutableStateOf(false) }
     var sleepOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -1376,7 +1376,7 @@ fun NowPlayingScreen(
                 )
             }
 
-            var tempoOpen by rememberSaveable { mutableStateOf(false) }
+            var tempoOpen by rememberSaveable(key = "navora.nowplaying.NowPlayingScreen.tempoOpen") { mutableStateOf(false) }
             // Bottom transport surface (charcoal in the identity theme,
             // where the reference player paints orange): shuffle / prev / big
             // play-pause / next / repeat, then speed / queue position

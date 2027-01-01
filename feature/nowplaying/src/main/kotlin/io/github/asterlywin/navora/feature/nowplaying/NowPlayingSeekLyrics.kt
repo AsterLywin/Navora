@@ -254,7 +254,7 @@ internal fun SeekSection(
     // Captured at tap time: reading the live position in composition
     // while the dialog is open would recompose behind it at 20x/s.
     var jumpInitialMs by remember(track.id) { mutableLongStateOf(-1_000L) }
-    var waveformZoom by rememberSaveable(track.id) {
+    var waveformZoom by rememberSaveable(track.id, key = "navora.nowplaying.NowPlayingSeekLyrics.waveformZoom:${track.id}") {
         mutableStateOf(WaveformZoom.MIN_ZOOM)
     }
     if (jumpOpen) {

@@ -110,7 +110,7 @@ internal fun PlaylistDetail(
     val tracks by repository.observePlaylistTracks(playlist.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
-    var modeName by rememberSaveable(playlist.id) {
+    var modeName by rememberSaveable(playlist.id, key = "navora.playlists.PlaylistsDetail.modeName:${playlist.id}") {
         mutableStateOf(TrackListMode.NORMAL.name)
     }
     val mode = TrackListMode.entries.firstOrNull { it.name == modeName }
@@ -119,7 +119,7 @@ internal fun PlaylistDetail(
         modeName = value.name
     }
     val selection = remember { TrackSelection() }
-    var query by rememberSaveable(playlist.id) { mutableStateOf("") }
+    var query by rememberSaveable(playlist.id, key = "navora.playlists.PlaylistsDetail.query:${playlist.id}") { mutableStateOf("") }
     var localOrder by remember(playlist.id) { mutableStateOf<List<Track>?>(null) }
     val ordered = localOrder ?: tracks
     // Remembered: filtering ran on every recomposition, not just when
@@ -207,7 +207,7 @@ internal fun PlaylistDetail(
     val shortcutFailedMessage =
         stringResource(R.string.playlist_shortcut_failed)
     // Inside-group headers (audit 18): grouping choice per playlist.
-    var groupingName by rememberSaveable(playlist.id) {
+    var groupingName by rememberSaveable(playlist.id, key = "navora.playlists.PlaylistsDetail.groupingName:${playlist.id}") {
         mutableStateOf(PlaylistGrouping.NONE.name)
     }
     val grouping = PlaylistGrouping.entries
@@ -601,6 +601,7 @@ internal fun PlaylistDetail(
                         .distinctUntilChanged()
                 }.collectAsStateWithLifecycle(initialValue = false)
                 ProfessionalTrackList(
+                    saveableKey = "navora.playlists.detail:${playlist.id}",
                     tracks = shown,
                     showQueueNumbers = showNumbers,
                     currentTrackId = currentTrackId,

@@ -256,10 +256,10 @@ fun SettingsScreen(
 
     // Internal drill-down stack of page ids; empty = root.
     // List<String> is Serializable, so the default saver persists the stack.
-    var path by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var choiceLeafId by rememberSaveable { mutableStateOf<String?>(null) }
-    var highlightLeafId by rememberSaveable { mutableStateOf<String?>(null) }
+    var path by rememberSaveable(key = "navora.settings.SettingsScreen.path") { mutableStateOf<List<String>>(emptyList()) }
+    var searchQuery by rememberSaveable(key = "navora.settings.SettingsScreen.searchQuery") { mutableStateOf("") }
+    var choiceLeafId by rememberSaveable(key = "navora.settings.SettingsScreen.choiceLeafId") { mutableStateOf<String?>(null) }
+    var highlightLeafId by rememberSaveable(key = "navora.settings.SettingsScreen.highlightLeafId") { mutableStateOf<String?>(null) }
 
     LaunchedEffect(deepLinkNonce) {
         if (deepLinkNonce > 0) {
@@ -375,11 +375,17 @@ fun SettingsScreen(
     val currentPage = path.lastOrNull()?.let { pagesById[it] }
     // Root scroll survives drilling in and back (remember(path) reset it
     // on every navigation); page scroll resets per page as before.
-    val rootListState = rememberLazyListState()
+    val rootListState = rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver,
+        key = "navora.settings.rootScroll",
+    ) { androidx.compose.foundation.lazy.LazyListState() }
     val pageListState = remember(path) {
         androidx.compose.foundation.lazy.LazyListState()
     }
-    val searchListState = rememberLazyListState()
+    val searchListState = rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver,
+        key = "navora.settings.searchScroll",
+    ) { androidx.compose.foundation.lazy.LazyListState() }
     Column(
         modifier
             .fillMaxSize()

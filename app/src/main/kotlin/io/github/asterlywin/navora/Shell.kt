@@ -568,7 +568,7 @@ internal fun ShellDrawer(
     val playlists by repository.observePlaylists()
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val drawerReducedMotion = rememberReducedMotion()
-    var collapsedGroups by rememberSaveable(
+    var collapsedGroups by rememberSaveable(key = "navora.app.Shell.collapsedGroups",
         saver = listSaver<androidx.compose.runtime.MutableState<Set<String>>, String>(
             save = { it.value.toList() },
             restore = { mutableStateOf(it.toSet()) },

@@ -175,20 +175,20 @@ fun PlaylistsScreen(
     // list: rotation keeps the detail open, renames/rules show fresh
     // values instead of a stale snapshot, and a deleted playlist closes
     // its detail instead of lingering.
-    var openPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var openPlaylistId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.openPlaylistId") { mutableStateOf<Long?>(null) }
     LaunchedEffect(requestedPlaylistNonce) {
         if (requestedPlaylistId != null) {
             openPlaylistId = requestedPlaylistId
         }
     }
-    var createOpen by rememberSaveable { mutableStateOf(false) }
+    var createOpen by rememberSaveable(key = "navora.playlists.PlaylistsScreen.createOpen") { mutableStateOf(false) }
     var createMenuOpen by remember { mutableStateOf(false) }
-    var smartCreateOpen by rememberSaveable { mutableStateOf(false) }
-    var smartEditTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var renameTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var deleteTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var detailsTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var duplicateTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var smartCreateOpen by rememberSaveable(key = "navora.playlists.PlaylistsScreen.smartCreateOpen") { mutableStateOf(false) }
+    var smartEditTargetId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.smartEditTargetId") { mutableStateOf<Long?>(null) }
+    var renameTargetId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.renameTargetId") { mutableStateOf<Long?>(null) }
+    var deleteTargetId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.deleteTargetId") { mutableStateOf<Long?>(null) }
+    var detailsTargetId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.detailsTargetId") { mutableStateOf<Long?>(null) }
+    var duplicateTargetId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.duplicateTargetId") { mutableStateOf<Long?>(null) }
     var sortOpen by remember { mutableStateOf(false) }
     var queueSortOpen by remember { mutableStateOf(false) }
     var importUrlOpen by remember { mutableStateOf(false) }
@@ -196,8 +196,8 @@ fun PlaylistsScreen(
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var deleteSelectedConfirm by remember { mutableStateOf(false) }
     var mergeOpen by remember { mutableStateOf(false) }
-    var groupTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var resumeChoiceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var groupTargetId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.groupTargetId") { mutableStateOf<Long?>(null) }
+    var resumeChoiceId by rememberSaveable(key = "navora.playlists.PlaylistsScreen.resumeChoiceId") { mutableStateOf<Long?>(null) }
     var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Per-playlist resume: which playlist the current queue came from.
     // The host (NavoraApp) owns the single collector mirroring playback

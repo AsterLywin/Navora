@@ -170,7 +170,7 @@ fun FilesScreen(
     val snackbar = remember { SnackbarHostState() }
     // Browse stack survives rotation (was plain remember: rotating in a
     // deep folder dumped the user back at the roots list).
-    var stack by rememberSaveable(
+    var stack by rememberSaveable(key = "navora.files.FilesScreen.stack",
         stateSaver = listSaver<List<BrowseLevel>, String>(
             save = { levels ->
                 levels.flatMap { listOf(it.rootUri, it.documentUri ?: "", it.title) }
@@ -191,7 +191,7 @@ fun FilesScreen(
     var loadFailed by remember { mutableStateOf(false) }
     var scanningRoot by remember { mutableStateOf<String?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
-    var sourcesTab by rememberSaveable { mutableStateOf(0) }
+    var sourcesTab by rememberSaveable(key = "navora.files.FilesScreen.sourcesTab") { mutableStateOf(0) }
     LaunchedEffect(sourcesTabRequestNonce) {
         if (sourcesTabRequestNonce > 0) {
             sourcesTab = requestedSourcesTab.coerceIn(0, 2)

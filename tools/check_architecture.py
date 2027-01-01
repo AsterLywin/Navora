@@ -10,6 +10,9 @@ Rules
    core -> core, player:service -> player:api/core/sources,
    sources -> core, app/desktop -> anything. In particular no
    feature->feature and no core->feature edges.
+3. Every rememberSaveable carries an explicit stable key. Auto keys
+   depend on the composition group, so moving code into a helper
+   composable (or updating the app) silently loses saved state.
 
 Run: python3 tools/check_architecture.py  (exit 1 on violation)
 """
@@ -82,6 +85,17 @@ def main() -> int:
     if count > budget:
         errors.append(f"runCatching count {count} exceeds budget {budget}; "
                       f"use a typed result or surface the error")
+    # Explicit saved-state keys (rule 3).
+    for kt in sorted(ROOT.rglob("src/main/**/*.kt")):
+        if "build" in kt.parts:
+            continue
+        text = kt.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"rememberSaveable\(", text):
+            window = text[m.start():m.start() + 300]
+            if "key =" not in window and "key=" not in window:
+                line = text[:m.start()].count("\n") + 1
+                rel = kt.relative_to(ROOT).as_posix()
+                errors.append(f"{rel}:{line}: rememberSaveable without explicit key")
     if errors:
         print("Architecture guard FAILED:")
         for e in errors:

@@ -41,8 +41,8 @@ internal fun AddToPlaylistDialog(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
     val resources = androidx.compose.ui.platform.LocalResources.current
-    var namingNew by rememberSaveable { mutableStateOf(false) }
-    var newName by rememberSaveable { mutableStateOf("") }
+    var namingNew by rememberSaveable(key = "navora.app.AppDialogs.namingNew") { mutableStateOf(false) }
+    var newName by rememberSaveable(key = "navora.app.AppDialogs.newName") { mutableStateOf("") }
 
     /**
      * Only real library tracks can join a playlist: radio/network/external

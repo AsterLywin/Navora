@@ -164,7 +164,7 @@ internal fun FileThemesBlock(
             )
             Spacer(Modifier.size(12.dp))
         }
-        var previewThemeId by rememberSaveable { mutableStateOf<String?>(null) }
+        var previewThemeId by rememberSaveable(key = "navora.settings.SettingsFileThemes.previewThemeId") { mutableStateOf<String?>(null) }
         val previewTheme = installedThemes.firstOrNull { it.id == previewThemeId }
         installedThemes.forEach { theme ->
             val active = settings.activeFileThemeId == theme.id

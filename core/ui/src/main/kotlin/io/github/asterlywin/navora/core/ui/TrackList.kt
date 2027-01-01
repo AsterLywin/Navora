@@ -893,6 +893,8 @@ fun ProfessionalTrackList(
     layout: LibraryLayout = LibraryLayout.ROWS,
     gridColumns: Int = 3,
     isPlaying: Boolean = false,
+    /** Stable saved-state identity for scroll; distinct per host list. */
+    saveableKey: String = "navora.trackList",
 ) {
     BackHandler(enabled = mode == TrackListMode.SELECTION || mode == TrackListMode.SORTING) {
         selection.clear()
@@ -901,7 +903,10 @@ fun ProfessionalTrackList(
     // Menu anchored to the row's occurrence key, not its index: a list
     // change under an open menu must not move it to a different track.
     var menuKey by remember { mutableStateOf<String?>(null) }
-    val listState = rememberLazyListState()
+    val listState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver,
+        key = "$saveableKey.scroll",
+    ) { androidx.compose.foundation.lazy.LazyListState() }
     val density = LocalDensity.current
     val skin = LocalLayoutSkinSpec.current
     val rowHeightPx = with(density) { skin.libraryRowHeightDp.dp.toPx() }

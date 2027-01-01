@@ -536,7 +536,7 @@ private fun MusicFxButton() {
 
 @Composable
 private fun ResetAllDspButton(onReset: () -> Unit) {
-    var confirm by rememberSaveable { mutableStateOf(false) }
+    var confirm by rememberSaveable(key = "navora.dsp.DspScreen.confirm") { mutableStateOf(false) }
     TextButton(onClick = { confirm = true }) {
         Text(stringResource(R.string.dsp_reset_all))
     }
@@ -619,7 +619,7 @@ private fun PresetRow(
     onSettingsChange: (NavoraSettings) -> Unit,
 ) {
     val eq = dsp.equalizer
-    var showSave by rememberSaveable { mutableStateOf(false) }
+    var showSave by rememberSaveable(key = "navora.dsp.DspScreen.showSave") { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -667,7 +667,7 @@ private fun PresetRow(
             label = { Text(stringResource(R.string.dsp_preset_save)) },
         )
     }
-    var showRename by rememberSaveable { mutableStateOf(false) }
+    var showRename by rememberSaveable(key = "navora.dsp.DspScreen.showRename") { mutableStateOf(false) }
     if (eq.preset == EqualizerPreset.USER && eq.userPresetName != null) {
         Row {
             TextButton(onClick = { showRename = true }) {
@@ -695,10 +695,10 @@ private fun PresetRow(
         }
     }
     if (showRename && eq.userPresetName != null) {
-        var name by rememberSaveable(eq.userPresetName) {
+        var name by rememberSaveable(eq.userPresetName, key = "navora.dsp.DspScreen.name:${eq.userPresetName}") {
             mutableStateOf(eq.userPresetName ?: "")
         }
-        var renameError by rememberSaveable { mutableStateOf(false) }
+        var renameError by rememberSaveable(key = "navora.dsp.DspScreen.renameError") { mutableStateOf(false) }
         NavoraDialog(
     onDismiss = { showRename = false },
     title = stringResource(R.string.dsp_preset_rename_title),
@@ -748,7 +748,7 @@ Column {
 }
     }
     if (showSave) {
-        var name by rememberSaveable { mutableStateOf("") }
+        var name by rememberSaveable(key = "navora.dsp.DspScreen.name2") { mutableStateOf("") }
         NavoraDialog(
     onDismiss = { showSave = false },
     title = stringResource(R.string.dsp_preset_save_title),

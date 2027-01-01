@@ -433,6 +433,7 @@ fun QueueManagerScreen(
             } else {
                 Box(Modifier.weight(1f)) {
                     ProfessionalTrackList(
+                        saveableKey = "navora.nowplaying.queue",
                         tracks = state.queue,
                         currentTrackId = state.currentTrackId,
                         isPlaying = state.isPlaying,

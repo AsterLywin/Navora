@@ -77,6 +77,8 @@ internal fun TrackList(
     /** Per-tab layout: cards/thumbnails render a cover grid here. */
     layout: LibraryLayout = LibraryLayout.ROWS,
     gridColumns: Int = 3,
+    /** Stable saved-state identity; each library list keeps its own. */
+    saveableKey: String = "navora.library.trackList",
 ) {
     fun playAt(index: Int) {
         val track = tracks.getOrNull(index) ?: return
@@ -88,7 +90,7 @@ internal fun TrackList(
         }
         onTrackPlayed()
     }
-    var modeName by rememberSaveable { mutableStateOf(TrackListMode.NORMAL.name) }
+    var modeName by rememberSaveable(key = "$saveableKey.modeName") { mutableStateOf(TrackListMode.NORMAL.name) }
     val mode = TrackListMode.entries.firstOrNull { it.name == modeName }
         ?: TrackListMode.NORMAL
     fun setMode(value: TrackListMode) {
@@ -304,6 +306,7 @@ internal fun TrackList(
                 controller.state.map { it.isPlaying }.distinctUntilChanged()
             }.collectAsStateWithLifecycle(initialValue = false)
             ProfessionalTrackList(
+                saveableKey = saveableKey,
                 tracks = tracks,
                 currentTrackId = currentTrackId,
                 isPlaying = isPlaying,
