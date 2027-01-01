@@ -38,6 +38,12 @@ environment variables / Gradle properties — see the comment in
   machine-translate packs to "complete" them — partial packs with
   honest completeness percentages are preferred.
 
+## Architecture
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module map,
+dependency rules and the architecture guard
+(`python3 tools/check_architecture.py`, also run in CI).
+
 ## Code notes
 
 - Pure-Kotlin shared core modules (`core:model`, `core:domain`,
