@@ -435,6 +435,7 @@ class DesktopPlayer(
             queueSuspended = queueManager.suspended,
             errorMessage = error,
             streamTitle = streamTitle,
+            restorePending = false,
         )
     }
 }

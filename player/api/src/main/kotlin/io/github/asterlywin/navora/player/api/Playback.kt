@@ -49,6 +49,15 @@ data class PlaybackState(
     val streamTitle: String? = null,
     /** True while a dropped stream is being reconnected (phase 6). */
     val reconnecting: Boolean = false,
+    /**
+     * True until the persisted queue restore has settled. The initial
+     * state is empty-but-unknown, not genuinely empty: UI must show a
+     * loading state instead of the empty player during app start
+     * (a restored-open player sheet otherwise flashes "nothing is
+     * playing" before the queue lands). Publishers that know the
+     * queue is final set this false.
+     */
+    val restorePending: Boolean = true,
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
     val hasNext: Boolean

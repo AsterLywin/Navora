@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.asterlywin.navora.core.model.FolderExclusions
 import io.github.asterlywin.navora.core.model.Track
 import io.github.asterlywin.navora.core.model.BackupRestoreMode
 import io.github.asterlywin.navora.core.model.BackupRestoreOptions
@@ -71,6 +72,7 @@ internal fun NavoraPlayerSheetOverlay(
     trackActions: TrackActionCallbacks,
     closePlayerAnimated: () -> Unit,
     navigate: (Destination) -> Unit,
+    openFavorites: () -> Unit,
     openManager: (String) -> Unit,
     gestureAction: (GestureAction) -> Unit,
     volumeSteps: (Int) -> Unit,
@@ -153,6 +155,32 @@ internal fun NavoraPlayerSheetOverlay(
                     onGoToAlbum = { track -> goToCallbacks.onGoToAlbum(track) },
                     onGoToPlaylist = { openManager("QUEUE") },
                     onClosePlayer = { closePlayerAnimated() },
+                    onOpenLibrary = { navigate(Destination.LIBRARY) },
+                    onOpenFavorites = openFavorites,
+                    onShuffleAll = {
+                        scope.launch {
+                            val tracks = FolderExclusions.filterVisible(
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        container.repository.allTracksOnce()
+                                    } catch (error: Exception) {
+                                        Log.e(
+                                            "NavoraApp",
+                                            "Load tracks failed",
+                                            error,
+                                        )
+                                        emptyList()
+                                    }
+                                },
+                                settings.excludedFolders,
+                            )
+                            if (tracks.isNotEmpty()) {
+                                container.controller.playQueue(
+                                    tracks, 0, 0L, shuffle = true,
+                                )
+                            }
+                        }
+                    },
                     closeDrag = sheetCloseDrag,
                     horizontalCloseDrag = sheetHorizontalCloseDrag,
                     sheetState = playerSheet,

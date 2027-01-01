@@ -263,6 +263,10 @@ fun NowPlayingScreen(
     horizontalCloseDrag: HorizontalCloseDragCallbacks? = null,
     /** Sheet state for the cover depth scale; null = no scaling. */
     sheetState: PlayerSheetState? = null,
+    /** Empty-state actions; null hides the button. */
+    onOpenLibrary: (() -> Unit)? = null,
+    onOpenFavorites: (() -> Unit)? = null,
+    onShuffleAll: (() -> Unit)? = null,
 ) {
     // Chrome state with the position zeroed + distinct: the service
     // ticks position 2x/s, and collecting the raw state recomposed
@@ -486,19 +490,13 @@ fun NowPlayingScreen(
     }
 
     if (track == null) {
-        Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            ShadowShards(Modifier.fillMaxSize())
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                MaskDiscEmblem(Modifier.size(120.dp))
-                Spacer(Modifier.size(24.dp))
-            Text(
-                text = stringResource(R.string.nowplaying_empty),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            }
-        }
+        NowPlayingEmpty(
+            restorePending = state.restorePending,
+            onOpenLibrary = onOpenLibrary,
+            onOpenFavorites = onOpenFavorites,
+            onShuffleAll = onShuffleAll,
+            modifier = modifier,
+        )
         return
     }
 

@@ -254,6 +254,9 @@ class PlaybackService : MediaLibraryService() {
     // instead of racing a second restore or being lost/overridden.
     internal var restoreJob: Job? = null
     internal val restoreGate = RestoreGate()
+    /** False until the first persisted-queue restore settles (or a
+     *  fresh queue/clear supersedes it); drives PlaybackState.restorePending. */
+    internal var restoreSettled: Boolean = false
     /** Surface-signature queue hash, cached by queue-list identity. */
     internal val queueHashCache = QueueHashCache()
     /**

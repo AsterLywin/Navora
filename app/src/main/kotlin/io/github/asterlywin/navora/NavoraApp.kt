@@ -1409,6 +1409,7 @@ internal fun NavoraApp(
         trackActions = trackActions,
         closePlayerAnimated = ::closePlayerAnimated,
         navigate = ::navigate,
+        openFavorites = { goLibraryTab(LibraryTab.FAVORITES) },
         openManager = ::openManager,
         gestureAction = ::gestureAction,
         volumeSteps = ::volumeSteps,

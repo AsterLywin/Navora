@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="nowplaying_empty">چیزی در حال پخش نیست. از کتابخانه یک آهنگ انتخاب کن.</string>
+  <string name="nowplaying_empty">چیزی در حال پخش نیست</string>
+  <string name="nowplaying_empty_subtitle">از کتابخانه یک آهنگ انتخاب کنید تا پخش آغاز شود.</string>
+  <string name="nowplaying_empty_open_library">رفتن به کتابخانه</string>
+  <string name="nowplaying_empty_favorites">علاقه‌مندی‌ها</string>
+  <string name="nowplaying_empty_shuffle_all">پخش تصادفی همه</string>
+  <string name="nowplaying_loading">در حال آماده‌سازی پخش…</string>
   <string name="nowplaying_play">پخش</string>
   <string name="nowplaying_pause">مکث</string>
   <string name="nowplaying_next">بعدی</string>

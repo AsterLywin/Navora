@@ -157,6 +157,7 @@ internal fun PlaybackService.publishState(error: String? = _state.value.errorMes
         errorMessage = error,
         streamTitle = streamTitle,
         reconnecting = reconnecting,
+        restorePending = !restoreSettled && queueManager.queue.isEmpty(),
     )
     _state.value = newState
     PlaybackBus.state.value = newState

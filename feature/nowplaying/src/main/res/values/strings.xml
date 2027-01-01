@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="nowplaying_empty">Nothing is playing. Pick a song from the library.</string>
+  <string name="nowplaying_empty">Nothing is playing</string>
+  <string name="nowplaying_empty_subtitle">Pick a song from your library to start listening.</string>
+  <string name="nowplaying_empty_open_library">Go to library</string>
+  <string name="nowplaying_empty_favorites">Favorites</string>
+  <string name="nowplaying_empty_shuffle_all">Shuffle all</string>
+  <string name="nowplaying_loading">Preparing playback…</string>
   <string name="nowplaying_play">Play</string>
   <string name="nowplaying_pause">Pause</string>
   <string name="nowplaying_next">Next</string>

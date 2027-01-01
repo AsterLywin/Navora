@@ -260,6 +260,7 @@ internal fun PlaybackService.maybeArmSleepTimerFromSettings() {
  */
 internal fun PlaybackService.restoreQueue(after: (() -> Unit)? = null) {
     if (queueManager.queue.isNotEmpty()) {
+        restoreSettled = true
         after?.invoke()
         return
     }
@@ -363,6 +364,11 @@ internal fun PlaybackService.restoreQueue(after: (() -> Unit)? = null) {
                 }
             }
         } finally {
+            restoreSettled = true
+            // Publish even when nothing was restored: the UI is
+            // holding a loading state on restorePending and must
+            // settle into the genuine empty state, not spin forever.
+            publishState()
             val finish = restoreGate.finish(generation)
             if (isActive && finish != null) {
                 // Arrival order; settled handover callbacks run

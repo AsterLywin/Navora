@@ -132,6 +132,7 @@ internal fun PlaybackService.playQueue(
     // A fresh queue supersedes any in-flight restore: its load and
     // deferred actions must not yank this queue when they land.
     restoreGate.supersede()
+    restoreSettled = true
     // Original order is preserved inside QueueManager even when the
     // queue starts shuffled, so unshuffling restores it.
     queueManager.setQueue(tracks, startIndex, shuffle)
@@ -266,6 +267,7 @@ internal fun PlaybackService.moveInQueue(fromIndex: Int, toIndex: Int) {
 internal fun PlaybackService.clearQueue() {
     // Clearing during a restore must not be resurrected by it.
     restoreGate.supersede()
+    restoreSettled = true
     queueGeneration++
     queuePersistHealPending = false
     wasPlayingBeforeMute = false
