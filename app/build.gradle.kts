@@ -210,8 +210,8 @@ val robolectricSdk35 = configurations.create("robolectricSdk35") {
     isTransitive = false
 }
 dependencies {
-    robolectricSdk36("org.robolectric:android-all-instrumented:16-robolectric-13921718-i7")
-    robolectricSdk35("org.robolectric:android-all-instrumented:15-robolectric-13954326-i7")
+    robolectricSdk36("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
+    robolectricSdk35("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
 }
 val robolectricJarsDir = layout.buildDirectory.dir("robolectric-jars")
 val copyRobolectricJars = tasks.register<Copy>("copyRobolectricJars") {
