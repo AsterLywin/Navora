@@ -431,6 +431,9 @@ internal fun InlineLyrics(
     }
     var loaded by remember(track.id, track.uri) { mutableStateOf(false) }
     LaunchedEffect(track.id, track.uri) {
+        // After the track-change transition settles (note shows
+        // meanwhile); rapid skips cancel before any file/DB read.
+        delay(450L)
         val userText = repository?.let {
             runCatching { it.userLyrics(track.id)?.text }.getOrNull()
         }

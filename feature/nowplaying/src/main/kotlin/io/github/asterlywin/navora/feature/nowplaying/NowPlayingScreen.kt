@@ -118,6 +118,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -153,6 +154,7 @@ import io.github.asterlywin.navora.core.ui.SpeedRuler
 import io.github.asterlywin.navora.core.ui.WaveformPeaksState
 import io.github.asterlywin.navora.core.ui.prefetchWaveformPeaks
 import io.github.asterlywin.navora.core.ui.LongPressGuide
+import io.github.asterlywin.navora.core.ui.artworkRequestBucket
 import io.github.asterlywin.navora.core.ui.preloadArtwork
 import io.github.asterlywin.navora.core.ui.rememberTagEditWithConsent
 import io.github.asterlywin.navora.core.ui.rememberWaveformPeaks
@@ -482,8 +484,16 @@ fun NowPlayingScreen(
     // placeholder mid-animation. Embedded full art too: the
     // thumbnail -> full swap was a second hitch after landing.
     val preloadContext = androidx.compose.ui.platform.LocalContext.current
+    // Same decode bucket the cover composable asks for (cover is
+    // capped by screen width), so preload warms the right entry.
+    val coverBucketPx = artworkRequestBucket(
+        with(androidx.compose.ui.platform.LocalDensity.current) {
+            (androidx.compose.ui.platform.LocalConfiguration.current
+                .screenWidthDp - 32).dp.toPx()
+        },
+    )
     LaunchedEffect(track?.id, state.currentIndex, state.queue) {
-        delay(CAROUSEL_DURATION_MS + 50L)
+        delay(CAROUSEL_DURATION_MS + 250L)
         listOf(true, false).forEach { next ->
             val neighbor = carouselNeighbor(
                 queue = state.queue,
@@ -491,11 +501,11 @@ fun NowPlayingScreen(
                 next = next,
                 repeatAll = state.repeat == RepeatMode.ALL,
             ) ?: return@forEach
-            preloadArtwork(preloadContext, neighbor.artworkUri, 1024)
+            preloadArtwork(preloadContext, neighbor.artworkUri, coverBucketPx)
             val full = fullArtworkLoader?.let {
                 runCatching { it(neighbor) }.getOrNull()
             }
-            preloadArtwork(preloadContext, full, 1024)
+            preloadArtwork(preloadContext, full, coverBucketPx)
         }
     }
 
@@ -769,7 +779,7 @@ fun NowPlayingScreen(
                                         scaleX = 0.82f + 0.18f * dragFrac
                                         scaleY = 0.82f + 0.18f * dragFrac
                                         alpha = 0.45f + 0.55f * dragFrac
-                                        rotationY = -sign * 38f *
+                                        rotationY = -sign * 20f *
                                             (1f - dragFrac)
                                         cameraDistance =
                                             12f * density.density
@@ -778,7 +788,7 @@ fun NowPlayingScreen(
                                 // Same size as the main cover: the
                                 // peek decode is the transition
                                 // decode (one cache entry).
-                                requestSizePx = 1024,
+                                requestSizePx = artworkRequestBucket(coverWidthPx),
                                 cornerDp = skin.playerCoverCornerDp,
                             )
                         }
@@ -798,7 +808,7 @@ fun NowPlayingScreen(
                                     scaleX = 1f - 0.18f * dragFrac
                                     scaleY = 1f - 0.18f * dragFrac
                                     alpha = 1f - 0.45f * dragFrac
-                                    rotationY = 32f * dragFrac *
+                                    rotationY = 18f * dragFrac *
                                         if (rawDragPx < 0f) 1f else -1f
                                     cameraDistance = 12f * density.density
                                 },
@@ -937,7 +947,7 @@ fun NowPlayingScreen(
                                         verticalScrollOwnsDrag = true,
                                     ),
                                 placeholder = ArtworkPlaceholder.MaskDisc,
-                                requestSizePx = 1024,
+                                requestSizePx = artworkRequestBucket(coverWidthPx),
                                 cornerDp = skin.playerCoverCornerDp,
                             )
                         }
@@ -1209,6 +1219,7 @@ fun NowPlayingScreen(
                   AnimatedContent(
                     targetState = track,
                     contentKey = { it.id },
+                    modifier = Modifier.clipToBounds(),
                     transitionSpec = {
                         carouselTransition(carouselDirection, title = true)
                     },

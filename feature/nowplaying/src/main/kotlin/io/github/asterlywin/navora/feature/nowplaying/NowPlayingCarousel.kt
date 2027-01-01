@@ -265,16 +265,26 @@ internal fun carouselTransition(
         return fadeIn(tween(CAROUSEL_DURATION_MS)) togetherWith
             fadeOut(tween(CAROUSEL_DURATION_MS))
     }
-    val enterFrom = if (title) {
-        { width: Int -> direction * width / 4 }
-    } else {
-        { width: Int -> direction * (width + gapPx) }
+    if (title) {
+        // Sequenced, not simultaneous: the old title fades out fast
+        // while sliding a third of the width, the new one fades in
+        // after a short delay. Equal 400ms crossfades at width/4
+        // left both titles semi-transparent on top of each other
+        // (the Dernière Danse overlap in Aster's test6 video).
+        // Clipped size transform keeps the block height stable.
+        return (
+            slideInHorizontally(
+                tween(300, delayMillis = 70),
+            ) { width -> direction * width / 3 } +
+                fadeIn(tween(260, delayMillis = 70))
+            ) togetherWith (
+            slideOutHorizontally(tween(220)) { width ->
+                -direction * width / 3
+            } + fadeOut(tween(150))
+            )
     }
-    val exitTo = if (title) {
-        { width: Int -> -direction * width / 4 }
-    } else {
-        { width: Int -> -direction * (width + gapPx) }
-    }
+    val enterFrom = { width: Int -> direction * (width + gapPx) }
+    val exitTo = { width: Int -> -direction * (width + gapPx) }
     return (
         slideInHorizontally(tween(CAROUSEL_DURATION_MS), enterFrom) +
             fadeIn(tween(CAROUSEL_DURATION_MS)) +

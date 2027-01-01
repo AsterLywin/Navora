@@ -65,8 +65,50 @@ import io.github.asterlywin.navora.core.model.Track
  * the transition never waits on a decode or swaps placeholder ->
  * bitmap mid-animation. Fire-and-forget; decode stays off-main.
  */
+/**
+ * Decode-size bucket for a cover displayed at [displayPx]: rounded
+ * up to a 128px step, capped at 1024. Display and preload must ask
+ * Coil for the SAME bucket or the preload warms a different cache
+ * entry and the transition decodes again. A fixed 1024 request on
+ * a ~900px cover also decoded (and GPU-scaled) more pixels than
+ * shown, twice per transition (entering + exiting cover).
+ */
+fun artworkRequestBucket(displayPx: Float): Int {
+    if (displayPx <= 0f) return 1024
+    val stepped = ((displayPx + 127f) / 128f).toInt() * 128
+    return stepped.coerceIn(128, 1024)
+}
+
+/**
+ * Cover URIs that already failed to load in this process (corrupt
+ * embedded JPEG, dead MediaStore albumart, ...). Coil does not
+ * negative-cache errors, so without this every row that scrolls
+ * back into view re-ran the failing decode and re-logged
+ * "Corrupt JPEG data" (diagnostic log 2027-01-01). A failed URI
+ * shows the emblem immediately for the rest of the process;
+ * [clearArtworkCache] (reload artwork / flush cover cache) resets
+ * the set so fixed covers are retried. Bounded.
+ */
+private val failedArtworkUris: MutableSet<String> =
+    java.util.Collections.synchronizedSet(LinkedHashSet())
+
+internal fun markArtworkUriFailed(uri: String) {
+    synchronized(failedArtworkUris) {
+        if (failedArtworkUris.size >= 512) failedArtworkUris.clear()
+        failedArtworkUris.add(uri)
+    }
+}
+
+internal fun isArtworkUriFailed(uri: String?): Boolean =
+    uri != null && uri in failedArtworkUris
+
+internal fun clearFailedArtworkUris() {
+    failedArtworkUris.clear()
+}
+
 fun preloadArtwork(context: Context, artworkUri: String?, sizePx: Int) {
     val uri = artworkUri?.takeIf { it.isNotBlank() } ?: return
+    if (isArtworkUriFailed(uri)) return
     SingletonImageLoader.get(context).enqueue(
         ImageRequest.Builder(context).data(uri)
             .size(sizePx.coerceAtLeast(1)).build(),
@@ -74,6 +116,7 @@ fun preloadArtwork(context: Context, artworkUri: String?, sizePx: Int) {
 }
 
 fun clearArtworkCache(context: Context) {
+    clearFailedArtworkUris()
     val loader = SingletonImageLoader.get(context)
     loader.memoryCache?.clear()
     loader.diskCache?.clear()
@@ -114,7 +157,9 @@ fun Artwork(
     crossfade: Boolean = false,
 ) {
     // Keyed by URI so a recycled row never inherits the last track's state.
-    var failed by remember(artworkUri, requestSizePx) { mutableStateOf(false) }
+    var failed by remember(artworkUri, requestSizePx) {
+        mutableStateOf(isArtworkUriFailed(artworkUri))
+    }
     val context = LocalContext.current
     val reducedMotion = rememberReducedMotion()
     val request = remember(artworkUri, requestSizePx, context, crossfade, reducedMotion) {
@@ -166,7 +211,10 @@ fun Artwork(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
-                onError = { failed = true },
+                onError = {
+                    artworkUri?.let { markArtworkUriFailed(it) }
+                    failed = true
+                },
             )
         }
     }

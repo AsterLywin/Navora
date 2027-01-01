@@ -450,6 +450,13 @@ fun rememberWaveformPeaks(track: Track): WaveformPeaksState {
     }
     LaunchedEffect(track.id, track.uri, track.cueStartMs, track.cueEndMs) {
         if (state !is WaveformPeaksState.Loading) return@LaunchedEffect
+        // Let the track-change transition settle first: an uncached
+        // whole-file MediaCodec decode starting in the same frame
+        // as the cover carousel competes for CPU/IO on weak devices
+        // (test6 lag). Cached peaks are Ready above, never delayed;
+        // the flat bar stays seekable meanwhile. Rapid skips cancel
+        // this effect, so skipped tracks never start a decode.
+        kotlinx.coroutines.delay(450L)
         val peaks = loadWaveformPeaks(context.applicationContext, track) { partial, filled ->
             // Progressive: decoded buckets are final, rest stays flat.
             state = WaveformPeaksState.Partial(partial, filled)

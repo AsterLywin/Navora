@@ -330,6 +330,11 @@ class MainActivity : ComponentActivity() {
                         a?.artworkUri == b?.artworkUri && a?.uri == b?.uri
                     }
                     .collectLatest { track ->
+                        // Defer past the track-change transition: the
+                        // tint snap recomposes the themed tree, and
+                        // doing it mid-carousel was part of the
+                        // test6 transition lag. Rapid skips cancel.
+                        kotlinx.coroutines.delay(500L)
                         value = if (track == null) {
                             null
                         } else {
